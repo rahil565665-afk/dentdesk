@@ -23,11 +23,9 @@ from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
 from pipecat.serializers.protobuf import ProtobufFrameSerializer
-from pipecat.services.google.gemini_live.llm import (
-    GeminiLiveLLMService,
-    GeminiModalities,
-    GeminiVADParams,
-)
+from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
+from pipecat.services.google.llm import GoogleLLMService
+from pipecat.services.google.tts import GeminiTTSService
 from pipecat.services.llm_service import FunctionCallParams
 from pipecat.transports.websocket.fastapi import (
     FastAPIWebsocketParams,
@@ -257,13 +255,14 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
     """Build and run one Pipecat pipeline on an already authorized socket."""
     tenant_id = os.getenv("TENANT_ID", "").strip()
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    deepgram_key = os.getenv("DEEPGRAM_API_KEY", "").strip()
     try:
         clinic = await load_company_config(tenant_id)
     except TenantConfigError:
         await websocket.close(code=1011, reason="Clinic configuration is unavailable")
         return False
-    if not gemini_key:
-        await websocket.close(code=1011, reason="Voice service is not configured")
+    if not gemini_key or not deepgram_key:
+        await websocket.close(code=1011, reason="Voice service is not configured; GEMINI_API_KEY and DEEPGRAM_API_KEY are required")
         return False
 
     if mode not in {"native", "cartesia"}:
@@ -528,17 +527,38 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
     tools = ToolsSchema(standard_tools=schemas)
     system_instruction = _appointment_prompt_context(clinic)
 
+    # Deepgram Flux handles incoming speech recognition and end-of-turn detection.
+    stt = DeepgramFluxSTTService(
+        api_key=deepgram_key,
+        settings=DeepgramFluxSTTService.Settings(
+            model="flux-general-en",
+            eot_threshold=0.8,
+            eot_timeout_ms=2500,
+            keyterm=[
+                "LeakDesk", "water leak", "plumber", "water main", "shutoff valve",
+                "pipe burst", "water heater", "ceiling leak", "slab leak",
+                "drywall", "dispatch", "repair visit",
+            ],
+        ),
+    )
+    llm = GoogleLLMService(
+        api_key=gemini_key,
+        settings=GoogleLLMService.Settings(
+            model=os.getenv("GEMINI_TEXT_MODEL", "gemini-2.5-flash"),
+            system_instruction=system_instruction,
+            temperature=0.3,
+        ),
+    )
     if mode == "native":
-        llm = GeminiLiveLLMService(
+        tts = GeminiTTSService(
             api_key=gemini_key,
-            settings=GeminiLiveLLMService.Settings(
-                system_instruction=system_instruction,
-                modalities=GeminiModalities.AUDIO,
-                vad=GeminiVADParams(silence_duration_ms=1800, prefix_padding_ms=500),
+            settings=GeminiTTSService.Settings(
+                model=os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts"),
+                voice=os.getenv("GEMINI_TTS_VOICE", "Kore"),
+                language="en-US",
+                prompt="Speak clearly and naturally as a friendly, calm water-leak repair receptionist. Use a moderate pace and brief pauses.",
             ),
-            tools=tools,
         )
-        processors: list[Any] = [llm]
     else:
         cartesia_key = os.getenv("CARTESIA_API_KEY", "").strip()
         voice_id = clinic.get("cartesia_voice_id", "").strip()
@@ -547,20 +567,10 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             return False
         from pipecat.services.cartesia.tts import CartesiaTTSService
 
-        llm = GeminiLiveLLMService(
-            api_key=gemini_key,
-            settings=GeminiLiveLLMService.Settings(
-                system_instruction=system_instruction,
-                modalities=GeminiModalities.TEXT,
-                vad=GeminiVADParams(silence_duration_ms=1800, prefix_padding_ms=500),
-            ),
-            tools=tools,
-        )
         tts = CartesiaTTSService(
             api_key=cartesia_key,
             settings=CartesiaTTSService.Settings(voice=voice_id),
         )
-        processors = [llm, tts]
 
     transport = FastAPIWebsocketTransport(
         websocket=websocket,
@@ -572,9 +582,9 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             allowed_origins=[os.getenv("DASHBOARD_ORIGIN", "").strip().rstrip("/")],
         ),
     )
-    context = LLMContext()
+    context = LLMContext(tools=tools)
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(context)
-    pipeline = Pipeline([transport.input(), user_aggregator, *processors, transport.output(), assistant_aggregator])
+    pipeline = Pipeline([transport.input(), stt, user_aggregator, llm, tts, transport.output(), assistant_aggregator])
     worker = PipelineWorker(pipeline, params=PipelineParams(enable_metrics=False, enable_usage_metrics=False))
     rtvi = worker.rtvi
 
