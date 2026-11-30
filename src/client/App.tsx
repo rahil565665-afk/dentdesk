@@ -252,7 +252,7 @@ function Integrations({ tenant }: { tenant: Company }) {
   const providerInfo: Record<string, { title: string; description: string }> = {
     gemini: { title: 'Gemini Live', description: 'Realtime conversation, speech understanding, and receptionist tool selection.' },
     cartesia: { title: 'Cartesia voice', description: 'Streaming speech synthesis and the clinic’s selected receptionist voice.' },
-    calcom: { title: 'Cal.com scheduling', description: 'Availability, appointment booking, rescheduling, and cancellations.' },
+    calcom: { title: 'Cal.com (optional)', description: 'Secondary external booking connection. Dashboard working hours remain the availability source of truth.' },
     twilio: { title: 'Twilio credentials', description: 'Optional credential storage only. Phone transport remains disconnected.' },
   };
   const providers = [
