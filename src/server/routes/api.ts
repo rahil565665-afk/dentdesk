@@ -310,7 +310,7 @@ apiRouter.patch('/tenants/:tenantId', asyncRoute(async (req, res) => {
   const schema = z.object({
     name: z.string().trim().min(1).max(160).optional(),
     business_type: z.string().trim().min(1).max(80).optional(),
-    timezone: z.string().trim().min(1).max(64).optional(),
+    timezone: z.literal('America/Los_Angeles').optional(),
     is_active: z.boolean().optional(),
     receptionist_config: receptionistConfigSchema.optional(),
   }).strict();
