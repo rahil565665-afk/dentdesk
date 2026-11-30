@@ -309,7 +309,7 @@ apiRouter.patch('/tenants/:tenantId', asyncRoute(async (req, res) => {
   await requireTenantRole(req, id, ['owner', 'manager']);
   const schema = z.object({
     name: z.string().trim().min(1).max(160).optional(),
-    business_type: z.string().trim().min(1).max(80).optional(),
+    business_type: z.literal('water_leak_repair').optional(),
     timezone: z.literal('America/Los_Angeles').optional(),
     is_active: z.boolean().optional(),
     receptionist_config: receptionistConfigSchema.optional(),
