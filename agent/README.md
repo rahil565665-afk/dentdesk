@@ -27,8 +27,8 @@ The dashboard stores business text, opening greeting, structured FAQs, Cal.com s
 
 ## Voice modes
 
-- The default `native` mode streams browser microphone audio to Pipecat's Gemini Live service and streams Gemini's native audio response back. Pipecat 1.14.0 defaults to `models/gemini-3.8-live`; it requests Gemini input and output audio transcriptions for the live transcript.
-- Server-side Gemini VAD now waits 1.8 seconds of silence before ending a turn (previously 1.0 second) and keeps 500 ms of audio before speech onset (previously 300 ms). This deliberately favors letting callers finish over the shortest possible response latency. These values can be tuned in `agent/main.py`.
+- Incoming caller speech is transcribed by **Deepgram Flux** (`flux-general-en`), with domain keyterms, a conservative end-of-turn confidence threshold (`0.8`), and a 2.5-second hard turn timeout. Flux provides speech recognition and model-native turn detection; Gemini is no longer used to transcribe incoming audio.
+- The conversation model remains Gemini through `GoogleLLMService` (`GEMINI_TEXT_MODEL`, default `gemini-2.5-flash`). The default `native` output mode uses Gemini TTS (`GEMINI_TTS_MODEL`, default `gemini-3.8-flash-lite-tts`; voice defaults to `Kore`). Cartesia output mode continues to use Cartesia TTS. In both modes, Deepgram is the sole incoming speech recognizer.
 - A clinic may select `cartesia` mode in the dashboard. The signed per-session token carries that choice; the service uses Gemini Live text modality followed by Cartesia streaming TTS with the clinic's configured voice ID. Recent Gemini Live models may not support text output. If they do not, the selected Cartesia mode fails with a safe message; the app does not silently change to a different voice.
 - Only one active browser session is accepted per agent process in this evaluation demo. Load testing and horizontal scaling have not been completed.
 
@@ -44,7 +44,7 @@ Render Free services may sleep after inactivity. The dashboard only probes an ag
 
 ## Required environment
 
-Required for the deployed agent: `TENANT_ID`, `VOICE_TOKEN_SIGNING_SECRET`, `DASHBOARD_ORIGIN`, and `GEMINI_API_KEY`. `CALCOM_API_KEY` is needed when appointment actions are enabled. `CARTESIA_API_KEY` is needed only when Cartesia output is selected. `PORT` is supplied by Render and honored. No Supabase URL or Supabase secret key is required in an agent service.
+Required for the deployed agent: `TENANT_ID`, `VOICE_TOKEN_SIGNING_SECRET`, `DASHBOARD_ORIGIN`, `GEMINI_API_KEY`, and `DEEPGRAM_API_KEY`. `GEMINI_TEXT_MODEL`, `GEMINI_TTS_MODEL`, and `GEMINI_TTS_VOICE` are optional overrides. `CALCOM_API_KEY` is needed when appointment actions are enabled. `CARTESIA_API_KEY` is needed only when Cartesia output is selected. `PORT` is supplied by Render and honored. No Supabase URL or Supabase secret key is required in an agent service.
 
 ## References
 
