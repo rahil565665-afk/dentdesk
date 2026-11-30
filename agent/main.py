@@ -26,6 +26,7 @@ from pipecat.serializers.protobuf import ProtobufFrameSerializer
 from pipecat.services.google.gemini_live.llm import (
     GeminiLiveLLMService,
     GeminiModalities,
+    GeminiVADParams,
 )
 from pipecat.services.llm_service import FunctionCallParams
 from pipecat.transports.websocket.fastapi import (
@@ -451,6 +452,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             settings=GeminiLiveLLMService.Settings(
                 system_instruction=system_instruction,
                 modalities=GeminiModalities.AUDIO,
+                vad=GeminiVADParams(silence_duration_ms=1000, prefix_padding_ms=300),
             ),
             tools=tools,
         )
@@ -468,6 +470,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             settings=GeminiLiveLLMService.Settings(
                 system_instruction=system_instruction,
                 modalities=GeminiModalities.TEXT,
+                vad=GeminiVADParams(silence_duration_ms=1000, prefix_padding_ms=300),
             ),
             tools=tools,
         )
