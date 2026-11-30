@@ -184,7 +184,7 @@ apiRouter.get('/tenants', asyncRoute(async (req, res) => {
 const createTenantSchema = z.object({
   name: z.string().trim().min(1).max(160),
   slug: z.string().trim().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80),
-  timezone: z.string().trim().min(1).max(64),
+  timezone: z.literal('America/Los_Angeles'),
   receptionist_config: z.object({
     greeting: z.string().trim().min(1).max(800),
     knowledge_base: z.string().trim().min(1).max(16000),
@@ -240,7 +240,7 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   const company = await createCompany({
     slug: input.slug,
     name: input.name,
-    businessType: 'dental_clinic',
+    businessType: 'water_leak_repair',
     timezone: input.timezone,
     receptionistConfig,
   });
