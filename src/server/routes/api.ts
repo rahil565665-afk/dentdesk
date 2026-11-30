@@ -184,11 +184,12 @@ apiRouter.get('/tenants', asyncRoute(async (req, res) => {
 const createTenantSchema = z.object({
   name: z.string().trim().min(1).max(160),
   slug: z.string().trim().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80),
-  timezone: z.literal('America/Los_Angeles'),
+  timezone: z.string().trim().min(1).max(80).refine((value) => { try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true; } catch { return false; } }, 'Use a valid IANA time zone.'),
   receptionist_config: z.object({
     greeting: z.string().trim().min(1).max(800),
     knowledge_base: z.string().trim().min(1).max(16000),
     voice_output_mode: z.enum(['native', 'cartesia']).optional(),
+    working_hours: z.record(z.string(), z.object({ enabled: z.boolean(), start: z.string().regex(/^([01]\\d|2[0-3]):[0-5]\\d$/), end: z.string().regex(/^([01]\\d|2[0-3]):[0-5]\\d$/) })).optional(),
   }).strict(),
   integrations: z.object({
     geminiApiKey: z.string().trim().max(4096),
@@ -227,6 +228,7 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
     greeting: input.receptionist_config.greeting,
     knowledge_base: input.receptionist_config.knowledge_base,
     voice_output_mode: input.receptionist_config.voice_output_mode ?? 'native',
+    working_hours: input.receptionist_config.working_hours ?? {},
     faqs: [],
     transfer_enabled: true,
     cartesia: { voice_id: cartesiaVoiceId },
@@ -293,6 +295,7 @@ const receptionistConfigSchema = z.object({
   greeting: z.string().trim().min(1).max(800).optional(),
   knowledge_base: z.string().trim().max(16000).optional(),
   voice_output_mode: z.enum(['native', 'cartesia']).optional(),
+  working_hours: z.record(z.string(), z.object({ enabled: z.boolean(), start: z.string().regex(/^([01]\\d|2[0-3]):[0-5]\\d$/), end: z.string().regex(/^([01]\\d|2[0-3]):[0-5]\\d$/) })).optional(),
   faqs: z.array(z.object({ question: z.string().trim().min(1).max(300), answer: z.string().trim().min(1).max(2000) })).max(50).optional(),
   transfer_enabled: z.boolean().optional(),
   cartesia: z.object({ voice_id: z.string().trim().max(256).nullable().optional() }).optional(),
@@ -310,7 +313,7 @@ apiRouter.patch('/tenants/:tenantId', asyncRoute(async (req, res) => {
   const schema = z.object({
     name: z.string().trim().min(1).max(160).optional(),
     business_type: z.literal('water_leak_repair').optional(),
-    timezone: z.literal('America/Los_Angeles').optional(),
+    timezone: z.string().trim().min(1).max(80).refine((value) => { try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true; } catch { return false; } }, 'Use a valid IANA time zone.').optional(),
     is_active: z.boolean().optional(),
     receptionist_config: receptionistConfigSchema.optional(),
   }).strict();
