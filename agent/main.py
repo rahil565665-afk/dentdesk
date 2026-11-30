@@ -373,6 +373,20 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             start = _aware_iso(params.arguments.get("new_start"), "new_start")
             if start <= datetime.now(timezone.utc):
                 raise ValueError("New appointment start must be in the future")
+            zone_name = clinic.get("timezone") or "America/Los_Angeles"
+            zone = ZoneInfo(zone_name)
+            day_keys = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+            local_start = start.astimezone(zone)
+            day_hours = (clinic.get("working_hours") or {}).get(day_keys[local_start.weekday()], {})
+            if not isinstance(day_hours, dict) or day_hours.get("enabled") is not True:
+                raise ValueError("The requested day is outside the business working hours")
+            try:
+                opening = datetime.combine(local_start.date(), datetime.strptime(str(day_hours.get("start")), "%H:%M").time(), tzinfo=zone)
+                closing = datetime.combine(local_start.date(), datetime.strptime(str(day_hours.get("end")), "%H:%M").time(), tzinfo=zone)
+            except ValueError as exc:
+                raise ValueError("The business working hours are not configured correctly") from exc
+            if local_start < opening or local_start + timedelta(minutes=60) > closing:
+                raise ValueError("The requested time is outside the business working hours")
             await require_cal().require_attendee_identity(uid, email)
             approved = await gate.request(
                 worker.rtvi,
