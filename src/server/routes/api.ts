@@ -97,7 +97,7 @@ apiRouter.get('/agent/clinic-config', asyncRoute(async (req, res) => {
   const company = await getCompany(id);
   if (!company.is_active) throw new HttpError(403, 'This clinic agent is inactive.');
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ id: company.id, receptionist_config: { ...company.receptionist_config, clinic_name: company.name } });
+  res.json({ id: company.id, name: company.name, business_type: company.business_type, timezone: company.timezone, receptionist_config: { ...company.receptionist_config, clinic_name: company.name } });
 }));
 
 apiRouter.post('/agent/call-logs', asyncRoute(async (req, res) => {
