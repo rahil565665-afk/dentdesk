@@ -1,4 +1,4 @@
-# DentDesk Pipecat agent
+# LeakDesk Water Leak Repair Pipecat agent
 
 An open-source Python/Pipecat FastAPI service. It serves `/health` and a bearer-token-authorized `/ws` endpoint using Pipecat's protobuf WebSocket transport and the maintained `@pipecat-ai/websocket-transport` browser client. It does not use Pipecat Cloud.
 
@@ -23,7 +23,7 @@ Every Render agent service is pinned to one UUID `TENANT_ID`, one per-tenant `VO
 
 Clinic containers do **not** receive the central Supabase secret key. For clinic settings and call/appointment metadata they make outbound HTTPS requests to the dashboard using a tenant-specific, 60-second bridge JWT. The dashboard verifies that the token belongs to the fixed tenant assigned to that service, then queries or updates only that tenant's records. Audio, transcripts, caller identity, and conversation history are not written to Supabase. The agent records metadata-only call lifecycle events and appointment lifecycle records on a best-effort basis.
 
-The dashboard stores clinic text, opening greeting, structured FAQs, Cal.com selector, Cartesia voice ID, time zone, and selected output mode in `companies.receptionist_config`. FAQ and knowledge text is treated as data in the system context; this starter does not ingest files or create embeddings.
+The dashboard stores business text, opening greeting, structured FAQs, Cal.com selector, Cartesia voice ID, time zone, and selected output mode in `companies.receptionist_config`. The repair receptionist uses `America/Los_Angeles` for all availability lookups and bookings; actual open slots come from the selected Cal.com event type schedule. FAQ and knowledge text is treated as data in the system context; this starter does not ingest files or create embeddings.
 
 ## Voice modes
 

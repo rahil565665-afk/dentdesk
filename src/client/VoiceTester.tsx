@@ -182,12 +182,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           onServerMessage: (data: unknown) => {
             if (!data || typeof data !== 'object') return;
             const message = data as { type?: unknown; approvalId?: unknown; operation?: unknown; summary?: unknown; reason?: unknown };
-            if (message.type === 'dental.approval.request' && typeof message.approvalId === 'string' && typeof message.operation === 'string' && message.summary && typeof message.summary === 'object') {
+            if (message.type === 'repair.approval.request' && typeof message.approvalId === 'string' && typeof message.operation === 'string' && message.summary && typeof message.summary === 'object') {
               const details = message.summary as Record<string, unknown>;
               const readable = Object.entries(details).map(([key, value]) => `${key.replaceAll(/([A-Z])/g, ' $1').replaceAll('_', ' ')}: ${String(value)}`).join('\n');
               setPending({ approvalId: message.approvalId, summary: `${message.operation.replaceAll('_', ' ')}\n${readable}` });
             }
-            if (message.type === 'dental.escalation.requested') {
+            if (message.type === 'repair.escalation.requested') {
               setStatus('transfer_requested');
               setError(typeof message.reason === 'string' ? `A clinic team member has been requested: ${message.reason}. This browser test cannot transfer the call to a phone line.` : 'A clinic team member has been requested. This browser test cannot transfer the call to a phone line.');
             }
@@ -202,7 +202,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         await client.disconnect().catch(() => {});
       } else if (clientRef.current === client) {
         heartbeatRef.current = window.setInterval(() => {
-          if (clientRef.current === client) client.sendClientMessage('dental.active.heartbeat', { at: Date.now() });
+          if (clientRef.current === client) client.sendClientMessage('repair.active.heartbeat', { at: Date.now() });
         }, 25_000);
       }
     } catch (cause) {
@@ -232,8 +232,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   }
 
   function decide(approved: boolean) {
-    if (pending) clientRef.current?.sendClientMessage('dental.approval.response', { approvalId: pending.approvalId, approved });
-    if (!approved) appendTranscript({ role: 'system', text: 'Appointment action was not approved. No change was made.' });
+    if (pending) clientRef.current?.sendClientMessage('repair.approval.response', { approvalId: pending.approvalId, approved });
+    if (!approved) appendTranscript({ role: 'system', text: 'Repair visit action was not approved. No change was made.' });
     setPending(null);
   }
 
@@ -250,7 +250,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       <div className="voice-stage-top"><div><div className="eyebrow">LIVE BROWSER SESSION</div><h2>{tenant.name}</h2></div><span className={`call-state ${live ? 'live' : 'done'}`}><i />{statusLabel[status]}</span></div>
       <div className={`voice-circle ${status}`}><div className="voice-circle-inner"><div className="voice-ring ring-one" /><div className="voice-ring ring-two" />{status === 'error' ? <ShieldAlert size={27} /> : status === 'disconnected' ? <MicOff size={25} /> : <AudioLines size={28} />}</div></div>
       <div className="voice-timer">{minutes}:{seconds}</div>
-      <p className="voice-caption">{status === 'idle' ? 'Your microphone is off until you begin a test call.' : status === 'waking' ? 'Waking the voice agent after your request. This can take up to 90 seconds.' : status === 'listening' ? 'Say hello. The assistant will answer using this clinic’s configuration.' : status === 'speaking' ? 'Listen to the response, or speak to interrupt.' : status === 'transfer_requested' ? 'A handoff event has been recorded for clinic staff. No phone transfer occurred.' : status === 'disconnected' ? 'The test session has ended.' : statusLabel[status] + '…'}</p>
+      <p className="voice-caption">{status === 'idle' ? 'Your microphone is off until you begin a test call.' : status === 'waking' ? 'Waking the voice agent after your request. This can take up to 90 seconds.' : status === 'listening' ? 'Describe your leak or ask to arrange a repair visit.' : status === 'speaking' ? 'Listen to the response, or speak to interrupt.' : status === 'transfer_requested' ? 'A handoff event has been recorded for clinic staff. No phone transfer occurred.' : status === 'disconnected' ? 'The test session has ended.' : statusLabel[status] + '…'}</p>
       {visibleError && <div className="alert error voice-error">{visibleError}</div>}
       <div className="voice-controls">{live ? <button className="button danger" onClick={stop}><CircleStop size={17} /> End test call</button> : <button className="button primary" onClick={() => void start()}><Phone size={16} /> Start browser test</button>}</div>
       <div className="audio-privacy"><ShieldAlert size={14} /> Audio streams live and is not recorded.</div>
@@ -260,6 +260,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       <div className="transcript-list" ref={transcriptRef}>{transcript.length ? transcript.map((item, index) => <div className={`transcript-line ${item.role}`} key={index}><span>{item.role === 'assistant' ? 'ASSISTANT' : item.role === 'user' ? 'CALLER' : 'SYSTEM'}</span><p>{item.text}</p></div>) : <div className="transcript-empty"><Headphones size={22} /><p>Start a test call to see the conversation here.</p></div>}</div>
       <div className="transcript-footer"><Mic size={14} /> {live ? 'Microphone connected · Browser audio' : 'No active microphone'}<span className={live ? 'status-dot mint' : 'status-dot'} /></div>
     </section>
-    {pending && <div className="modal-backdrop"><section className="modal-card confirm-modal" role="dialog" aria-modal="true" aria-labelledby="appointment-confirmation-title"><div className="confirm-icon"><ShieldAlert size={20} /></div><div className="eyebrow">CALLER APPROVAL REQUIRED</div><h2 id="appointment-confirmation-title">Confirm appointment action</h2><p>{pending.summary}</p><div className="confirm-warning">Nothing will be changed until you approve this action.</div><div className="modal-actions"><button className="button ghost" onClick={() => decide(false)}><X size={15} /> Don’t proceed</button><button className="button primary" onClick={() => decide(true)}><Check size={15} /> Approve action</button></div></section></div>}
+    {pending && <div className="modal-backdrop"><section className="modal-card confirm-modal" role="dialog" aria-modal="true" aria-labelledby="appointment-confirmation-title"><div className="confirm-icon"><ShieldAlert size={20} /></div><div className="eyebrow">CALLER APPROVAL REQUIRED</div><h2 id="appointment-confirmation-title">Confirm repair visit action</h2><p>{pending.summary}</p><div className="confirm-warning">Nothing will be changed until you approve this action.</div><div className="modal-actions"><button className="button ghost" onClick={() => decide(false)}><X size={15} /> Don’t proceed</button><button className="button primary" onClick={() => decide(true)}><Check size={15} /> Approve action</button></div></section></div>}
   </div>;
 }

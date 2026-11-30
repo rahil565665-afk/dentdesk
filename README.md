@@ -1,12 +1,12 @@
-# DentDesk Dental Receptionist Console
+# LeakDesk Water Leak Repair Receptionist Console
 
-A passcode-protected management dashboard for creating and managing one independent open-source Pipecat service per clinic. The browser tester streams microphone audio in real time over a Pipecat WebSocket; Gemini Live native speech is the default. Cartesia streaming TTS is an optional clinic setting. Cal.com API v2 is used for scheduling actions. This is a non-production demo, not a healthcare-compliance certification.
+A passcode-protected management dashboard for creating and managing one independent open-source Pipecat water-leak repair receptionist per service business. The browser tester streams microphone audio in real time over a Pipecat WebSocket; Gemini Live native speech is the default, with a longer end-of-speech window to reduce premature replies. Cartesia streaming TTS is an optional clinic setting. The dashboard's structured weekly working-hours schedule is the primary source of repair-visit availability. Cal.com is an optional secondary external booking integration. Each receptionist defaults to Pacific Time (`America/Los_Angeles`) but can use its own IANA timezone, including daylight-saving rules. This is a non-production demo, not a healthcare-compliance certification.
 
 ## What the application does
 
 The dashboard uses the Render API to create, inspect, redeploy, and remove a separate Python/Pipecat Free Web Service for each clinic. Each service runs the same agent source with its own tenant ID, provider environment, and clinic-specific settings. A clinic's provider keys are sent from the dashboard server to that clinic's Render environment. The browser never receives saved key values, and Supabase stores only configuration and integration-status metadata—not provider secrets.
 
-Clinic settings include an opening greeting, reference/knowledge text, structured FAQs, time zone, Cal.com selector, Cartesia voice ID, and speech-output mode. This starter does not parse uploaded documents or implement embeddings/vector search. The dashboard shows integration state, service/deploy status, recent browser calls, and app-level usage such as call duration, bookings, and escalations; it does not report provider billing.
+Receptionist settings include an opening greeting, reference/knowledge text, structured FAQs, a per-business IANA time zone, structured weekly working hours, optional Cal.com selector, Cartesia voice ID, and speech-output mode. The schedule is configured in the dashboard during creation and remains editable in Business setup. This starter does not parse uploaded documents or implement embeddings/vector search. The dashboard shows integration state, service/deploy status, recent browser calls, and app-level usage such as call duration, bookings, and escalations; it does not report provider billing.
 
 Twilio fields accept Account SID, Auth Token, and an E.164 phone number. Values may be saved to the clinic Render environment, but `TWILIO_ENABLED` remains `false`: the app makes no Twilio API calls, creates no phone webhook, provisions no number, and does not route phone calls. A browser-test handoff is a logged escalation event, not a phone transfer.
 
@@ -21,7 +21,7 @@ Pipecat is the open-source Python framework; it does not require Pipecat Cloud o
 - Node.js 22+ and pnpm 11.25.0 for the dashboard; Python 3.11+ for the agent.
 - A Supabase project and permission to apply its schema migrations.
 - A Render account/API key and a private Git repository that Render can access. The repository must contain both the dashboard and `agent/` directory.
-- A Gemini API key for voice conversation. Cartesia API key and voice ID are needed to use Cartesia mode. Cal.com API key and an event selector are needed for scheduling.
+- A Gemini API key for voice conversation. Cartesia API key and voice ID are needed to use Cartesia mode. Cal.com API key and an event selector are optional and are required only to finalize bookings through an external Cal.com calendar.
 
 The Render API key can create services and set their environment variables. Keep it in protected server configuration only. Do not place it in browser code, Supabase, `.env.example`, or source control. The project does not need a separate generated “copy key”: the dashboard uses the Render API key server-side to provision each service.
 
@@ -82,7 +82,7 @@ export TENANT_ID=00000000-0000-4000-8000-000000000001
 export VOICE_TOKEN_SIGNING_SECRET="$(node --input-type=module -e "import {hkdfSync} from 'node:crypto'; const tenant=process.env.TENANT_ID; console.log(Buffer.from(hkdfSync('sha256', Buffer.from(process.env.DASHBOARD_SESSION_SECRET, 'hex'), Buffer.from('dentdesk-voice:'+tenant), Buffer.from('dentdesk-voice-session-v1'), 32)).toString('hex'))")"
 ```
 
-Set `CARTESIA_API_KEY` if the clinic selects Cartesia mode and `CALCOM_API_KEY` plus a valid event selector to enable scheduling. The service honors Render's `PORT` and defaults to `10000`. Its `/health` route is an unauthenticated liveness check; `/ws` requires the dashboard's short-lived tenant-scoped voice token and the exact configured dashboard origin. Never commit `.env` or signing keys.
+Set `CARTESIA_API_KEY` if the receptionist selects Cartesia mode. Set `CALCOM_API_KEY` plus a valid event selector only if external Cal.com booking is desired; availability itself is calculated from the dashboard's weekly working hours. The service honors Render's `PORT` and defaults to `10000`. Its `/health` route is an unauthenticated liveness check; `/ws` requires the dashboard's short-lived tenant-scoped voice token and the exact configured dashboard origin. Never commit `.env` or signing keys.
 
 ## Supabase migrations
 
@@ -101,9 +101,9 @@ The agent does not store raw audio, caller transcripts, caller identity, or full
 
 - **Gemini Live native speech** is the default real-time mode.
 - **Cartesia streaming TTS** uses a configured voice ID and Gemini Live text output. Support varies by Gemini model; if the selected model cannot provide text output, the voice session reports an error instead of silently switching modes.
-- Availability lookup is read-only. Booking, rescheduling and cancellation require browser approval of the exact proposed change. Rescheduling/cancellation also require the supplied attendee email to match the existing Cal.com booking. This is a basic match only, not a clinic-approved identity-verification procedure.
+- Availability is generated from the weekly working hours saved in the dashboard, using that receptionist's configured IANA timezone. Repair slots are 60 minutes and begin every 30 minutes within enabled business hours. Booking, rescheduling and cancellation require browser approval of the exact proposed change. Rescheduling/cancellation also require the supplied attendee email to match the existing Cal.com booking. This is a basic match only, not a clinic-approved identity-verification procedure.
 - Human escalation creates a browser event and call-log flag only. No telephone transfer occurs.
-- Cal.com scheduling needs either a numeric event type ID or an event slug plus exactly one owner username or team slug. If the key or selector is missing, scheduling tools are unavailable.
+- Cal.com is an optional external booking adapter. It needs either a numeric event type ID or an event slug plus exactly one owner username or team slug. Without Cal.com, the receptionist can still calculate and offer times from dashboard working hours, but cannot finalize an external calendar booking.
 
 ## Project structure
 

@@ -11,7 +11,7 @@ export interface Company {
   business_type: string;
   is_active: boolean;
   timezone: string;
-  receptionist_config: { greeting?: string; knowledge_base?: string; voice_output_mode?: 'native' | 'cartesia'; faqs?: Array<{ question: string; answer: string }>; transfer_enabled?: boolean };
+  receptionist_config: { greeting?: string; knowledge_base?: string; voice_output_mode?: 'native' | 'cartesia'; faqs?: Array<{ question: string; answer: string }>; transfer_enabled?: boolean; working_hours?: Record<string, { enabled: boolean; start: string; end: string }> };
 }
 
 export interface SessionUser {
