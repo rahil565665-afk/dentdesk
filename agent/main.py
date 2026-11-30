@@ -278,7 +278,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             name = _clean_text(params.arguments.get("patient_name"), "patient_name", max_len=120)
             email = _clean_email(params.arguments.get("patient_email"))
             start = _aware_iso(params.arguments.get("start"), "start")
-            zone_name = _clean_text(params.arguments.get("time_zone", "UTC"), "time_zone", max_len=80)
+            zone_name = clinic.get("timezone") or "America/Los_Angeles"
             try:
                 ZoneInfo(zone_name)
             except ZoneInfoNotFoundError as exc:
