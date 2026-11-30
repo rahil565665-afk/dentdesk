@@ -112,6 +112,9 @@ def normalize_company_row(row: dict[str, Any], tenant_id: str) -> dict[str, Any]
     return {
         "tenant_id": tenant_id,
         "clinic_name": text(raw.get("clinic_name"), 120),
+        "business_name": text(row.get("name"), 160),
+        "business_type": text(row.get("business_type"), 80),
+        "timezone": text(row.get("timezone"), 80, "America/Los_Angeles"),
         "greeting": text(raw.get("greeting"), 500),
         "knowledge": text(raw.get("knowledge_base"), 8000),
         "faqs": faqs,
