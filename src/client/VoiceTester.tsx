@@ -182,12 +182,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           onServerMessage: (data: unknown) => {
             if (!data || typeof data !== 'object') return;
             const message = data as { type?: unknown; approvalId?: unknown; operation?: unknown; summary?: unknown; reason?: unknown };
-            if (message.type === 'dental.approval.request' && typeof message.approvalId === 'string' && typeof message.operation === 'string' && message.summary && typeof message.summary === 'object') {
+            if (message.type === 'repair.approval.request' && typeof message.approvalId === 'string' && typeof message.operation === 'string' && message.summary && typeof message.summary === 'object') {
               const details = message.summary as Record<string, unknown>;
               const readable = Object.entries(details).map(([key, value]) => `${key.replaceAll(/([A-Z])/g, ' $1').replaceAll('_', ' ')}: ${String(value)}`).join('\n');
               setPending({ approvalId: message.approvalId, summary: `${message.operation.replaceAll('_', ' ')}\n${readable}` });
             }
-            if (message.type === 'dental.escalation.requested') {
+            if (message.type === 'repair.escalation.requested') {
               setStatus('transfer_requested');
               setError(typeof message.reason === 'string' ? `A clinic team member has been requested: ${message.reason}. This browser test cannot transfer the call to a phone line.` : 'A clinic team member has been requested. This browser test cannot transfer the call to a phone line.');
             }
@@ -202,7 +202,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         await client.disconnect().catch(() => {});
       } else if (clientRef.current === client) {
         heartbeatRef.current = window.setInterval(() => {
-          if (clientRef.current === client) client.sendClientMessage('dental.active.heartbeat', { at: Date.now() });
+          if (clientRef.current === client) client.sendClientMessage('repair.active.heartbeat', { at: Date.now() });
         }, 25_000);
       }
     } catch (cause) {
@@ -232,7 +232,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   }
 
   function decide(approved: boolean) {
-    if (pending) clientRef.current?.sendClientMessage('dental.approval.response', { approvalId: pending.approvalId, approved });
+    if (pending) clientRef.current?.sendClientMessage('repair.approval.response', { approvalId: pending.approvalId, approved });
     if (!approved) appendTranscript({ role: 'system', text: 'Repair visit action was not approved. No change was made.' });
     setPending(null);
   }
