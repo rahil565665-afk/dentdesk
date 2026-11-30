@@ -197,7 +197,7 @@ class ApprovalGate:
         self.pending[approval_id] = future
         await rtvi.send_server_message(
             {
-                "type": "dental.approval.request",
+                "type": "repair.approval.request",
                 "approvalId": approval_id,
                 "operation": operation,
                 "summary": summary,
@@ -303,7 +303,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                     raw_end = result.get("end")
                     parsed_end = _aware_iso(raw_end, "Cal.com booking end") if isinstance(raw_end, str) else None
                     event_type = result.get("eventType")
-                    appointment_type = event_type.get("title", "dental_visit") if isinstance(event_type, dict) else "dental_visit"
+                    appointment_type = event_type.get("title", "repair_visit") if isinstance(event_type, dict) else "repair_visit"
                     logged = await record_appointment({
                         "bookingUid": _clean_booking_uid(booking_uid),
                         "status": _booking_status(result.get("status")),
@@ -401,7 +401,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             },
         )
         await worker.rtvi.send_server_message(
-            {"type": "dental.escalation.requested", "tenantId": tenant_id, "reason": reason}
+            {"type": "repair.escalation.requested", "tenantId": tenant_id, "reason": reason}
         )
         await params.result_callback({"ok": True, "message": "The browser escalation event was sent. No phone call was placed."})
 
@@ -498,7 +498,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
 
     @rtvi.event_handler("on_client_message")
     async def on_client_message(processor: Any, message: Any) -> None:
-        if message.type != "dental.approval.response" or not isinstance(message.data, dict):
+        if message.type != "repair.approval.response" or not isinstance(message.data, dict):
             return
         gate.answer(message.data.get("approvalId"), message.data.get("approved"))
 
