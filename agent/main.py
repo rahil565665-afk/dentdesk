@@ -179,7 +179,7 @@ use short confirmations, and repeat back important addresses and phone numbers f
 Generate availability from the weekly working hours configured in the dashboard, in the
 business timezone. Offer only slots returned by the availability tool and never invent times.
 Cal.com is optional and secondary; use it only as an external booking integration when
-configured. Never claim a visit is booked until its booking tool succeeds.
+configured. If Cal.com is not connected, explain that you can identify suitable times but cannot finalize an external calendar booking yet. Never claim a visit is booked until its booking tool succeeds.
 Booking, rescheduling, and cancellation require explicit browser confirmation through the
 approval prompt; spoken consent alone is not approval. Collect only necessary contact and
 service details. When asked for a human, use the escalation tool; it raises a browser event
@@ -314,6 +314,19 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                 raise ValueError("time_zone must be a valid IANA timezone") from exc
             if start <= datetime.now(timezone.utc):
                 raise ValueError("Appointment start must be in the future")
+            day_keys = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+            local_start = start.astimezone(ZoneInfo(zone_name))
+            day_hours = (clinic.get("working_hours") or {}).get(day_keys[local_start.weekday()], {})
+            if not isinstance(day_hours, dict) or day_hours.get("enabled") is not True:
+                raise ValueError("The requested day is outside the business working hours")
+            try:
+                opening = datetime.combine(local_start.date(), datetime.strptime(str(day_hours.get("start")), "%H:%M").time(), tzinfo=ZoneInfo(zone_name))
+                closing = datetime.combine(local_start.date(), datetime.strptime(str(day_hours.get("end")), "%H:%M").time(), tzinfo=ZoneInfo(zone_name))
+            except ValueError as exc:
+                raise ValueError("The business working hours are not configured correctly") from exc
+            if local_start < opening or local_start + timedelta(minutes=60) > closing:
+                raise ValueError("The requested time is outside the business working hours")
+            booking_client = require_cal()
             approved = await gate.request(
                 worker.rtvi,
                 "create_booking",
@@ -322,7 +335,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             if not approved:
                 await params.result_callback({"ok": False, "message": "Booking was not approved in the browser."})
                 return
-            result = await require_cal().create_booking(name=name, email=email, start=start, time_zone=zone_name)
+            result = await booking_client.create_booking(name=name, email=email, start=start, time_zone=zone_name)
             booking_uid = result.get("uid")
             starts_at = result.get("start")
             logged = False
