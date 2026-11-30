@@ -84,6 +84,17 @@ def normalize_company_row(row: dict[str, Any], tenant_id: str) -> dict[str, Any]
         raw = {}
     raw_calcom: dict[str, Any] = raw["calcom"] if isinstance(raw.get("calcom"), dict) else {}
     raw_cartesia: dict[str, Any] = raw["cartesia"] if isinstance(raw.get("cartesia"), dict) else {}
+    working_hours = raw.get("working_hours")
+    if not isinstance(working_hours, dict) or not working_hours:
+        working_hours = {
+            "mon": {"enabled": True, "start": "09:00", "end": "17:00"},
+            "tue": {"enabled": True, "start": "09:00", "end": "17:00"},
+            "wed": {"enabled": True, "start": "09:00", "end": "17:00"},
+            "thu": {"enabled": True, "start": "09:00", "end": "17:00"},
+            "fri": {"enabled": True, "start": "09:00", "end": "17:00"},
+            "sat": {"enabled": False, "start": "09:00", "end": "17:00"},
+            "sun": {"enabled": False, "start": "09:00", "end": "17:00"},
+        }
 
     def text(value: Any, limit: int, default: str = "") -> str:
         if not isinstance(value, str):
@@ -115,7 +126,7 @@ def normalize_company_row(row: dict[str, Any], tenant_id: str) -> dict[str, Any]
         "business_name": text(row.get("name"), 160),
         "business_type": text(row.get("business_type"), 80),
         "timezone": text(row.get("timezone"), 80) or "America/Los_Angeles",
-        "working_hours": raw.get("working_hours") if isinstance(raw.get("working_hours"), dict) else {},
+        "working_hours": working_hours,
         "greeting": text(raw.get("greeting"), 500),
         "knowledge": text(raw.get("knowledge_base"), 8000),
         "faqs": faqs,
