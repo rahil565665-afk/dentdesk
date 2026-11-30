@@ -1,6 +1,6 @@
-# DentDesk Dental Receptionist Console
+# LeakDesk Water Leak Repair Receptionist Console
 
-A passcode-protected management dashboard for creating and managing one independent open-source Pipecat service per clinic. The browser tester streams microphone audio in real time over a Pipecat WebSocket; Gemini Live native speech is the default. Cartesia streaming TTS is an optional clinic setting. Cal.com API v2 is used for scheduling actions. This is a non-production demo, not a healthcare-compliance certification.
+A passcode-protected management dashboard for creating and managing one independent open-source Pipecat water-leak repair receptionist per service business. The browser tester streams microphone audio in real time over a Pipecat WebSocket; Gemini Live native speech is the default, with a longer end-of-speech window to reduce premature replies. Cartesia streaming TTS is an optional clinic setting. Cal.com API v2 is the source of truth for repair-visit availability and scheduling. New repair receptionist services use Pacific Time (`America/Los_Angeles`). This is a non-production demo, not a healthcare-compliance certification.
 
 ## What the application does
 
