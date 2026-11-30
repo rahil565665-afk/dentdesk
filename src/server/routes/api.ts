@@ -189,7 +189,7 @@ const createTenantSchema = z.object({
     greeting: z.string().trim().min(1).max(800),
     knowledge_base: z.string().trim().min(1).max(16000),
     voice_output_mode: z.enum(['native', 'cartesia']).optional(),
-    working_hours: z.record(z.string(), z.object({ enabled: z.boolean(), start: z.string().regex(/^([01]\\d|2[0-3]):[0-5]\\d$/), end: z.string().regex(/^([01]\\d|2[0-3]):[0-5]\\d$/) })).optional(),
+    working_hours: z.record(z.string(), z.object({ enabled: z.boolean(), start: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/), end: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/) })).optional(),
   }).strict(),
   integrations: z.object({
     geminiApiKey: z.string().trim().max(4096),
@@ -295,7 +295,7 @@ const receptionistConfigSchema = z.object({
   greeting: z.string().trim().min(1).max(800).optional(),
   knowledge_base: z.string().trim().max(16000).optional(),
   voice_output_mode: z.enum(['native', 'cartesia']).optional(),
-  working_hours: z.record(z.string(), z.object({ enabled: z.boolean(), start: z.string().regex(/^([01]\\d|2[0-3]):[0-5]\\d$/), end: z.string().regex(/^([01]\\d|2[0-3]):[0-5]\\d$/) })).optional(),
+  working_hours: z.record(z.string(), z.object({ enabled: z.boolean(), start: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/), end: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/) })).optional(),
   faqs: z.array(z.object({ question: z.string().trim().min(1).max(300), answer: z.string().trim().min(1).max(2000) })).max(50).optional(),
   transfer_enabled: z.boolean().optional(),
   cartesia: z.object({ voice_id: z.string().trim().max(256).nullable().optional() }).optional(),
