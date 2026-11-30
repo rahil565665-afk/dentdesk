@@ -176,9 +176,10 @@ question instead of repeatedly demanding a service category. Let callers finish 
 do not interrupt, and allow a brief pause of about one second after they finish before replying.
 If a thought sounds incomplete, wait for more speech rather than guessing. Speak naturally,
 use short confirmations, and repeat back important addresses and phone numbers for checking.
-Use the configured business timezone for every availability lookup and booking. Availability
-must come only from the connected Cal.com event schedule; never invent, infer, or offer slots
-that the availability tool did not return. Never claim a visit is booked until its tool succeeds.
+Generate availability from the weekly working hours configured in the dashboard, in the
+business timezone. Offer only slots returned by the availability tool and never invent times.
+Cal.com is optional and secondary; use it only as an external booking integration when
+configured. Never claim a visit is booked until its booking tool succeeds.
 Booking, rescheduling, and cancellation require explicit browser confirmation through the
 approval prompt; spoken consent alone is not approval. Collect only necessary contact and
 service details. When asked for a human, use the escalation tool; it raises a browser event
@@ -265,12 +266,40 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                 raise ValueError("Requested availability range must be future-dated and at most 14 days")
             zone_name = clinic.get("timezone") or "America/Los_Angeles"
             try:
-                ZoneInfo(zone_name)
+                zone = ZoneInfo(zone_name)
             except ZoneInfoNotFoundError as exc:
-                raise ValueError("time_zone must be a valid IANA timezone") from exc
-            result = await require_cal().available_slots(start, end, zone_name)
-            await params.result_callback({"ok": True, "availability": result})
-        except (ValueError, CalComError) as exc:
+                raise ValueError("Configured business timezone is not a valid IANA timezone") from exc
+            hours = clinic.get("working_hours") if isinstance(clinic.get("working_hours"), dict) else {}
+            day_keys = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+            slots: list[dict[str, str]] = []
+            local_day = start.astimezone(zone).date()
+            last_day = end.astimezone(zone).date()
+            duration = timedelta(minutes=60)
+            while local_day <= last_day:
+                day_hours = hours.get(day_keys[local_day.weekday()])
+                if isinstance(day_hours, dict) and day_hours.get("enabled") is True:
+                    try:
+                        opening = datetime.strptime(str(day_hours.get("start")), "%H:%M").time()
+                        closing = datetime.strptime(str(day_hours.get("end")), "%H:%M").time()
+                    except ValueError:
+                        opening = closing = None
+                    if opening and closing and opening < closing:
+                        cursor = datetime.combine(local_day, opening, tzinfo=zone)
+                        close_at = datetime.combine(local_day, closing, tzinfo=zone)
+                        while cursor + duration <= close_at:
+                            slot_start = cursor.astimezone(timezone.utc)
+                            slot_end = (cursor + duration).astimezone(timezone.utc)
+                            if slot_start >= start and slot_start >= now and slot_end <= end:
+                                slots.append({"start": cursor.isoformat(), "end": (cursor + duration).isoformat(), "timeZone": zone_name})
+                            cursor += timedelta(minutes=30)
+                local_day += timedelta(days=1)
+            await params.result_callback({
+                "ok": True,
+                "availability": slots,
+                "source": "dashboard_working_hours",
+                "bookingNote": "Cal.com is optional. Connect it in Integrations if external calendar booking is required."
+            })
+        except ValueError as exc:
             await params.result_callback({"ok": False, "message": str(exc)})
 
     async def create_booking(params: FunctionCallParams) -> None:
@@ -408,7 +437,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
     schemas = [
         FunctionSchema(
             name="check_repair_availability",
-            description="Read available repair-visit slots from the connected Cal.com schedule in the configured business timezone. Never invent availability.",
+            description="Generate available repair-visit slots from the weekly working hours saved in the dashboard, using the business timezone. Cal.com is optional and secondary.",
             properties={
                 "start": {"type": "string", "description": "ISO-8601 datetime with timezone."},
                 "end": {"type": "string", "description": "ISO-8601 datetime with timezone, no more than 14 days after start."},
@@ -417,7 +446,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
         ),
         FunctionSchema(
             name="create_repair_visit_booking",
-            description="Book a water-leak repair visit only after the browser user explicitly approves the exact booking summary.",
+            description="Book a repair visit through the optional connected Cal.com integration only after confirming the requested time is inside dashboard working hours and the browser user approves.",
             properties={
                 "patient_name": {"type": "string"},
                 "patient_email": {"type": "string"},
