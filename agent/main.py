@@ -150,7 +150,7 @@ def _appointment_prompt_context(config: dict[str, Any]) -> str:
     greeting = config["greeting"]
     faqs = config.get("faqs", [])
     faq_text = "\n".join(
-        f"Q: {item['question']}\\nA: {item['answer']}"
+        f"Q: {item['question']}\nA: {item['answer']}"
         for item in faqs
         if isinstance(item, dict) and item.get("question") and item.get("answer")
     )
