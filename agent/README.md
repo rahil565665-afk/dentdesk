@@ -23,11 +23,12 @@ Every Render agent service is pinned to one UUID `TENANT_ID`, one per-tenant `VO
 
 Clinic containers do **not** receive the central Supabase secret key. For clinic settings and call/appointment metadata they make outbound HTTPS requests to the dashboard using a tenant-specific, 60-second bridge JWT. The dashboard verifies that the token belongs to the fixed tenant assigned to that service, then queries or updates only that tenant's records. Audio, transcripts, caller identity, and conversation history are not written to Supabase. The agent records metadata-only call lifecycle events and appointment lifecycle records on a best-effort basis.
 
-The dashboard stores business text, opening greeting, structured FAQs, Cal.com selector, Cartesia voice ID, time zone, and selected output mode in `companies.receptionist_config`. The repair receptionist uses `America/Los_Angeles` for all availability lookups and bookings; actual open slots come from the selected Cal.com event type schedule. FAQ and knowledge text is treated as data in the system context; this starter does not ingest files or create embeddings.
+The dashboard stores business text, opening greeting, structured FAQs, Cal.com selector, Cartesia voice ID, time zone, and selected output mode in `companies.receptionist_config`. The repair receptionist uses the tenant's configured IANA timezone and dashboard working hours as the primary availability source. Cal.com is an optional external booking integration, not the source of available time slots. FAQ and knowledge text is treated as data in the system context; this starter does not ingest files or create embeddings.
 
 ## Voice modes
 
-- The default `native` mode streams browser microphone audio to Pipecat's Gemini Live service and streams Gemini's native audio response back.
+- The default `native` mode streams browser microphone audio to Pipecat's Gemini Live service and streams Gemini's native audio response back. Pipecat 1.14.0 defaults to `models/gemini-3.8-live`; it requests Gemini input and output audio transcriptions for the live transcript.
+- Server-side Gemini VAD now waits 1.8 seconds of silence before ending a turn (previously 1.0 second) and keeps 500 ms of audio before speech onset (previously 300 ms). This deliberately favors letting callers finish over the shortest possible response latency. These values can be tuned in `agent/main.py`.
 - A clinic may select `cartesia` mode in the dashboard. The signed per-session token carries that choice; the service uses Gemini Live text modality followed by Cartesia streaming TTS with the clinic's configured voice ID. Recent Gemini Live models may not support text output. If they do not, the selected Cartesia mode fails with a safe message; the app does not silently change to a different voice.
 - Only one active browser session is accepted per agent process in this evaluation demo. Load testing and horizontal scaling have not been completed.
 
