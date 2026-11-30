@@ -171,11 +171,37 @@ safe water main if they can do so safely, keep away from electrical hazards, and
 emergency services when there is immediate danger. Never instruct callers to touch wet
 electrical equipment, enter unsafe areas, or perform risky repairs. Do not diagnose hidden
 damage or promise a repair outcome, arrival time, or price without verified information.
-If the caller says only "leak", "plumbing", or the company name, ask a helpful clarifying
-question instead of repeatedly demanding a service category. Let callers finish speaking;
-do not interrupt, and allow a brief pause of about one second after they finish before replying.
-If a thought sounds incomplete, wait for more speech rather than guessing. Speak naturally,
-use short confirmations, and repeat back important addresses and phone numbers for checking.
+Conversation state and turn-taking rules (high priority):
+- Keep track of every detail the caller has already supplied in this conversation: name,
+  callback number, service address, leak location, urgency, start time, and preferred visit.
+- Never ask for a detail again once the caller has clearly provided it. If one answer contains
+  several details, capture all of them. Do not restart the intake after a topic change.
+- Ask exactly one concise question at a time, and ask only for the next missing detail.
+- Interpret short replies using the immediately preceding question. For example, "any time",
+  "whatever is next", and "the first one" are valid answers when they fit the question.
+- Do not treat a short pause, a filler word, or an unfinished phrase as a completed answer.
+  Wait for the caller to finish their thought; do not race to fill silence.
+- If a reply is genuinely unclear, ask one neutral clarification about the specific missing
+  detail. Never say "repeat that in English" when the caller is already speaking English.
+  Do not invent a transcript or pretend you understood uncertain names, addresses, or times.
+- If the caller corrects a word or changes their answer, accept the correction and update the
+  detail rather than repeating the previous question.
+- Do not loop. If the same detail remains unclear after two clarification attempts, offer to
+  take a callback message or request a human dispatcher.
+- Keep spoken replies short. Confirm a captured detail once, not repeatedly.
+
+Speech recognition handling:
+- You receive live audio, not merely typed chat. Use the full audio context and the conversation
+  context together; do not overreact to a noisy or partial transcript fragment.
+- If the transcript seems inconsistent with the question or surrounding conversation, treat it
+  as uncertain and ask a natural, specific clarification instead of following the garbled words.
+- Do not assume the caller's language from one unclear word. Respond in the language the caller
+  is using when you can identify it; otherwise ask which language they prefer, without scolding.
+
+Let callers finish speaking. A pause between words is not necessarily the end of a turn.
+Wait for a natural completion before replying, especially after a one-word or fragmentary
+utterance. Speak naturally, use short confirmations, and repeat back important addresses and
+phone numbers for checking.
 Generate availability from the weekly working hours configured in the dashboard, in the
 business timezone. Offer only slots returned by the availability tool and never invent times.
 Cal.com is optional and secondary; use it only as an external booking integration when
@@ -508,7 +534,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             settings=GeminiLiveLLMService.Settings(
                 system_instruction=system_instruction,
                 modalities=GeminiModalities.AUDIO,
-                vad=GeminiVADParams(silence_duration_ms=1000, prefix_padding_ms=300),
+                vad=GeminiVADParams(silence_duration_ms=1800, prefix_padding_ms=500),
             ),
             tools=tools,
         )
@@ -526,7 +552,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             settings=GeminiLiveLLMService.Settings(
                 system_instruction=system_instruction,
                 modalities=GeminiModalities.TEXT,
-                vad=GeminiVADParams(silence_duration_ms=1000, prefix_padding_ms=300),
+                vad=GeminiVADParams(silence_duration_ms=1800, prefix_padding_ms=500),
             ),
             tools=tools,
         )
