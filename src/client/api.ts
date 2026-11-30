@@ -18,7 +18,7 @@ export interface NewTenantInput {
   name: string;
   slug: string;
   timezone: string;
-  receptionist_config: { greeting: string; knowledge_base: string; voice_output_mode?: 'native' | 'cartesia' };
+  receptionist_config: { greeting: string; knowledge_base: string; voice_output_mode?: 'native' | 'cartesia'; working_hours: Record<string, { enabled: boolean; start: string; end: string }> };
   integrations: {
     geminiApiKey: string;
     cartesiaApiKey: string;
