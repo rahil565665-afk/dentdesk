@@ -1,5 +1,5 @@
 # Python 3.11+
-pipecat-ai[google,cartesia,websocket]==1.14.0
+pipecat-ai[google,cartesia,websocket,deepgram]==1.14.0
 fastapi==0.115.12
 uvicorn==0.34.0
 httpx==0.28.1

@@ -23,11 +23,9 @@ from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
 from pipecat.serializers.protobuf import ProtobufFrameSerializer
-from pipecat.services.google.gemini_live.llm import (
-    GeminiLiveLLMService,
-    GeminiModalities,
-    GeminiVADParams,
-)
+from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
+from pipecat.services.google.llm import GoogleLLMService
+from pipecat.services.google.tts import GeminiTTSService
 from pipecat.services.llm_service import FunctionCallParams
 from pipecat.transports.websocket.fastapi import (
     FastAPIWebsocketParams,
@@ -171,11 +169,37 @@ safe water main if they can do so safely, keep away from electrical hazards, and
 emergency services when there is immediate danger. Never instruct callers to touch wet
 electrical equipment, enter unsafe areas, or perform risky repairs. Do not diagnose hidden
 damage or promise a repair outcome, arrival time, or price without verified information.
-If the caller says only "leak", "plumbing", or the company name, ask a helpful clarifying
-question instead of repeatedly demanding a service category. Let callers finish speaking;
-do not interrupt, and allow a brief pause of about one second after they finish before replying.
-If a thought sounds incomplete, wait for more speech rather than guessing. Speak naturally,
-use short confirmations, and repeat back important addresses and phone numbers for checking.
+Conversation state and turn-taking rules (high priority):
+- Keep track of every detail the caller has already supplied in this conversation: name,
+  callback number, service address, leak location, urgency, start time, and preferred visit.
+- Never ask for a detail again once the caller has clearly provided it. If one answer contains
+  several details, capture all of them. Do not restart the intake after a topic change.
+- Ask exactly one concise question at a time, and ask only for the next missing detail.
+- Interpret short replies using the immediately preceding question. For example, "any time",
+  "whatever is next", and "the first one" are valid answers when they fit the question.
+- Do not treat a short pause, a filler word, or an unfinished phrase as a completed answer.
+  Wait for the caller to finish their thought; do not race to fill silence.
+- If a reply is genuinely unclear, ask one neutral clarification about the specific missing
+  detail. Never say "repeat that in English" when the caller is already speaking English.
+  Do not invent a transcript or pretend you understood uncertain names, addresses, or times.
+- If the caller corrects a word or changes their answer, accept the correction and update the
+  detail rather than repeating the previous question.
+- Do not loop. If the same detail remains unclear after two clarification attempts, offer to
+  take a callback message or request a human dispatcher.
+- Keep spoken replies short. Confirm a captured detail once, not repeatedly.
+
+Speech recognition handling:
+- You receive live audio, not merely typed chat. Use the full audio context and the conversation
+  context together; do not overreact to a noisy or partial transcript fragment.
+- If the transcript seems inconsistent with the question or surrounding conversation, treat it
+  as uncertain and ask a natural, specific clarification instead of following the garbled words.
+- Do not assume the caller's language from one unclear word. Respond in the language the caller
+  is using when you can identify it; otherwise ask which language they prefer, without scolding.
+
+Let callers finish speaking. A pause between words is not necessarily the end of a turn.
+Wait for a natural completion before replying, especially after a one-word or fragmentary
+utterance. Speak naturally, use short confirmations, and repeat back important addresses and
+phone numbers for checking.
 Generate availability from the weekly working hours configured in the dashboard, in the
 business timezone. Offer only slots returned by the availability tool and never invent times.
 Cal.com is optional and secondary; use it only as an external booking integration when
@@ -231,13 +255,14 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
     """Build and run one Pipecat pipeline on an already authorized socket."""
     tenant_id = os.getenv("TENANT_ID", "").strip()
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    deepgram_key = os.getenv("DEEPGRAM_API_KEY", "").strip()
     try:
         clinic = await load_company_config(tenant_id)
     except TenantConfigError:
         await websocket.close(code=1011, reason="Clinic configuration is unavailable")
         return False
-    if not gemini_key:
-        await websocket.close(code=1011, reason="Voice service is not configured")
+    if not gemini_key or not deepgram_key:
+        await websocket.close(code=1011, reason="Voice service is not configured; GEMINI_API_KEY and DEEPGRAM_API_KEY are required")
         return False
 
     if mode not in {"native", "cartesia"}:
@@ -502,17 +527,72 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
     tools = ToolsSchema(standard_tools=schemas)
     system_instruction = _appointment_prompt_context(clinic)
 
-    if mode == "native":
-        llm = GeminiLiveLLMService(
-            api_key=gemini_key,
-            settings=GeminiLiveLLMService.Settings(
-                system_instruction=system_instruction,
-                modalities=GeminiModalities.AUDIO,
-                vad=GeminiVADParams(silence_duration_ms=1000, prefix_padding_ms=300),
-            ),
-            tools=tools,
+    # Deepgram Flux handles incoming speech recognition and end-of-turn detection.
+    stt = DeepgramFluxSTTService(
+        api_key=deepgram_key,
+        settings=DeepgramFluxSTTService.Settings(
+            model="flux-general-en",
+            eot_threshold=0.8,
+            # Let Flux own turn boundaries, but don't let its low-latency start-of-turn
+            # interrupt cancel an in-flight LLM/TTS response (notably on speaker echo).
+            # The longer timeout also tolerates natural pauses inside caller sentences.
+            eot_timeout_ms=5000,
+            keyterm=[
+                "LeakDesk", "water leak", "plumber", "water main", "shutoff valve",
+                "pipe burst", "water heater", "ceiling leak", "slab leak",
+                "drywall", "dispatch", "repair visit",
+            ],
+        ),
+        should_interrupt=False,
+        watchdog_min_timeout=1.0,
+    )
+
+    # Safe diagnostics: never log transcript text, caller audio, credentials, or PII.
+    @stt.event_handler("on_connected")
+    async def on_deepgram_connected(*_args: Any) -> None:
+        logging.getLogger("voice.stt").info("Deepgram Flux stream connected")
+
+    @stt.event_handler("on_disconnected")
+    async def on_deepgram_disconnected(*_args: Any) -> None:
+        logging.getLogger("voice.stt").warning("Deepgram Flux stream disconnected")
+
+    @stt.event_handler("on_connection_error")
+    async def on_deepgram_connection_error(*args: Any) -> None:
+        error = args[-1] if args else None
+        logging.getLogger("voice.stt").error(
+            "Deepgram Flux connection error (%s)",
+            type(error).__name__ if error is not None else "unknown",
         )
-        processors: list[Any] = [llm]
+
+    @stt.event_handler("on_start_of_turn")
+    async def on_deepgram_start_of_turn(*_args: Any) -> None:
+        logging.getLogger("voice.stt").debug("Deepgram detected caller speech")
+
+    @stt.event_handler("on_end_of_turn")
+    async def on_deepgram_end_of_turn(_service: Any, transcript: str) -> None:
+        logging.getLogger("voice.stt").info(
+            "Deepgram finalized caller turn (%d characters)",
+            len(transcript or ""),
+        )
+
+    llm = GoogleLLMService(
+        api_key=gemini_key,
+        settings=GoogleLLMService.Settings(
+            model=os.getenv("GEMINI_TEXT_MODEL", "gemini-2.5-flash"),
+            system_instruction=system_instruction,
+            temperature=0.3,
+        ),
+    )
+    if mode == "native":
+        tts = GeminiTTSService(
+            api_key=gemini_key,
+            settings=GeminiTTSService.Settings(
+                model=os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts"),
+                voice=os.getenv("GEMINI_TTS_VOICE", "Kore"),
+                language="en-US",
+                prompt="Speak clearly and naturally as a friendly, calm water-leak repair receptionist. Use a moderate pace and brief pauses.",
+            ),
+        )
     else:
         cartesia_key = os.getenv("CARTESIA_API_KEY", "").strip()
         voice_id = clinic.get("cartesia_voice_id", "").strip()
@@ -521,20 +601,10 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             return False
         from pipecat.services.cartesia.tts import CartesiaTTSService
 
-        llm = GeminiLiveLLMService(
-            api_key=gemini_key,
-            settings=GeminiLiveLLMService.Settings(
-                system_instruction=system_instruction,
-                modalities=GeminiModalities.TEXT,
-                vad=GeminiVADParams(silence_duration_ms=1000, prefix_padding_ms=300),
-            ),
-            tools=tools,
-        )
         tts = CartesiaTTSService(
             api_key=cartesia_key,
             settings=CartesiaTTSService.Settings(voice=voice_id),
         )
-        processors = [llm, tts]
 
     transport = FastAPIWebsocketTransport(
         websocket=websocket,
@@ -546,9 +616,9 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             allowed_origins=[os.getenv("DASHBOARD_ORIGIN", "").strip().rstrip("/")],
         ),
     )
-    context = LLMContext()
+    context = LLMContext(tools=tools)
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(context)
-    pipeline = Pipeline([transport.input(), user_aggregator, *processors, transport.output(), assistant_aggregator])
+    pipeline = Pipeline([transport.input(), stt, user_aggregator, llm, tts, transport.output(), assistant_aggregator])
     worker = PipelineWorker(pipeline, params=PipelineParams(enable_metrics=False, enable_usage_metrics=False))
     rtvi = worker.rtvi
 

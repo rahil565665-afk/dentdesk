@@ -23,12 +23,13 @@ Every Render agent service is pinned to one UUID `TENANT_ID`, one per-tenant `VO
 
 Clinic containers do **not** receive the central Supabase secret key. For clinic settings and call/appointment metadata they make outbound HTTPS requests to the dashboard using a tenant-specific, 60-second bridge JWT. The dashboard verifies that the token belongs to the fixed tenant assigned to that service, then queries or updates only that tenant's records. Audio, transcripts, caller identity, and conversation history are not written to Supabase. The agent records metadata-only call lifecycle events and appointment lifecycle records on a best-effort basis.
 
-The dashboard stores business text, opening greeting, structured FAQs, Cal.com selector, Cartesia voice ID, time zone, and selected output mode in `companies.receptionist_config`. The repair receptionist uses `America/Los_Angeles` for all availability lookups and bookings; actual open slots come from the selected Cal.com event type schedule. FAQ and knowledge text is treated as data in the system context; this starter does not ingest files or create embeddings.
+The dashboard stores business text, opening greeting, structured FAQs, Cal.com selector, Cartesia voice ID, time zone, and selected output mode in `companies.receptionist_config`. The repair receptionist uses the tenant's configured IANA timezone and dashboard working hours as the primary availability source. Cal.com is an optional external booking integration, not the source of available time slots. FAQ and knowledge text is treated as data in the system context; this starter does not ingest files or create embeddings.
 
 ## Voice modes
 
-- The default `native` mode streams browser microphone audio to Pipecat's Gemini Live service and streams Gemini's native audio response back.
-- A clinic may select `cartesia` mode in the dashboard. The signed per-session token carries that choice; the service uses Gemini Live text modality followed by Cartesia streaming TTS with the clinic's configured voice ID. Recent Gemini Live models may not support text output. If they do not, the selected Cartesia mode fails with a safe message; the app does not silently change to a different voice.
+- Incoming caller speech is transcribed by **Deepgram Flux** (`flux-general-en`), with domain keyterms, a conservative end-of-turn confidence threshold (`0.8`), and a 5-second hard turn timeout. Flux provides speech recognition and model-native turn detection; Gemini is no longer used to transcribe incoming audio. Flux's direct pipeline interruption is disabled so a start-of-turn event (including speaker echo) cannot cancel an in-flight Gemini/TTS response; Flux still supplies start/end-of-turn signals to the user-turn aggregator. Safe connection/turn diagnostics log event types and transcript length only, never transcript contents or caller data.
+- The conversation model remains Gemini through `GoogleLLMService` (`GEMINI_TEXT_MODEL`, default `gemini-2.5-flash`). The default `native` output mode uses Gemini TTS (`GEMINI_TTS_MODEL`, default `gemini-3.8-flash-lite-tts`; voice defaults to `Kore`). Cartesia output mode continues to use Cartesia TTS. In both modes, Deepgram is the sole incoming speech recognizer.
+- A clinic may select `cartesia` mode in the dashboard. The signed per-session token carries that choice; the service uses the same Gemini text LLM followed by Cartesia streaming TTS with the clinic's configured voice ID.
 - Only one active browser session is accepted per agent process in this evaluation demo. Load testing and horizontal scaling have not been completed.
 
 ## Cal.com actions
@@ -43,7 +44,7 @@ Render Free services may sleep after inactivity. The dashboard only probes an ag
 
 ## Required environment
 
-Required for the deployed agent: `TENANT_ID`, `VOICE_TOKEN_SIGNING_SECRET`, `DASHBOARD_ORIGIN`, and `GEMINI_API_KEY`. `CALCOM_API_KEY` is needed when appointment actions are enabled. `CARTESIA_API_KEY` is needed only when Cartesia output is selected. `PORT` is supplied by Render and honored. No Supabase URL or Supabase secret key is required in an agent service.
+Required for the deployed agent: `TENANT_ID`, `VOICE_TOKEN_SIGNING_SECRET`, `DASHBOARD_ORIGIN`, `GEMINI_API_KEY`, and `DEEPGRAM_API_KEY`. `GEMINI_TEXT_MODEL`, `GEMINI_TTS_MODEL`, and `GEMINI_TTS_VOICE` are optional overrides. `CALCOM_API_KEY` is needed when appointment actions are enabled. `CARTESIA_API_KEY` is needed only when Cartesia output is selected. `PORT` is supplied by Render and honored. No Supabase URL or Supabase secret key is required in an agent service.
 
 ## References
 
