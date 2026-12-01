@@ -64,7 +64,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   function appendTranscript(item: Transcript) { setTranscript((rows) => [...rows, item]); }
 
   async function waitForAgent(agentUrl: string, signal: AbortSignal): Promise<boolean> {
-    const healthUrl = new URL('health', agentUrl.endsWith('/') ? agentUrl : `${agentUrl}/`).toString();
+    const healthUrl = new URL('/health', agentUrl).toString();
     const deadline = Date.now() + WAKE_TIMEOUT_MS;
     while (Date.now() < deadline && !signal.aborted) {
       const remaining = deadline - Date.now();
@@ -95,7 +95,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     setError(''); setTranscript([]); setElapsed(0); setPending(null); setStatus('connecting');
     userDraftRef.current = false; outputSegmentRef.current = null;
     if (!tenant.agentUrl?.trim()) {
-      setError('Voice container is not configured for this clinic. Check its Cloudflare deployment before starting a test call.');
+      setError('Voice agent is not deployed for this clinic. Configure an agent URL before starting a test call.');
       setStatus('error');
       return;
     }
@@ -301,7 +301,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   };
   const minutes = String(Math.floor(elapsed / 60)).padStart(2, '0');
   const seconds = String(elapsed % 60).padStart(2, '0');
-  const visibleError = error || (!tenant.agentUrl?.trim() ? 'Voice container is not configured for this clinic.' : '');
+  const visibleError = error || (!tenant.agentUrl?.trim() ? 'Voice agent is not deployed for this clinic.' : '');
 
   return <div className="voice-layout">
     <section className="voice-stage panel">
