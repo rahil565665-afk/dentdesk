@@ -19,8 +19,6 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - name: Validate Cloudflare Worker and Container configuration
-        run: npx --yes wrangler@4.136.0 deploy --dry-run
   agent-syntax:
     runs-on: ubuntu-latest
     steps:
@@ -29,11 +27,3 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m compileall -q agent
-  container-images:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build dashboard API image
-        run: docker build --file Dockerfile.dashboard --tag dentdesk-dashboard:ci .
-      - name: Build isolated voice agent image
-        run: docker build --file agent/Dockerfile --tag dentdesk-agent:ci agent

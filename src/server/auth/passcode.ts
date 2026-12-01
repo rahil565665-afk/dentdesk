@@ -19,11 +19,8 @@ const attempts = new Map<string, LoginAttempt>();
 const MAX_ATTEMPTS = 8;
 const WINDOW_MS = 15 * 60 * 1000;
 
-function configuredOrigin(req: Request): string | null {
-  const forwardedHost = req.get('x-forwarded-host');
-  const forwardedProto = req.get('x-forwarded-proto');
-  const forwarded = forwardedHost ? `${forwardedProto === 'http' ? 'http' : 'https'}://${forwardedHost}` : '';
-  const raw = process.env.APP_PUBLIC_URL || forwarded;
+function configuredOrigin(): string | null {
+  const raw = process.env.APP_PUBLIC_URL || process.env.RENDER_EXTERNAL_URL;
   if (!raw) return null;
   try { return new URL(raw).origin; } catch { throw new HttpError(503, 'The dashboard public origin is not configured correctly.'); }
 }
@@ -33,7 +30,7 @@ export function assertTrustedOrigin(req: Request): void {
   if (!raw) throw new HttpError(403, 'A trusted browser origin is required.');
   let origin: URL;
   try { origin = new URL(raw); } catch { throw new HttpError(403, 'The browser origin is invalid.'); }
-  const configured = configuredOrigin(req);
+  const configured = configuredOrigin();
   if (configured) {
     if (origin.origin !== configured) throw new HttpError(403, 'The request origin is not allowed.');
     return;
