@@ -533,14 +533,48 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
         settings=DeepgramFluxSTTService.Settings(
             model="flux-general-en",
             eot_threshold=0.8,
-            eot_timeout_ms=2500,
+            # Let Flux own turn boundaries, but don't let its low-latency start-of-turn
+            # interrupt cancel an in-flight LLM/TTS response (notably on speaker echo).
+            # The longer timeout also tolerates natural pauses inside caller sentences.
+            eot_timeout_ms=5000,
             keyterm=[
                 "LeakDesk", "water leak", "plumber", "water main", "shutoff valve",
                 "pipe burst", "water heater", "ceiling leak", "slab leak",
                 "drywall", "dispatch", "repair visit",
             ],
         ),
+        should_interrupt=False,
+        watchdog_min_timeout=1.0,
     )
+
+    # Safe diagnostics: never log transcript text, caller audio, credentials, or PII.
+    @stt.event_handler("on_connected")
+    async def on_deepgram_connected(*_args: Any) -> None:
+        logging.getLogger("voice.stt").info("Deepgram Flux stream connected")
+
+    @stt.event_handler("on_disconnected")
+    async def on_deepgram_disconnected(*_args: Any) -> None:
+        logging.getLogger("voice.stt").warning("Deepgram Flux stream disconnected")
+
+    @stt.event_handler("on_connection_error")
+    async def on_deepgram_connection_error(*args: Any) -> None:
+        error = args[-1] if args else None
+        logging.getLogger("voice.stt").error(
+            "Deepgram Flux connection error (%s)",
+            type(error).__name__ if error is not None else "unknown",
+        )
+
+    @stt.event_handler("on_start_of_turn")
+    async def on_deepgram_start_of_turn(*_args: Any) -> None:
+        logging.getLogger("voice.stt").debug("Deepgram detected caller speech")
+
+    @stt.event_handler("on_end_of_turn")
+    async def on_deepgram_end_of_turn(_service: Any, transcript: str) -> None:
+        logging.getLogger("voice.stt").info(
+            "Deepgram finalized caller turn (%d characters)",
+            len(transcript or ""),
+        )
+
     llm = GoogleLLMService(
         api_key=gemini_key,
         settings=GoogleLLMService.Settings(
