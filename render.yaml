@@ -31,9 +31,7 @@ services:
         value: main
       - key: RENDER_REGION
         value: singapore
-      - key: RENDER_OWNER_ID
-        sync: false
       - key: DEEPGRAM_API_KEY
         sync: false
       - key: APP_PUBLIC_URL
-        sync: false
+        value: https://dentdesk.rahil565665.workers.dev
