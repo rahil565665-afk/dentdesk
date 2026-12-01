@@ -143,6 +143,14 @@ export class AgentContainer extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (path === "/__internal/configure" && request.method === "POST") return this.configure(request);
+    if (path === "/__internal/status" && request.method === "GET") {
+      const runtimeEnv = await this.runtimeEnvironment();
+      return Response.json({
+        geminiConfigured: Boolean(runtimeEnv?.GEMINI_API_KEY),
+        cartesiaConfigured: Boolean(runtimeEnv?.CARTESIA_API_KEY),
+        calcomConfigured: Boolean(runtimeEnv?.CALCOM_API_KEY),
+      });
+    }
     if (path === "/__internal/restart" && request.method === "POST") {
       if (this.ctx.container.running) await this.ctx.container.destroy("Clinic voice container restart requested");
       return Response.json({ ok: true });
@@ -229,6 +237,10 @@ export default {
         ? await request.clone().json().catch(() => null) as Record<string, any> | null
         : null;
       const lifecycleMatch = url.pathname.match(/^\/api\/tenants\/([0-9a-f-]{36})\/(redeploy|agent)$/i);
+      const integrationsMatch = url.pathname.match(/^\/api\/tenants\/([0-9a-f-]{36})\/integrations$/i);
+      if ((createInput || integrationsMatch) && (!env.DEEPGRAM_API_KEY?.trim() || !env.DASHBOARD_SESSION_SECRET?.trim())) {
+        return Response.json({ error: "Configure DEEPGRAM_API_KEY and DASHBOARD_SESSION_SECRET as Cloudflare Worker secrets before provisioning clinic voice containers." }, { status: 503 });
+      }
       const response = await env.DASHBOARD.getByName("dashboard").fetch(dashboardRequest(request));
 
       if (response.ok && response.status === 201 && createInput) {
@@ -244,12 +256,21 @@ export default {
       }
 
       if (response.ok && integrationMatch && integrationInput) {
-        const provider = integrationInput.provider;
         const tenantId = integrationMatch[1]!;
-        const keyName = provider === "gemini" ? "geminiApiKey" : provider === "cartesia" ? "cartesiaApiKey" : provider === "calcom" ? "calcomApiKey" : "";
-        if (keyName && typeof integrationInput[keyName] === "string" && integrationInput[keyName].trim()) {
-          const origin = request.headers.get("origin") || url.origin;
-          await configureAgent(env, tenantId, origin, { [keyName]: integrationInput[keyName] }, true);
+        const origin = request.headers.get("origin") || url.origin;
+        await configureAgent(env, tenantId, origin, integrationInput, true);
+      }
+
+      if (response.ok && integrationsMatch && request.method === "GET") {
+        const tenantId = integrationsMatch[1]!;
+        const statusResponse = await env.AGENTS.getByName(tenantId).fetch("https://container/__internal/status");
+        const runtimeStatus = await statusResponse.json().catch(() => ({})) as Record<string, boolean>;
+        const payload = await response.clone().json().catch(() => null) as { integrations?: Record<string, { configured?: boolean }> } | null;
+        if (payload?.integrations) {
+          payload.integrations.gemini = { ...payload.integrations.gemini, configured: Boolean(runtimeStatus.geminiConfigured) };
+          payload.integrations.cartesia = { ...payload.integrations.cartesia, configured: Boolean(runtimeStatus.cartesiaConfigured) && Boolean(payload.integrations.cartesia?.configured) };
+          payload.integrations.calcom = { ...payload.integrations.calcom, configured: Boolean(runtimeStatus.calcomConfigured) && Boolean(payload.integrations.calcom?.configured) };
+          return Response.json(payload, { status: response.status, headers: response.headers });
         }
       }
 
