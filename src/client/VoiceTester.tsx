@@ -43,6 +43,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const transcriptRef = useRef<HTMLDivElement | null>(null);
   const userDraftRef = useRef(false);
   const outputSegmentRef = useRef<number | string | null>(null);
+  const pendingEndRef = useRef(false);
+  const endCallTimerRef = useRef<number | null>(null);
 
   useEffect(() => { transcriptRef.current?.scrollTo({ top: transcriptRef.current.scrollHeight, behavior: 'smooth' }); }, [transcript]);
   useEffect(() => {
@@ -53,6 +55,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   useEffect(() => () => {
     runAbortRef.current?.abort();
     if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
+    if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
     const client = clientRef.current;
     clientRef.current = null;
     if (client) void client.disconnect().catch(() => {});
@@ -178,7 +181,20 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onUserStartedSpeaking: () => setStatus('processing'),
           onBotStartedSpeaking: () => setStatus('speaking'),
-          onBotStoppedSpeaking: () => setStatus('listening'),
+          onBotStoppedSpeaking: () => {
+            setStatus('listening');
+            if (pendingEndRef.current) {
+              if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
+              endCallTimerRef.current = window.setTimeout(() => {
+                pendingEndRef.current = false;
+                endCallTimerRef.current = null;
+                const activeClient = clientRef.current;
+                clientRef.current = null;
+                if (activeClient) void activeClient.disconnect().catch(() => {});
+                setStatus('disconnected');
+              }, 1800);
+            }
+          },
           onServerMessage: (data: unknown) => {
             if (!data || typeof data !== 'object') return;
             const message = data as { type?: unknown; approvalId?: unknown; operation?: unknown; summary?: unknown; reason?: unknown };
@@ -186,6 +202,33 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               const details = message.summary as Record<string, unknown>;
               const readable = Object.entries(details).map(([key, value]) => `${key.replaceAll(/([A-Z])/g, ' $1').replaceAll('_', ' ')}: ${String(value)}`).join('\n');
               setPending({ approvalId: message.approvalId, summary: `${message.operation.replaceAll('_', ' ')}\n${readable}` });
+            }
+            if (message.type === 'repair.approval.received') {
+              appendTranscript({ role: 'system', text: message.accepted === true ? 'Approval received. Processing the booking request…' : 'The approval could not be matched to an active request. No booking was submitted.' });
+            }
+            if (message.type === 'repair.booking.result') {
+              appendTranscript({
+                role: 'system',
+                text: message.calendarBooked === true && message.dashboardSaved === true
+                  ? 'Booking confirmed by the calendar provider and saved in the dashboard.'
+                  : message.calendarBooked === true
+                    ? 'Calendar booking confirmed, but saving the appointment in the dashboard failed. Staff verification is required.'
+                    : 'The calendar provider did not confirm the booking.',
+              });
+            }
+            if (message.type === 'repair.call.end') {
+              pendingEndRef.current = true;
+              if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
+              // Safety fallback; normally onBotStoppedSpeaking closes after the goodbye audio.
+              endCallTimerRef.current = window.setTimeout(() => {
+                if (!pendingEndRef.current) return;
+                pendingEndRef.current = false;
+                endCallTimerRef.current = null;
+                const activeClient = clientRef.current;
+                clientRef.current = null;
+                if (activeClient) void activeClient.disconnect().catch(() => {});
+                setStatus('disconnected');
+              }, 20_000);
             }
             if (message.type === 'repair.escalation.requested') {
               setStatus('transfer_requested');
@@ -224,6 +267,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     runAbortRef.current = null;
     if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
     heartbeatRef.current = null;
+    if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
+    endCallTimerRef.current = null;
+    pendingEndRef.current = false;
     const client = clientRef.current;
     clientRef.current = null;
     if (client) void client.disconnect().catch(() => {});
@@ -232,7 +278,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   }
 
   function decide(approved: boolean) {
-    if (pending) clientRef.current?.sendClientMessage('repair.approval.response', { approvalId: pending.approvalId, approved });
+    if (pending) {
+      clientRef.current?.sendClientMessage('repair.approval.response', { approvalId: pending.approvalId, approved });
+      if (approved) appendTranscript({ role: 'system', text: 'Approval submitted. Waiting for the booking result…' });
+    }
     if (!approved) appendTranscript({ role: 'system', text: 'Repair visit action was not approved. No change was made.' });
     setPending(null);
   }
