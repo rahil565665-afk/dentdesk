@@ -20,15 +20,6 @@ import {
   updateIntegrationStatus,
   type ManagedCompany,
 } from '../integrations/supabase.js';
-import {
-  assertRenderReady,
-  createRenderAgentService,
-  deleteRenderService,
-  getLatestRenderDeploy,
-  getRenderService,
-  setRenderEnvironmentVariable,
-  triggerRenderDeploy,
-} from '../integrations/render.js';
 import { assertServerConfig, voiceTokenSigningKeyHex } from '../config.js';
 
 export const apiRouter = Router();
@@ -38,14 +29,14 @@ function tenantId(req: Request): string {
   return Array.isArray(value) ? value[0] ?? '' : String(value ?? '');
 }
 
-function dashboardOrigin(): string {
-  const origin = (process.env.APP_PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/$/, '');
+function dashboardOrigin(req: Request): string {
+  const origin = (req.get('origin') || process.env.APP_PUBLIC_URL || '').trim().replace(/\/$/, '');
   try {
     const url = new URL(origin);
     if (url.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(url.hostname)) throw new Error('origin');
     return url.origin;
   } catch {
-    throw new HttpError(503, 'Set the dashboard HTTPS origin before deploying a clinic agent.');
+    throw new HttpError(503, 'The dashboard HTTPS origin could not be verified.');
   }
 }
 
@@ -214,16 +205,15 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   const calcomApiKey = integration.calcomApiKey || process.env.CALCOM_API_KEY?.trim() || '';
   const supabaseUrl = process.env.SUPABASE_URL?.trim() || '';
   const supabaseSecretKey = process.env.SUPABASE_SECRET_KEY?.trim() || '';
-  if (!geminiApiKey || !deepgramApiKey || !supabaseUrl || !supabaseSecretKey) {
-    throw new HttpError(400, 'Gemini and Deepgram API keys plus central Supabase server configuration are required. Enter Gemini in the form and configure DEEPGRAM_API_KEY as a protected dashboard-server secret.');
+  if (!geminiApiKey || !supabaseUrl || !supabaseSecretKey) {
+    throw new HttpError(400, 'A Gemini API key and central Supabase server configuration are required. Configure the shared Deepgram key as a protected Cloudflare Worker secret.');
   }
   const hasEventId = integration.calcomEventTypeId !== null;
   const hasEventSlug = Boolean(integration.calcomEventTypeSlug);
   if ((hasEventId && hasEventSlug) || (hasEventSlug && Boolean(integration.calcomUsername) === Boolean(integration.calcomTeamSlug))) {
     throw new HttpError(400, 'Use a numeric Cal.com event type ID, or a slug with exactly one username or team slug.');
   }
-  await assertRenderReady();
-  const origin = dashboardOrigin();
+  const origin = dashboardOrigin(req);
   const receptionistConfig: Record<string, unknown> = {
     clinic_name: input.name,
     greeting: input.receptionist_config.greeting,
@@ -247,43 +237,20 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
     timezone: input.timezone,
     receptionistConfig,
   });
-  await updateDeployment(company.id, { render_deployment_status: 'creating' });
   const updatedAt = new Date().toISOString();
   const integrationStatus = {
-    gemini: { configured: true, updatedAt, note: 'Render environment variable present' },
-    cartesia: { configured: Boolean(cartesiaApiKey && cartesiaVoiceId), updatedAt, note: cartesiaApiKey && cartesiaVoiceId ? 'Render environment variable and voice ID present' : 'Optional; enter an API key and voice ID to enable Cartesia output' },
-    calcom: { configured: Boolean(calcomApiKey) && (hasEventId || (hasEventSlug && Boolean(integration.calcomUsername || integration.calcomTeamSlug))), updatedAt, note: calcomApiKey && (hasEventId || hasEventSlug) ? 'Render environment variable and event selector present' : 'Optional; configure an API key and event selector to enable scheduling' },
+    gemini: { configured: Boolean(geminiApiKey), updatedAt, note: 'Credential supplied to this clinic’s isolated Cloudflare voice container' },
+    cartesia: { configured: Boolean(cartesiaApiKey && cartesiaVoiceId), updatedAt, note: cartesiaApiKey && cartesiaVoiceId ? 'Credential supplied to this clinic’s isolated Cloudflare voice container' : 'Optional; configure an API key and voice ID to enable Cartesia output' },
+    calcom: { configured: Boolean(calcomApiKey) && (hasEventId || (hasEventSlug && Boolean(integration.calcomUsername || integration.calcomTeamSlug))), updatedAt, note: calcomApiKey && (hasEventId || hasEventSlug) ? 'Credential supplied to this clinic’s isolated Cloudflare voice container' : 'Optional; configure an API key and event selector to enable scheduling' },
     supabase: { configured: true, updatedAt, note: 'Central Supabase configuration present' },
     twilio: { configured: false, note: 'Not connected' },
   };
-  try {
-    const created = await createRenderAgentService({
-      tenantSlug: input.slug,
-      tenantId: company.id,
-      envVars: {
-        TENANT_ID: company.id,
-        GEMINI_API_KEY: geminiApiKey,
-        DEEPGRAM_API_KEY: deepgramApiKey,
-        CARTESIA_API_KEY: cartesiaApiKey,
-        CALCOM_API_KEY: calcomApiKey,
-        VOICE_TOKEN_SIGNING_SECRET: voiceTokenSigningKeyHex(company.id),
-        DASHBOARD_ORIGIN: origin,
-        TWILIO_ENABLED: 'false',
-      },
-    });
-    const tenant = await updateCompany(company.id, {
-      render_service_id: created.service.id,
-      render_service_url: created.service.url,
-      render_deployment_status: created.deployId ? 'building' : 'creating',
-      render_last_deploy_id: created.deployId,
-      render_last_deploy_at: created.deployId ? updatedAt : null,
-      integration_status: integrationStatus,
-    });
-    res.status(201).json({ tenant });
-  } catch (error) {
-    await updateDeployment(company.id, { render_deployment_status: 'failed' }).catch(() => {});
-    throw error;
-  }
+  const tenant = await updateCompany(company.id, {
+    render_service_url: `${origin}/agent/${company.id}`,
+    render_deployment_status: 'creating',
+    integration_status: integrationStatus,
+  });
+  res.status(201).json({ tenant });
 }));
 
 apiRouter.get('/tenants/:tenantId', asyncRoute(async (req, res) => {
