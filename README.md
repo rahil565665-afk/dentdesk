@@ -21,7 +21,7 @@ Pipecat is the open-source Python framework; it does not require Pipecat Cloud o
 - Node.js 22+ and pnpm 11.25.0 for the dashboard; Python 3.11+ for the agent.
 - A Supabase project and permission to apply its schema migrations.
 - A Render account/API key and a private Git repository that Render can access. The repository must contain both the dashboard and `agent/` directory.
-- A Gemini API key for voice conversation. Cartesia API key and voice ID are needed to use Cartesia mode. Cal.com API key and an event selector are optional and are required only to finalize bookings through an external Cal.com calendar.
+- A Gemini API key and a Deepgram API key for voice conversation. Configure `DEEPGRAM_API_KEY` as a protected secret in the dashboard server environment; provisioning copies it into each clinic's isolated agent service. Cartesia API key and voice ID are needed to use Cartesia mode. Cal.com API key and an event selector are optional and are required only to finalize bookings through an external Cal.com calendar.
 
 The Render API key can create services and set their environment variables. Keep it in protected server configuration only. Do not place it in browser code, Supabase, `.env.example`, or source control. The project does not need a separate generated “copy key”: the dashboard uses the Render API key server-side to provision each service.
 
@@ -48,7 +48,7 @@ Build: corepack enable && pnpm install --frozen-lockfile --prod=false && pnpm bu
 Start: pnpm start
 ```
 
-Set the protected dashboard service environment variables from `.env.example`. At minimum the hosted dashboard needs `DASHBOARD_ADMIN_PASSCODE`, a stable 64-hex `DASHBOARD_SESSION_SECRET`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, and `RENDER_API_KEY`. Set `APP_PUBLIC_URL` to the exact public HTTPS origin once Render assigns it. To enable clinic service creation, also set `RENDER_REPO_URL` to the private repository URL, `RENDER_BRANCH`, and an allowed `RENDER_REGION`; optionally specify `RENDER_OWNER_ID` if the Render key can access more than one workspace. Provider defaults in the dashboard environment are optional—the clinic GUI can receive each clinic's keys directly.
+Set the protected dashboard service environment variables from `.env.example`. At minimum the hosted dashboard needs `DASHBOARD_ADMIN_PASSCODE`, a stable 64-hex `DASHBOARD_SESSION_SECRET`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `RENDER_API_KEY`, and `DEEPGRAM_API_KEY`. Set `APP_PUBLIC_URL` to the exact public HTTPS origin once Render assigns it. To enable clinic service creation, also set `RENDER_REPO_URL` to the private repository URL, `RENDER_BRANCH`, and an allowed `RENDER_REGION`; optionally specify `RENDER_OWNER_ID` if the Render key can access more than one workspace. Provider defaults in the dashboard environment are optional—the clinic GUI can receive each clinic's keys directly.
 
 The Render API returned HTTP 402 saying payment information is required before it can create the dashboard service. No service was created. The account owner must review Render's billing page and add payment details if they choose to proceed; keep the selected service plan set to Free and review any billing terms before confirming. Do not send payment details in chat.
 
@@ -66,7 +66,7 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-Fill local-only values for `TENANT_ID`, `GEMINI_API_KEY`, `DASHBOARD_ORIGIN`, and `VOICE_TOKEN_SIGNING_SECRET`. For a local agent authorized by the local dashboard, derive the 64-hex per-tenant signing secret from the same 64-hex `DASHBOARD_SESSION_SECRET` and tenant UUID:
+Fill local-only values for `TENANT_ID`, `GEMINI_API_KEY`, `DEEPGRAM_API_KEY`, `DASHBOARD_ORIGIN`, and `VOICE_TOKEN_SIGNING_SECRET`. For a local agent authorized by the local dashboard, derive the 64-hex per-tenant signing secret from the same 64-hex `DASHBOARD_SESSION_SECRET` and tenant UUID:
 
 The Python service does not load `.env` files automatically. Load the dashboard's root `.env` (for the shared session secret) and then `agent/.env` into your shell before deriving the signing key and starting the agent:
 
