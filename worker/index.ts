@@ -10,6 +10,13 @@ interface Env {
   DASHBOARD_SESSION_SECRET?: string;
   DEEPGRAM_API_KEY?: string;
   GEMINI_API_KEY?: string;
+  CARTESIA_API_KEY?: string;
+  CARTESIA_VOICE_ID?: string;
+  CALCOM_API_KEY?: string;
+  CALCOM_EVENT_TYPE_ID?: string;
+  CALCOM_EVENT_TYPE_SLUG?: string;
+  CALCOM_USERNAME?: string;
+  CALCOM_TEAM_SLUG?: string;
   APP_PUBLIC_URL?: string;
 }
 
@@ -78,6 +85,13 @@ export class DashboardContainer extends DurableObject<Env> {
           SUPABASE_SECRET_KEY: this.env.SUPABASE_SECRET_KEY ?? "",
           APP_PUBLIC_URL: this.env.APP_PUBLIC_URL ?? "",
           GEMINI_API_KEY: this.env.GEMINI_API_KEY ?? "",
+          CARTESIA_API_KEY: this.env.CARTESIA_API_KEY ?? "",
+          CARTESIA_VOICE_ID: this.env.CARTESIA_VOICE_ID ?? "",
+          CALCOM_API_KEY: this.env.CALCOM_API_KEY ?? "",
+          CALCOM_EVENT_TYPE_ID: this.env.CALCOM_EVENT_TYPE_ID ?? "",
+          CALCOM_EVENT_TYPE_SLUG: this.env.CALCOM_EVENT_TYPE_SLUG ?? "",
+          CALCOM_USERNAME: this.env.CALCOM_USERNAME ?? "",
+          CALCOM_TEAM_SLUG: this.env.CALCOM_TEAM_SLUG ?? "",
         },
       });
     }
@@ -238,7 +252,7 @@ export default {
         : null;
       const lifecycleMatch = url.pathname.match(/^\/api\/tenants\/([0-9a-f-]{36})\/(redeploy|agent)$/i);
       const integrationsMatch = url.pathname.match(/^\/api\/tenants\/([0-9a-f-]{36})\/integrations$/i);
-      if ((createInput || integrationsMatch) && (!env.DEEPGRAM_API_KEY?.trim() || !env.DASHBOARD_SESSION_SECRET?.trim())) {
+      if ((createInput || (integrationMatch && request.method === "PUT")) && (!env.DEEPGRAM_API_KEY?.trim() || !env.DASHBOARD_SESSION_SECRET?.trim())) {
         return Response.json({ error: "Configure DEEPGRAM_API_KEY and DASHBOARD_SESSION_SECRET as Cloudflare Worker secrets before provisioning clinic voice containers." }, { status: 503 });
       }
       const response = await env.DASHBOARD.getByName("dashboard").fetch(dashboardRequest(request));
@@ -270,7 +284,9 @@ export default {
           payload.integrations.gemini = { ...payload.integrations.gemini, configured: Boolean(runtimeStatus.geminiConfigured) };
           payload.integrations.cartesia = { ...payload.integrations.cartesia, configured: Boolean(runtimeStatus.cartesiaConfigured) && Boolean(payload.integrations.cartesia?.configured) };
           payload.integrations.calcom = { ...payload.integrations.calcom, configured: Boolean(runtimeStatus.calcomConfigured) && Boolean(payload.integrations.calcom?.configured) };
-          return Response.json(payload, { status: response.status, headers: response.headers });
+          const headers = new Headers(response.headers);
+          headers.delete("content-length");
+          return Response.json(payload, { status: response.status, headers });
         }
       }
 
