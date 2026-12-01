@@ -197,7 +197,16 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onServerMessage: (data: unknown) => {
             if (!data || typeof data !== 'object') return;
-            const message = data as { type?: unknown; approvalId?: unknown; operation?: unknown; summary?: unknown; reason?: unknown };
+            const message = data as {
+              type?: unknown;
+              approvalId?: unknown;
+              operation?: unknown;
+              summary?: unknown;
+              reason?: unknown;
+              accepted?: unknown;
+              calendarBooked?: unknown;
+              dashboardSaved?: unknown;
+            };
             if (message.type === 'repair.approval.request' && typeof message.approvalId === 'string' && typeof message.operation === 'string' && message.summary && typeof message.summary === 'object') {
               const details = message.summary as Record<string, unknown>;
               const readable = Object.entries(details).map(([key, value]) => `${key.replaceAll(/([A-Z])/g, ' $1').replaceAll('_', ' ')}: ${String(value)}`).join('\n');
