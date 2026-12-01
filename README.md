@@ -51,7 +51,7 @@ Optional Worker variables/secrets:
 
 The same `DASHBOARD_SESSION_SECRET` is passed to the dashboard container and used by the Worker to derive each clinic’s tenant-specific voice-token key. Keep it stable across deployments; changing it invalidates existing sessions and agent bridge tokens.
 
-The Worker passes each clinic’s Gemini, Cartesia, and Cal.com credentials to that clinic’s dedicated container. The container stores its runtime configuration in its Durable Object storage and receives it as process environment at startup. Secret values are never returned to the browser or written to the Supabase clinic row.
+The Worker passes each clinic’s Gemini, Cartesia, and Cal.com credentials to that clinic’s dedicated container. The container stores its runtime configuration in its Durable Object storage and receives it as process environment at startup. Secret values are never returned to the browser or written to the Supabase clinic row. Existing Render environment secrets cannot be exported automatically; for every existing clinic, re-enter its Gemini key and any Cartesia or Cal.com keys in the Integrations page after the Cloudflare Worker secrets are configured. The dashboard reports provider keys as unconfigured until they are present in the new clinic container.
 
 ## Container sizing and costs
 
