@@ -29,11 +29,13 @@ function forwardToContainer(request: Request, port: number): Request {
   url.host = "container";
   const headers = new Headers(request.headers);
   headers.delete("host");
-  const forwarded = new Request(url, { method: request.method, headers, body: request.body, redirect: request.redirect, signal: request.signal });
+  const forwarded = new Request(url, request);
+  for (const [key, value] of headers) forwarded.headers.set(key, value);
+  forwarded.headers.delete("host");
   return forwarded;
 }
 
-async function waitForPort(container: DurableObject["ctx"]["container"], portNumber: number, path: string): Promise<void> {
+async function waitForPort(container: any, portNumber: number, path: string): Promise<void> {
   const port = container.getTcpPort(portNumber);
   let lastError: unknown;
   for (let attempt = 0; attempt < 120; attempt += 1) {
@@ -75,6 +77,7 @@ export class DashboardContainer extends DurableObject<Env> {
           SUPABASE_URL: this.env.SUPABASE_URL ?? "",
           SUPABASE_SECRET_KEY: this.env.SUPABASE_SECRET_KEY ?? "",
           APP_PUBLIC_URL: this.env.APP_PUBLIC_URL ?? "",
+          GEMINI_API_KEY: this.env.GEMINI_API_KEY ?? "",
         },
       });
     }
@@ -267,7 +270,8 @@ export default {
       const headers = new Headers(request.headers);
       headers.set("x-forwarded-host", url.host);
       headers.set("x-forwarded-proto", url.protocol.slice(0, -1));
-      const forwarded = new Request(target, { method: request.method, headers, body: request.body, redirect: request.redirect, signal: request.signal });
+      const forwarded = new Request(target, request);
+      for (const [key, value] of headers) forwarded.headers.set(key, value);
       return env.AGENTS.getByName(tenantId).fetch(forwarded);
     }
 
