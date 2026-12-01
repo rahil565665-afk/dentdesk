@@ -20,6 +20,15 @@ import {
   updateIntegrationStatus,
   type ManagedCompany,
 } from '../integrations/supabase.js';
+import {
+  assertRenderReady,
+  createRenderAgentService,
+  deleteRenderService,
+  getLatestRenderDeploy,
+  getRenderService,
+  setRenderEnvironmentVariable,
+  triggerRenderDeploy,
+} from '../integrations/render.js';
 import { assertServerConfig, voiceTokenSigningKeyHex } from '../config.js';
 
 export const apiRouter = Router();
@@ -29,14 +38,14 @@ function tenantId(req: Request): string {
   return Array.isArray(value) ? value[0] ?? '' : String(value ?? '');
 }
 
-function dashboardOrigin(req: Request): string {
-  const origin = (req.get('origin') || process.env.APP_PUBLIC_URL || '').trim().replace(/\/$/, '');
+function dashboardOrigin(): string {
+  const origin = (process.env.APP_PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/$/, '');
   try {
     const url = new URL(origin);
     if (url.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(url.hostname)) throw new Error('origin');
     return url.origin;
   } catch {
-    throw new HttpError(503, 'The dashboard HTTPS origin could not be verified.');
+    throw new HttpError(503, 'Set the dashboard HTTPS origin before deploying a clinic agent.');
   }
 }
 
@@ -199,20 +208,22 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   const input = parseBody(createTenantSchema, req.body);
   const integration = input.integrations;
   const geminiApiKey = integration.geminiApiKey || process.env.GEMINI_API_KEY?.trim() || '';
+  const deepgramApiKey = process.env.DEEPGRAM_API_KEY?.trim() || '';
   const cartesiaApiKey = integration.cartesiaApiKey || process.env.CARTESIA_API_KEY?.trim() || '';
   const cartesiaVoiceId = integration.cartesiaVoiceId || process.env.CARTESIA_VOICE_ID?.trim() || '';
   const calcomApiKey = integration.calcomApiKey || process.env.CALCOM_API_KEY?.trim() || '';
   const supabaseUrl = process.env.SUPABASE_URL?.trim() || '';
   const supabaseSecretKey = process.env.SUPABASE_SECRET_KEY?.trim() || '';
-  if (!geminiApiKey || !supabaseUrl || !supabaseSecretKey) {
-    throw new HttpError(400, 'A Gemini API key and central Supabase server configuration are required. Configure the shared Deepgram key as a protected Cloudflare Worker secret.');
+  if (!geminiApiKey || !deepgramApiKey || !supabaseUrl || !supabaseSecretKey) {
+    throw new HttpError(400, 'Gemini and Deepgram API keys plus central Supabase server configuration are required. Enter Gemini in the form and configure DEEPGRAM_API_KEY as a protected dashboard-server secret.');
   }
   const hasEventId = integration.calcomEventTypeId !== null;
   const hasEventSlug = Boolean(integration.calcomEventTypeSlug);
   if ((hasEventId && hasEventSlug) || (hasEventSlug && Boolean(integration.calcomUsername) === Boolean(integration.calcomTeamSlug))) {
     throw new HttpError(400, 'Use a numeric Cal.com event type ID, or a slug with exactly one username or team slug.');
   }
-  const origin = dashboardOrigin(req);
+  await assertRenderReady();
+  const origin = dashboardOrigin();
   const receptionistConfig: Record<string, unknown> = {
     clinic_name: input.name,
     greeting: input.receptionist_config.greeting,
@@ -236,20 +247,43 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
     timezone: input.timezone,
     receptionistConfig,
   });
+  await updateDeployment(company.id, { render_deployment_status: 'creating' });
   const updatedAt = new Date().toISOString();
   const integrationStatus = {
-    gemini: { configured: Boolean(geminiApiKey), updatedAt, note: 'Credential supplied to this clinic’s isolated Cloudflare voice container' },
-    cartesia: { configured: Boolean(cartesiaApiKey && cartesiaVoiceId), updatedAt, note: cartesiaApiKey && cartesiaVoiceId ? 'Credential supplied to this clinic’s isolated Cloudflare voice container' : 'Optional; configure an API key and voice ID to enable Cartesia output' },
-    calcom: { configured: Boolean(calcomApiKey) && (hasEventId || (hasEventSlug && Boolean(integration.calcomUsername || integration.calcomTeamSlug))), updatedAt, note: calcomApiKey && (hasEventId || hasEventSlug) ? 'Credential supplied to this clinic’s isolated Cloudflare voice container' : 'Optional; configure an API key and event selector to enable scheduling' },
+    gemini: { configured: true, updatedAt, note: 'Render environment variable present' },
+    cartesia: { configured: Boolean(cartesiaApiKey && cartesiaVoiceId), updatedAt, note: cartesiaApiKey && cartesiaVoiceId ? 'Render environment variable and voice ID present' : 'Optional; enter an API key and voice ID to enable Cartesia output' },
+    calcom: { configured: Boolean(calcomApiKey) && (hasEventId || (hasEventSlug && Boolean(integration.calcomUsername || integration.calcomTeamSlug))), updatedAt, note: calcomApiKey && (hasEventId || hasEventSlug) ? 'Render environment variable and event selector present' : 'Optional; configure an API key and event selector to enable scheduling' },
     supabase: { configured: true, updatedAt, note: 'Central Supabase configuration present' },
     twilio: { configured: false, note: 'Not connected' },
   };
-  const tenant = await updateCompany(company.id, {
-    render_service_url: `${origin}/agent/${company.id}`,
-    render_deployment_status: 'creating',
-    integration_status: integrationStatus,
-  });
-  res.status(201).json({ tenant });
+  try {
+    const created = await createRenderAgentService({
+      tenantSlug: input.slug,
+      tenantId: company.id,
+      envVars: {
+        TENANT_ID: company.id,
+        GEMINI_API_KEY: geminiApiKey,
+        DEEPGRAM_API_KEY: deepgramApiKey,
+        CARTESIA_API_KEY: cartesiaApiKey,
+        CALCOM_API_KEY: calcomApiKey,
+        VOICE_TOKEN_SIGNING_SECRET: voiceTokenSigningKeyHex(company.id),
+        DASHBOARD_ORIGIN: origin,
+        TWILIO_ENABLED: 'false',
+      },
+    });
+    const tenant = await updateCompany(company.id, {
+      render_service_id: created.service.id,
+      render_service_url: created.service.url,
+      render_deployment_status: created.deployId ? 'building' : 'creating',
+      render_last_deploy_id: created.deployId,
+      render_last_deploy_at: created.deployId ? updatedAt : null,
+      integration_status: integrationStatus,
+    });
+    res.status(201).json({ tenant });
+  } catch (error) {
+    await updateDeployment(company.id, { render_deployment_status: 'failed' }).catch(() => {});
+    throw error;
+  }
 }));
 
 apiRouter.get('/tenants/:tenantId', asyncRoute(async (req, res) => {
@@ -321,26 +355,34 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
   await requireTenantRole(req, id, ['owner', 'manager']);
   const input = parseBody(integrationUpdateSchema, req.body);
   const company = await getCompany(id);
+  if (!company.render_service_id) throw new HttpError(409, 'Deploy this clinic agent before updating its service integrations.');
   const existingStatus = configuredStatus(company, input.provider);
   const updatedAt = new Date().toISOString();
-  const config = { ...company.receptionist_config } as Record<string, unknown>;
+  let secretChanged = false;
   let nextStatus: { configured: boolean; updatedAt?: string; note?: string } = { ...existingStatus };
+  const config = { ...company.receptionist_config } as Record<string, unknown>;
 
   if (input.provider === 'gemini') {
     if (!input.apiKey) throw new HttpError(400, 'Enter a Gemini API key.');
-    nextStatus = { configured: true, updatedAt, note: 'Credential stored in this clinic’s isolated Cloudflare voice container' };
+    await setRenderEnvironmentVariable(company.render_service_id, 'GEMINI_API_KEY', input.apiKey);
+    secretChanged = true;
+    nextStatus = { configured: true, updatedAt, note: 'Configured in the Render service environment' };
   } else if (input.provider === 'cartesia') {
+    if (input.apiKey) {
+      await setRenderEnvironmentVariable(company.render_service_id, 'CARTESIA_API_KEY', input.apiKey);
+      secretChanged = true;
+    }
     if (input.voiceId) {
       const cartesia = nestedRecord(config.cartesia);
       config.cartesia = { ...cartesia, voice_id: input.voiceId };
     }
     if (!input.apiKey && !input.voiceId) throw new HttpError(400, 'Enter a Cartesia API key or voice ID.');
-    nextStatus = {
-      configured: Boolean(existingStatus.configured || input.apiKey) && Boolean(nestedRecord(config.cartesia).voice_id),
-      updatedAt,
-      note: 'Credential stored in this clinic’s isolated Cloudflare voice container; voice ID is clinic configuration',
-    };
+    nextStatus = { configured: Boolean(existingStatus.configured || input.apiKey) && Boolean((nestedRecord(config.cartesia)).voice_id), updatedAt, note: 'Credentials stay server-side; voice ID is clinic configuration' };
   } else if (input.provider === 'calcom') {
+    if (input.apiKey) {
+      await setRenderEnvironmentVariable(company.render_service_id, 'CALCOM_API_KEY', input.apiKey);
+      secretChanged = true;
+    }
     const calcom = nestedRecord(config.calcom);
     const hasNewId = typeof input.eventTypeId === 'number' && Number.isInteger(input.eventTypeId) && input.eventTypeId > 0;
     const hasNewSlug = Boolean(input.eventTypeSlug);
@@ -361,46 +403,68 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
     nextStatus = {
       configured: Boolean(existingStatus.configured || input.apiKey) && Boolean(resolved.event_type_id || (resolved.event_type_slug && (resolved.username || resolved.team_slug))),
       updatedAt,
-      note: 'Credential stored in this clinic’s isolated Cloudflare voice container; event selector is clinic configuration',
+      note: 'Credentials stored server-side; event selector is clinic configuration',
     };
   } else {
     const accountSid = input.accountSid?.trim() ?? '';
     const authToken = input.authToken?.trim() ?? '';
     const phoneNumber = input.phoneNumber?.trim() ?? '';
     if (!/^AC[a-zA-Z0-9]{20,64}$/.test(accountSid) || authToken.length < 16 || !/^\+[1-9]\d{7,14}$/.test(phoneNumber)) {
-      throw new HttpError(400, 'Enter a Twilio Account SID, Auth Token and E.164 phone number. Values are not activated; Twilio remains disconnected.');
+      throw new HttpError(400, 'Enter a Twilio Account SID, Auth Token and E.164 phone number. Values are stored only; Twilio remains disconnected.');
     }
-    nextStatus = { configured: false, updatedAt, note: 'Phone transport is not implemented; credentials are not activated or used' };
+    await Promise.all([
+      setRenderEnvironmentVariable(company.render_service_id, 'TWILIO_ACCOUNT_SID', accountSid),
+      setRenderEnvironmentVariable(company.render_service_id, 'TWILIO_AUTH_TOKEN', authToken),
+      setRenderEnvironmentVariable(company.render_service_id, 'TWILIO_PHONE_NUMBER', phoneNumber),
+      setRenderEnvironmentVariable(company.render_service_id, 'TWILIO_ENABLED', 'false'),
+    ]);
+    secretChanged = true;
+    nextStatus = { configured: true, updatedAt, note: 'Credentials stored only; phone transport remains disabled and no Twilio API calls are made' };
   }
 
   if (input.provider === 'cartesia' || input.provider === 'calcom') await updateCompany(id, { receptionist_config: config });
-  if (!company.render_service_url) {
-    await updateCompany(id, {
-      render_service_url: `${dashboardOrigin(req)}/agent/${id}`,
-      render_deployment_status: 'creating',
+  if (secretChanged) {
+    const deployment = await triggerRenderDeploy(company.render_service_id);
+    await updateDeployment(id, {
+      render_deployment_status: 'building',
+      render_last_deploy_id: deployment.deployId,
+      render_last_deploy_at: updatedAt,
     });
   }
   await updateIntegrationStatus(id, input.provider, nextStatus);
   res.json({ ok: true, provider: input.provider, message: input.provider === 'twilio'
-    ? 'Twilio remains disabled; no phone API or phone configuration was used.'
-    : 'Configuration saved. Provider credentials are kept in the clinic’s isolated Cloudflare voice container.' });
+    ? 'Credentials saved to the Render service. Twilio remains disabled; no Twilio API or phone configuration was used.'
+    : 'Configuration saved server-side. Secret values are not returned.' });
 }));
 
 apiRouter.get('/tenants/:tenantId/deployment-status', asyncRoute(async (req, res) => {
   const id = tenantId(req);
   await requireTenantRole(req, id);
   const company = await getCompany(id);
-  const configured = Boolean(company.render_service_url);
+  if (!company.render_service_id) {
+    return res.json({ serviceConfigured: false, published: false, runtimeReady: null, status: company.render_deployment_status ?? 'Not deployed', message: 'No Render service is registered.' });
+  }
+  const [service, deploy] = await Promise.all([
+    getRenderService(company.render_service_id),
+    getLatestRenderDeploy(company.render_service_id),
+  ]);
+  const status = deploy?.status ?? company.render_deployment_status ?? 'unknown';
+  await updateDeployment(id, {
+    render_service_url: service.url,
+    render_deployment_status: status === 'live' ? 'live' : status === 'build_failed' || status === 'update_failed' ? 'failed' : service.suspended === 'suspended' ? 'suspended' : 'building',
+    render_last_deploy_id: deploy?.id ?? company.render_last_deploy_id ?? null,
+    render_last_deploy_at: deploy?.updatedAt ?? deploy?.createdAt ?? company.render_last_deploy_at ?? null,
+  });
+  const updatedCompany = await getCompany(id);
   res.json({
-    serviceConfigured: configured,
-    published: configured,
+    serviceConfigured: true,
+    published: Boolean(service.url),
     runtimeReady: null,
-    status: configured ? (company.render_deployment_status ?? 'configured') : 'Not configured',
-    serviceUrl: company.render_service_url ?? null,
-    tenant: company,
-    message: configured
-      ? 'The clinic has an isolated Cloudflare voice container. It starts on demand when a voice test begins.'
-      : 'No Cloudflare voice container is configured for this clinic.',
+    status: service.suspended === 'suspended' ? 'Suspended / waking on request' : status,
+    serviceUrl: service.url,
+    deployId: deploy?.id ?? null,
+    tenant: updatedCompany,
+    message: 'Runtime health is probed only after the user starts a voice test so dashboard refresh does not wake a sleeping Free service.',
   });
 }));
 
@@ -408,16 +472,25 @@ apiRouter.post('/tenants/:tenantId/redeploy', asyncRoute(async (req, res) => {
   const id = tenantId(req);
   await requirePlatformAdmin(req);
   const company = await getCompany(id);
-  if (!company.render_service_url) throw new HttpError(409, 'This clinic has no configured Cloudflare voice container.');
-  await updateDeployment(id, { render_deployment_status: 'building' });
-  res.json({ ok: true, deployId: null, message: 'A restart has been requested for this clinic’s Cloudflare voice container.' });
+  if (!company.render_service_id) throw new HttpError(409, 'This clinic has no Render agent to redeploy.');
+  const deepgramApiKey = process.env.DEEPGRAM_API_KEY?.trim();
+  if (!deepgramApiKey) throw new HttpError(503, 'Configure DEEPGRAM_API_KEY as a protected dashboard-server secret before redeploying this voice agent.');
+  await setRenderEnvironmentVariable(company.render_service_id, 'DEEPGRAM_API_KEY', deepgramApiKey);
+  const result = await triggerRenderDeploy(company.render_service_id);
+  await updateDeployment(id, {
+    render_deployment_status: 'building',
+    render_last_deploy_id: result.deployId,
+    render_last_deploy_at: new Date().toISOString(),
+  });
+  res.json({ ok: true, deployId: result.deployId, message: 'Render redeployment was requested.' });
 }));
 
 apiRouter.delete('/tenants/:tenantId/agent', asyncRoute(async (req, res) => {
   const id = tenantId(req);
   await requirePlatformAdmin(req);
   const company = await getCompany(id);
-  if (!company.render_service_url) throw new HttpError(409, 'This clinic has no configured voice container to remove.');
+  if (!company.render_service_id) throw new HttpError(409, 'This clinic has no Render agent service to remove.');
+  await deleteRenderService(company.render_service_id);
   await updateDeployment(id, {
     render_service_id: null,
     render_service_url: null,
@@ -430,11 +503,11 @@ apiRouter.delete('/tenants/:tenantId/agent', asyncRoute(async (req, res) => {
     await updateIntegrationStatus(id, provider, {
       configured: false,
       updatedAt,
-      note: 'Clinic voice container removed; configure again when it is recreated',
+      note: 'Render agent removed; configure again when creating another service',
     });
   }
   const updatedCompany = await getCompany(id);
-  res.json({ ok: true, tenant: updatedCompany, message: 'Cloudflare voice container configuration removed; clinic call and appointment history was preserved.' });
+  res.json({ ok: true, tenant: updatedCompany, message: 'Render service deleted; clinic call and appointment history was preserved.' });
 }));
 
 apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => {
