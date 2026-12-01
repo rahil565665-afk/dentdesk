@@ -27,9 +27,9 @@ The dashboard stores business text, opening greeting, structured FAQs, Cal.com s
 
 ## Voice modes
 
-- Incoming caller speech is transcribed by **Deepgram Flux** (`flux-general-en`), with domain keyterms, a conservative end-of-turn confidence threshold (`0.8`), and a 2.5-second hard turn timeout. Flux provides speech recognition and model-native turn detection; Gemini is no longer used to transcribe incoming audio.
+- Incoming caller speech is transcribed by **Deepgram Flux** (`flux-general-en`), with domain keyterms, a conservative end-of-turn confidence threshold (`0.8`), and a 5-second hard turn timeout. Flux provides speech recognition and model-native turn detection; Gemini is no longer used to transcribe incoming audio. Flux's direct pipeline interruption is disabled so a start-of-turn event (including speaker echo) cannot cancel an in-flight Gemini/TTS response; Flux still supplies start/end-of-turn signals to the user-turn aggregator. Safe connection/turn diagnostics log event types and transcript length only, never transcript contents or caller data.
 - The conversation model remains Gemini through `GoogleLLMService` (`GEMINI_TEXT_MODEL`, default `gemini-2.5-flash`). The default `native` output mode uses Gemini TTS (`GEMINI_TTS_MODEL`, default `gemini-3.8-flash-lite-tts`; voice defaults to `Kore`). Cartesia output mode continues to use Cartesia TTS. In both modes, Deepgram is the sole incoming speech recognizer.
-- A clinic may select `cartesia` mode in the dashboard. The signed per-session token carries that choice; the service uses Gemini Live text modality followed by Cartesia streaming TTS with the clinic's configured voice ID. Recent Gemini Live models may not support text output. If they do not, the selected Cartesia mode fails with a safe message; the app does not silently change to a different voice.
+- A clinic may select `cartesia` mode in the dashboard. The signed per-session token carries that choice; the service uses the same Gemini text LLM followed by Cartesia streaming TTS with the clinic's configured voice ID.
 - Only one active browser session is accepted per agent process in this evaluation demo. Load testing and horizontal scaling have not been completed.
 
 ## Cal.com actions
