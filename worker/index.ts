@@ -114,8 +114,8 @@ export class AgentContainer extends DurableObject<Env> {
     const values = Object.fromEntries(Object.entries(incoming).filter(([key, value]) => allowed.has(key) && typeof value === "string" && value.length <= 16000)) as Record<string, string>;
     const existing = await this.runtimeEnvironment();
     const merged = { ...(existing ?? {}), ...values };
-    if (!UUID.test(merged.TENANT_ID ?? "") || !merged.VOICE_TOKEN_SIGNING_SECRET || !merged.GEMINI_API_KEY || !merged.DEEPGRAM_API_KEY || !merged.DASHBOARD_ORIGIN) {
-      return Response.json({ error: "Required clinic voice configuration is missing." }, { status: 400 });
+    if (!UUID.test(merged.TENANT_ID ?? "") || !merged.VOICE_TOKEN_SIGNING_SECRET || !merged.DASHBOARD_ORIGIN) {
+      return Response.json({ error: "Required clinic identity and bridge configuration are missing." }, { status: 400 });
     }
     await this.ctx.storage.put("runtime-environment", merged);
     if (this.ctx.container.running) await this.ctx.container.destroy("Clinic voice configuration updated");
@@ -125,7 +125,9 @@ export class AgentContainer extends DurableObject<Env> {
   private async startAndWait(): Promise<void> {
     const container = this.ctx.container;
     const runtimeEnv = await this.runtimeEnvironment();
-    if (!runtimeEnv) throw new Error("This clinic's voice container has not been configured.");
+    if (!runtimeEnv || !runtimeEnv.GEMINI_API_KEY || !runtimeEnv.DEEPGRAM_API_KEY) {
+      throw new Error("This clinic's Gemini or Deepgram voice credentials have not been configured.");
+    }
     if (!container.running) {
       container.start({
         image: container.images.base,
