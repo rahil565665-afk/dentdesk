@@ -1,0 +1,39 @@
+services:
+  - type: web
+    name: dentdesk-dashboard
+    runtime: docker
+    repo: https://github.com/rahil565665-afk/dentdesk
+    branch: main
+    dockerfilePath: ./Dockerfile.dashboard
+    dockerContext: .
+    plan: free
+    region: singapore
+    healthCheckPath: /api/health
+    autoDeployTrigger: commit
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "3001"
+      - key: DASHBOARD_ADMIN_PASSCODE
+        sync: false
+      - key: DASHBOARD_SESSION_SECRET
+        generateValue: true
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SECRET_KEY
+        sync: false
+      - key: RENDER_API_KEY
+        sync: false
+      - key: RENDER_REPO_URL
+        value: https://github.com/rahil565665-afk/dentdesk
+      - key: RENDER_BRANCH
+        value: main
+      - key: RENDER_REGION
+        value: singapore
+      - key: RENDER_OWNER_ID
+        sync: false
+      - key: DEEPGRAM_API_KEY
+        sync: false
+      - key: APP_PUBLIC_URL
+        sync: false
