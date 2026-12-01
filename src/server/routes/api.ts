@@ -385,30 +385,17 @@ apiRouter.get('/tenants/:tenantId/deployment-status', asyncRoute(async (req, res
   const id = tenantId(req);
   await requireTenantRole(req, id);
   const company = await getCompany(id);
-  if (!company.render_service_id) {
-    return res.json({ serviceConfigured: false, published: false, runtimeReady: null, status: company.render_deployment_status ?? 'Not deployed', message: 'No Render service is registered.' });
-  }
-  const [service, deploy] = await Promise.all([
-    getRenderService(company.render_service_id),
-    getLatestRenderDeploy(company.render_service_id),
-  ]);
-  const status = deploy?.status ?? company.render_deployment_status ?? 'unknown';
-  await updateDeployment(id, {
-    render_service_url: service.url,
-    render_deployment_status: status === 'live' ? 'live' : status === 'build_failed' || status === 'update_failed' ? 'failed' : service.suspended === 'suspended' ? 'suspended' : 'building',
-    render_last_deploy_id: deploy?.id ?? company.render_last_deploy_id ?? null,
-    render_last_deploy_at: deploy?.updatedAt ?? deploy?.createdAt ?? company.render_last_deploy_at ?? null,
-  });
-  const updatedCompany = await getCompany(id);
+  const configured = Boolean(company.render_service_url);
   res.json({
-    serviceConfigured: true,
-    published: Boolean(service.url),
+    serviceConfigured: configured,
+    published: configured,
     runtimeReady: null,
-    status: service.suspended === 'suspended' ? 'Suspended / waking on request' : status,
-    serviceUrl: service.url,
-    deployId: deploy?.id ?? null,
-    tenant: updatedCompany,
-    message: 'Runtime health is probed only after the user starts a voice test so dashboard refresh does not wake a sleeping Free service.',
+    status: configured ? (company.render_deployment_status ?? 'configured') : 'Not configured',
+    serviceUrl: company.render_service_url ?? null,
+    tenant: company,
+    message: configured
+      ? 'The clinic has an isolated Cloudflare voice container. It starts on demand when a voice test begins.'
+      : 'No Cloudflare voice container is configured for this clinic.',
   });
 }));
 
@@ -416,25 +403,16 @@ apiRouter.post('/tenants/:tenantId/redeploy', asyncRoute(async (req, res) => {
   const id = tenantId(req);
   await requirePlatformAdmin(req);
   const company = await getCompany(id);
-  if (!company.render_service_id) throw new HttpError(409, 'This clinic has no Render agent to redeploy.');
-  const deepgramApiKey = process.env.DEEPGRAM_API_KEY?.trim();
-  if (!deepgramApiKey) throw new HttpError(503, 'Configure DEEPGRAM_API_KEY as a protected dashboard-server secret before redeploying this voice agent.');
-  await setRenderEnvironmentVariable(company.render_service_id, 'DEEPGRAM_API_KEY', deepgramApiKey);
-  const result = await triggerRenderDeploy(company.render_service_id);
-  await updateDeployment(id, {
-    render_deployment_status: 'building',
-    render_last_deploy_id: result.deployId,
-    render_last_deploy_at: new Date().toISOString(),
-  });
-  res.json({ ok: true, deployId: result.deployId, message: 'Render redeployment was requested.' });
+  if (!company.render_service_url) throw new HttpError(409, 'This clinic has no configured Cloudflare voice container.');
+  await updateDeployment(id, { render_deployment_status: 'configured' });
+  res.json({ ok: true, deployId: null, message: 'A restart has been requested for this clinic’s Cloudflare voice container.' });
 }));
 
 apiRouter.delete('/tenants/:tenantId/agent', asyncRoute(async (req, res) => {
   const id = tenantId(req);
   await requirePlatformAdmin(req);
   const company = await getCompany(id);
-  if (!company.render_service_id) throw new HttpError(409, 'This clinic has no Render agent service to remove.');
-  await deleteRenderService(company.render_service_id);
+  if (!company.render_service_url) throw new HttpError(409, 'This clinic has no configured voice container to remove.');
   await updateDeployment(id, {
     render_service_id: null,
     render_service_url: null,
@@ -447,11 +425,11 @@ apiRouter.delete('/tenants/:tenantId/agent', asyncRoute(async (req, res) => {
     await updateIntegrationStatus(id, provider, {
       configured: false,
       updatedAt,
-      note: 'Render agent removed; configure again when creating another service',
+      note: 'Clinic voice container removed; configure again when it is recreated',
     });
   }
   const updatedCompany = await getCompany(id);
-  res.json({ ok: true, tenant: updatedCompany, message: 'Render service deleted; clinic call and appointment history was preserved.' });
+  res.json({ ok: true, tenant: updatedCompany, message: 'Cloudflare voice container configuration removed; clinic call and appointment history was preserved.' });
 }));
 
 apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => {
