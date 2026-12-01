@@ -374,6 +374,12 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
   }
 
   if (input.provider === 'cartesia' || input.provider === 'calcom') await updateCompany(id, { receptionist_config: config });
+  if (!company.render_service_url) {
+    await updateCompany(id, {
+      render_service_url: `${dashboardOrigin(req)}/agent/${id}`,
+      render_deployment_status: 'creating',
+    });
+  }
   await updateIntegrationStatus(id, input.provider, nextStatus);
   res.json({ ok: true, provider: input.provider, message: input.provider === 'twilio'
     ? 'Twilio remains disabled; no phone API or phone configuration was used.'
