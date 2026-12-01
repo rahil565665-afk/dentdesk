@@ -27,3 +27,11 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m compileall -q agent
+  container-images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build dashboard API image
+        run: docker build --file Dockerfile.dashboard --tag dentdesk-dashboard:ci .
+      - name: Build isolated voice agent image
+        run: docker build --file agent/Dockerfile --tag dentdesk-agent:ci agent
