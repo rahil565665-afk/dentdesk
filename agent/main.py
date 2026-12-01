@@ -305,40 +305,49 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                 raise ValueError("Requested availability range must be future-dated and at most 14 days")
             zone_name = clinic.get("timezone") or "America/Los_Angeles"
             try:
-                zone = ZoneInfo(zone_name)
+                ZoneInfo(zone_name)
             except ZoneInfoNotFoundError as exc:
                 raise ValueError("Configured business timezone is not a valid IANA timezone") from exc
-            hours = clinic.get("working_hours") if isinstance(clinic.get("working_hours"), dict) else {}
-            day_keys = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+            # Working hours alone do not prove that a slot is free. Ask Cal.com,
+            # which accounts for the event schedule and any connected busy calendars.
+            provider_data = await require_cal().available_slots(start, end, zone_name)
+            raw_slots = provider_data.get("slots") if isinstance(provider_data, dict) else None
+            if not isinstance(raw_slots, dict):
+                raise CalComError("Cal.com returned an unsupported availability response")
+
             slots: list[dict[str, str]] = []
-            local_day = start.astimezone(zone).date()
-            last_day = end.astimezone(zone).date()
-            duration = timedelta(minutes=60)
-            while local_day <= last_day:
-                day_hours = hours.get(day_keys[local_day.weekday()])
-                if isinstance(day_hours, dict) and day_hours.get("enabled") is True:
+            for day_slots in raw_slots.values():
+                if not isinstance(day_slots, list):
+                    continue
+                for item in day_slots:
+                    if not isinstance(item, dict):
+                        continue
+                    raw_start = item.get("start")
+                    raw_end = item.get("end")
+                    if not isinstance(raw_start, str) or not isinstance(raw_end, str):
+                        continue
                     try:
-                        opening = datetime.strptime(str(day_hours.get("start")), "%H:%M").time()
-                        closing = datetime.strptime(str(day_hours.get("end")), "%H:%M").time()
+                        slot_start = _aware_iso(raw_start, "calendar slot start")
+                        slot_end = _aware_iso(raw_end, "calendar slot end")
                     except ValueError:
-                        opening = closing = None
-                    if opening and closing and opening < closing:
-                        cursor = datetime.combine(local_day, opening, tzinfo=zone)
-                        close_at = datetime.combine(local_day, closing, tzinfo=zone)
-                        while cursor + duration <= close_at:
-                            slot_start = cursor.astimezone(timezone.utc)
-                            slot_end = (cursor + duration).astimezone(timezone.utc)
-                            if slot_start >= start and slot_start >= now and slot_end <= end:
-                                slots.append({"start": cursor.isoformat(), "end": (cursor + duration).isoformat(), "timeZone": zone_name})
-                            cursor += timedelta(minutes=30)
-                local_day += timedelta(days=1)
+                        continue
+                    if slot_start < now or slot_start < start or slot_end > end or slot_end <= slot_start:
+                        continue
+                    slots.append({
+                        "start": slot_start.isoformat(),
+                        "end": slot_end.isoformat(),
+                        "timeZone": zone_name,
+                    })
+
+            slots.sort(key=lambda slot: slot["start"])
             await params.result_callback({
                 "ok": True,
                 "availability": slots,
-                "source": "dashboard_working_hours",
-                "bookingNote": "Cal.com is optional. Connect it in Integrations if external calendar booking is required."
+                "source": "calcom_live_calendar",
+                "bookable": True,
             })
-        except ValueError as exc:
+        except (ValueError, CalComError) as exc:
             await params.result_callback({"ok": False, "message": str(exc)})
 
     async def create_booking(params: FunctionCallParams) -> None:
@@ -518,7 +527,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
     schemas = [
         FunctionSchema(
             name="check_repair_availability",
-            description="Generate available repair-visit slots from the weekly working hours saved in the dashboard, using the business timezone. Cal.com is optional and secondary.",
+            description="Check live available repair-visit slots from the connected Cal.com event type and its connected calendars, using the business timezone. Never substitute dashboard working hours for real calendar availability.",
             properties={
                 "start": {"type": "string", "description": "ISO-8601 datetime with timezone."},
                 "end": {"type": "string", "description": "ISO-8601 datetime with timezone, no more than 14 days after start."},
