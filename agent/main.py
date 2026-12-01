@@ -205,9 +205,23 @@ business timezone. Offer only slots returned by the availability tool and never 
 Cal.com is optional and secondary; use it only as an external booking integration when
 configured. If Cal.com is not connected, explain that you can identify suitable times but cannot finalize an external calendar booking yet. Never claim a visit is booked until its booking tool succeeds.
 Booking, rescheduling, and cancellation require explicit browser confirmation through the
-approval prompt; spoken consent alone is not approval. Collect only necessary contact and
-service details. When asked for a human, use the escalation tool; it raises a browser event
-only and does not place a phone call.
+approval prompt; spoken consent alone is not approval. Do not say an appointment is fully
+recorded unless the booking provider confirms it and the dashboard persistence result is true.
+When collecting names, phone numbers, or email addresses, allow the caller to provide the
+information in multiple natural chunks. During email spelling, do not interrupt after a single
+letter or a partial domain; accumulate each chunk, wait for a natural pause, and read the full
+address back once for confirmation. Never invent missing characters or silently normalize an
+uncertain address.
+
+Call completion and graceful closing (high priority): never end a session immediately after
+booking, confirmation, or a caller statement. Once the requested task is complete, ask exactly
+one final question: "Is there anything else I can help you with today?" Then wait for the
+caller's answer. If they have another request, continue helping. Only when they clearly say
+no, thank them, give a brief friendly goodbye, and then invoke the finish_call tool. Do not
+invoke finish_call before the goodbye has finished being spoken. If the caller is silent or
+unclear, ask once whether they are ready to finish; do not hang up automatically.
+When asked for a human, use the escalation tool; it raises a browser event only and does not
+place a phone call.
 """
 
 class ApprovalGate:
@@ -383,10 +397,17 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                     })
                 except ValueError:
                     logged = False
+            await worker.rtvi.send_server_message({
+                "type": "repair.booking.result",
+                "calendarBooked": True,
+                "dashboardSaved": logged,
+            })
             await params.result_callback({
                 "ok": True,
                 "booking": result,
-                "dashboardNote": None if logged else "The appointment succeeded in Cal.com, but its dashboard metadata could not be saved.",
+                "calendarBooked": True,
+                "dashboardSaved": logged,
+                "dashboardNote": None if logged else "The calendar provider confirmed the appointment, but the dashboard could not save its Supabase record. Tell the caller the calendar booking exists but staff must verify the dashboard record; do not claim that both systems were updated.",
             })
         except (ValueError, CalComError) as exc:
             await params.result_callback({"ok": False, "message": str(exc)})
@@ -486,6 +507,14 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
         )
         await params.result_callback({"ok": True, "message": "The browser escalation event was sent. No phone call was placed."})
 
+    async def finish_call(params: FunctionCallParams) -> None:
+        """Request a graceful browser close after the spoken goodbye completes."""
+        await worker.rtvi.send_server_message({"type": "repair.call.end"})
+        await params.result_callback({
+            "ok": True,
+            "message": "The browser will close the session after the assistant's closing message finishes.",
+        })
+
     schemas = [
         FunctionSchema(
             name="check_repair_availability",
@@ -523,6 +552,13 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             description="Ask a human dispatcher or repair coordinator to take over. This sends only a browser-test escalation event; it does not place a call.",
             properties={"reason": {"type": "string"}}, required=["reason"], handler=request_human_transfer,
         ),
+        FunctionSchema(
+            name="finish_call",
+            description="End the browser test only after the caller has clearly said they need no further help and the assistant has already delivered a brief polite goodbye. Never use this immediately after booking or while the caller may still need assistance.",
+            properties={},
+            required=[],
+            handler=finish_call,
+        ),
     ]
     tools = ToolsSchema(standard_tools=schemas)
     system_instruction = _appointment_prompt_context(clinic)
@@ -536,7 +572,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             # Let Flux own turn boundaries, but don't let its low-latency start-of-turn
             # interrupt cancel an in-flight LLM/TTS response (notably on speaker echo).
             # The longer timeout also tolerates natural pauses inside caller sentences.
-            eot_timeout_ms=5000,
+            eot_timeout_ms=9000,
             keyterm=[
                 "LeakDesk", "water leak", "plumber", "water main", "shutoff valve",
                 "pipe burst", "water heater", "ceiling leak", "slab leak",
@@ -626,7 +662,11 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
     async def on_client_message(processor: Any, message: Any) -> None:
         if message.type != "repair.approval.response" or not isinstance(message.data, dict):
             return
-        gate.answer(message.data.get("approvalId"), message.data.get("approved"))
+        accepted = gate.answer(message.data.get("approvalId"), message.data.get("approved"))
+        await worker.rtvi.send_server_message({
+            "type": "repair.approval.received",
+            "accepted": accepted,
+        })
 
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
