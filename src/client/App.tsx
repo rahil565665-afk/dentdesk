@@ -98,7 +98,7 @@ export function App() {
     { id: 'calls', label: 'Call activity', icon: Activity },
   ];
   const extendedActive = active as ExtendedCompany | null;
-  const voiceTenant = extendedActive ? { ...extendedActive, agentUrl: extendedActive.render_service_url || '' } as Company : null;
+  const voiceTenant = extendedActive ? { ...extendedActive, agentUrl: extendedActive.render_service_url ? `${window.location.origin}/agent/${extendedActive.id}` : '' } as Company : null;
 
   return <div className="app-shell">
     <aside className={`sidebar ${navOpen ? '' : 'sidebar-collapsed'}`}>
