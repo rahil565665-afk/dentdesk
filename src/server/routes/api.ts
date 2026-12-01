@@ -208,13 +208,14 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   const input = parseBody(createTenantSchema, req.body);
   const integration = input.integrations;
   const geminiApiKey = integration.geminiApiKey || process.env.GEMINI_API_KEY?.trim() || '';
+  const deepgramApiKey = process.env.DEEPGRAM_API_KEY?.trim() || '';
   const cartesiaApiKey = integration.cartesiaApiKey || process.env.CARTESIA_API_KEY?.trim() || '';
   const cartesiaVoiceId = integration.cartesiaVoiceId || process.env.CARTESIA_VOICE_ID?.trim() || '';
   const calcomApiKey = integration.calcomApiKey || process.env.CALCOM_API_KEY?.trim() || '';
   const supabaseUrl = process.env.SUPABASE_URL?.trim() || '';
   const supabaseSecretKey = process.env.SUPABASE_SECRET_KEY?.trim() || '';
-  if (!geminiApiKey || !supabaseUrl || !supabaseSecretKey) {
-    throw new HttpError(400, 'A Gemini API key and central Supabase server configuration are required. Enter Gemini in the form or configure a protected server default.');
+  if (!geminiApiKey || !deepgramApiKey || !supabaseUrl || !supabaseSecretKey) {
+    throw new HttpError(400, 'Gemini and Deepgram API keys plus central Supabase server configuration are required. Enter Gemini in the form and configure DEEPGRAM_API_KEY as a protected dashboard-server secret.');
   }
   const hasEventId = integration.calcomEventTypeId !== null;
   const hasEventSlug = Boolean(integration.calcomEventTypeSlug);
@@ -262,6 +263,7 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
       envVars: {
         TENANT_ID: company.id,
         GEMINI_API_KEY: geminiApiKey,
+        DEEPGRAM_API_KEY: deepgramApiKey,
         CARTESIA_API_KEY: cartesiaApiKey,
         CALCOM_API_KEY: calcomApiKey,
         VOICE_TOKEN_SIGNING_SECRET: voiceTokenSigningKeyHex(company.id),
@@ -471,6 +473,9 @@ apiRouter.post('/tenants/:tenantId/redeploy', asyncRoute(async (req, res) => {
   await requirePlatformAdmin(req);
   const company = await getCompany(id);
   if (!company.render_service_id) throw new HttpError(409, 'This clinic has no Render agent to redeploy.');
+  const deepgramApiKey = process.env.DEEPGRAM_API_KEY?.trim();
+  if (!deepgramApiKey) throw new HttpError(503, 'Configure DEEPGRAM_API_KEY as a protected dashboard-server secret before redeploying this voice agent.');
+  await setRenderEnvironmentVariable(company.render_service_id, 'DEEPGRAM_API_KEY', deepgramApiKey);
   const result = await triggerRenderDeploy(company.render_service_id);
   await updateDeployment(id, {
     render_deployment_status: 'building',
