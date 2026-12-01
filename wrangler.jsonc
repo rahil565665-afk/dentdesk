@@ -1,9 +1,46 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "dentdesk",
-  "compatibility_date": "2026-10-23",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true
+  },
   "assets": {
     "directory": "./dist/client",
-    "not_found_handling": "single-page-application"
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/agent/*"]
+  },
+  "containers": [
+    {
+      "class_name": "DashboardContainer",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "base": {
+          "dockerfile": "./Dockerfile.dashboard"
+        }
+      }
+    },
+    {
+      "class_name": "AgentContainer",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "base": {
+          "dockerfile": "./agent/Dockerfile"
+        }
+      }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "DASHBOARD", "class_name": "DashboardContainer" },
+      { "name": "AGENTS", "class_name": "AgentContainer" }
+    ]
+  },
+  "exports": {
+    "DashboardContainer": { "type": "durable-object", "storage": "sqlite" },
+    "AgentContainer": { "type": "durable-object", "storage": "sqlite" }
   }
 }
