@@ -199,7 +199,6 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   const input = parseBody(createTenantSchema, req.body);
   const integration = input.integrations;
   const geminiApiKey = integration.geminiApiKey || process.env.GEMINI_API_KEY?.trim() || '';
-  const deepgramApiKey = process.env.DEEPGRAM_API_KEY?.trim() || '';
   const cartesiaApiKey = integration.cartesiaApiKey || process.env.CARTESIA_API_KEY?.trim() || '';
   const cartesiaVoiceId = integration.cartesiaVoiceId || process.env.CARTESIA_VOICE_ID?.trim() || '';
   const calcomApiKey = integration.calcomApiKey || process.env.CALCOM_API_KEY?.trim() || '';
