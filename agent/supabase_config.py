@@ -7,6 +7,7 @@ matching dashboard bridge endpoints.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import time
@@ -177,7 +178,11 @@ async def record_appointment(payload: dict[str, Any]) -> bool:
     try:
         await _bridge_request("POST", "/api/agent/appointments", payload)
         return True
-    except Exception:
+    except Exception as exc:
+        # Keep patient data, provider responses and credentials out of logs.
+        logging.getLogger("voice.supabase").error(
+            "Appointment persistence failed (%s)", type(exc).__name__
+        )
         return False
 
 

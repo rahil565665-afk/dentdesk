@@ -205,9 +205,23 @@ business timezone. Offer only slots returned by the availability tool and never 
 Cal.com is optional and secondary; use it only as an external booking integration when
 configured. If Cal.com is not connected, explain that you can identify suitable times but cannot finalize an external calendar booking yet. Never claim a visit is booked until its booking tool succeeds.
 Booking, rescheduling, and cancellation require explicit browser confirmation through the
-approval prompt; spoken consent alone is not approval. Collect only necessary contact and
-service details. When asked for a human, use the escalation tool; it raises a browser event
-only and does not place a phone call.
+approval prompt; spoken consent alone is not approval. Do not say an appointment is fully
+recorded unless the booking provider confirms it and the dashboard persistence result is true.
+When collecting names, phone numbers, or email addresses, allow the caller to provide the
+information in multiple natural chunks. During email spelling, do not interrupt after a single
+letter or a partial domain; accumulate each chunk, wait for a natural pause, and read the full
+address back once for confirmation. Never invent missing characters or silently normalize an
+uncertain address.
+
+Call completion and graceful closing (high priority): never end a session immediately after
+booking, confirmation, or a caller statement. Once the requested task is complete, ask exactly
+one final question: "Is there anything else I can help you with today?" Then wait for the
+caller's answer. If they have another request, continue helping. Only when they clearly say
+no, thank them, give a brief friendly goodbye, and then invoke the finish_call tool. Do not
+invoke finish_call before the goodbye has finished being spoken. If the caller is silent or
+unclear, ask once whether they are ready to finish; do not hang up automatically.
+When asked for a human, use the escalation tool; it raises a browser event only and does not
+place a phone call.
 """
 
 class ApprovalGate:
@@ -291,40 +305,49 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                 raise ValueError("Requested availability range must be future-dated and at most 14 days")
             zone_name = clinic.get("timezone") or "America/Los_Angeles"
             try:
-                zone = ZoneInfo(zone_name)
+                ZoneInfo(zone_name)
             except ZoneInfoNotFoundError as exc:
                 raise ValueError("Configured business timezone is not a valid IANA timezone") from exc
-            hours = clinic.get("working_hours") if isinstance(clinic.get("working_hours"), dict) else {}
-            day_keys = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+            # Working hours alone do not prove that a slot is free. Ask Cal.com,
+            # which accounts for the event schedule and any connected busy calendars.
+            provider_data = await require_cal().available_slots(start, end, zone_name)
+            raw_slots = provider_data.get("slots") if isinstance(provider_data, dict) else None
+            if not isinstance(raw_slots, dict):
+                raise CalComError("Cal.com returned an unsupported availability response")
+
             slots: list[dict[str, str]] = []
-            local_day = start.astimezone(zone).date()
-            last_day = end.astimezone(zone).date()
-            duration = timedelta(minutes=60)
-            while local_day <= last_day:
-                day_hours = hours.get(day_keys[local_day.weekday()])
-                if isinstance(day_hours, dict) and day_hours.get("enabled") is True:
+            for day_slots in raw_slots.values():
+                if not isinstance(day_slots, list):
+                    continue
+                for item in day_slots:
+                    if not isinstance(item, dict):
+                        continue
+                    raw_start = item.get("start")
+                    raw_end = item.get("end")
+                    if not isinstance(raw_start, str) or not isinstance(raw_end, str):
+                        continue
                     try:
-                        opening = datetime.strptime(str(day_hours.get("start")), "%H:%M").time()
-                        closing = datetime.strptime(str(day_hours.get("end")), "%H:%M").time()
+                        slot_start = _aware_iso(raw_start, "calendar slot start")
+                        slot_end = _aware_iso(raw_end, "calendar slot end")
                     except ValueError:
-                        opening = closing = None
-                    if opening and closing and opening < closing:
-                        cursor = datetime.combine(local_day, opening, tzinfo=zone)
-                        close_at = datetime.combine(local_day, closing, tzinfo=zone)
-                        while cursor + duration <= close_at:
-                            slot_start = cursor.astimezone(timezone.utc)
-                            slot_end = (cursor + duration).astimezone(timezone.utc)
-                            if slot_start >= start and slot_start >= now and slot_end <= end:
-                                slots.append({"start": cursor.isoformat(), "end": (cursor + duration).isoformat(), "timeZone": zone_name})
-                            cursor += timedelta(minutes=30)
-                local_day += timedelta(days=1)
+                        continue
+                    if slot_start < now or slot_start < start or slot_end > end or slot_end <= slot_start:
+                        continue
+                    slots.append({
+                        "start": slot_start.isoformat(),
+                        "end": slot_end.isoformat(),
+                        "timeZone": zone_name,
+                    })
+
+            slots.sort(key=lambda slot: slot["start"])
             await params.result_callback({
                 "ok": True,
                 "availability": slots,
-                "source": "dashboard_working_hours",
-                "bookingNote": "Cal.com is optional. Connect it in Integrations if external calendar booking is required."
+                "source": "calcom_live_calendar",
+                "bookable": True,
             })
-        except ValueError as exc:
+        except (ValueError, CalComError) as exc:
             await params.result_callback({"ok": False, "message": str(exc)})
 
     async def create_booking(params: FunctionCallParams) -> None:
@@ -383,10 +406,17 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                     })
                 except ValueError:
                     logged = False
+            await worker.rtvi.send_server_message({
+                "type": "repair.booking.result",
+                "calendarBooked": True,
+                "dashboardSaved": logged,
+            })
             await params.result_callback({
                 "ok": True,
                 "booking": result,
-                "dashboardNote": None if logged else "The appointment succeeded in Cal.com, but its dashboard metadata could not be saved.",
+                "calendarBooked": True,
+                "dashboardSaved": logged,
+                "dashboardNote": None if logged else "The calendar provider confirmed the appointment, but the dashboard could not save its Supabase record. Tell the caller the calendar booking exists but staff must verify the dashboard record; do not claim that both systems were updated.",
             })
         except (ValueError, CalComError) as exc:
             await params.result_callback({"ok": False, "message": str(exc)})
@@ -486,10 +516,18 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
         )
         await params.result_callback({"ok": True, "message": "The browser escalation event was sent. No phone call was placed."})
 
+    async def finish_call(params: FunctionCallParams) -> None:
+        """Request a graceful browser close after the spoken goodbye completes."""
+        await worker.rtvi.send_server_message({"type": "repair.call.end"})
+        await params.result_callback({
+            "ok": True,
+            "message": "The browser will close the session after the assistant's closing message finishes.",
+        })
+
     schemas = [
         FunctionSchema(
             name="check_repair_availability",
-            description="Generate available repair-visit slots from the weekly working hours saved in the dashboard, using the business timezone. Cal.com is optional and secondary.",
+            description="Check live available repair-visit slots from the connected Cal.com event type and its connected calendars, using the business timezone. Never substitute dashboard working hours for real calendar availability.",
             properties={
                 "start": {"type": "string", "description": "ISO-8601 datetime with timezone."},
                 "end": {"type": "string", "description": "ISO-8601 datetime with timezone, no more than 14 days after start."},
@@ -523,6 +561,13 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             description="Ask a human dispatcher or repair coordinator to take over. This sends only a browser-test escalation event; it does not place a call.",
             properties={"reason": {"type": "string"}}, required=["reason"], handler=request_human_transfer,
         ),
+        FunctionSchema(
+            name="finish_call",
+            description="End the browser test only after the caller has clearly said they need no further help and the assistant has already delivered a brief polite goodbye. Never use this immediately after booking or while the caller may still need assistance.",
+            properties={},
+            required=[],
+            handler=finish_call,
+        ),
     ]
     tools = ToolsSchema(standard_tools=schemas)
     system_instruction = _appointment_prompt_context(clinic)
@@ -536,7 +581,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             # Let Flux own turn boundaries, but don't let its low-latency start-of-turn
             # interrupt cancel an in-flight LLM/TTS response (notably on speaker echo).
             # The longer timeout also tolerates natural pauses inside caller sentences.
-            eot_timeout_ms=5000,
+            eot_timeout_ms=9000,
             keyterm=[
                 "LeakDesk", "water leak", "plumber", "water main", "shutoff valve",
                 "pipe burst", "water heater", "ceiling leak", "slab leak",
@@ -626,7 +671,11 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
     async def on_client_message(processor: Any, message: Any) -> None:
         if message.type != "repair.approval.response" or not isinstance(message.data, dict):
             return
-        gate.answer(message.data.get("approvalId"), message.data.get("approved"))
+        accepted = gate.answer(message.data.get("approvalId"), message.data.get("approved"))
+        await worker.rtvi.send_server_message({
+            "type": "repair.approval.received",
+            "accepted": accepted,
+        })
 
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
