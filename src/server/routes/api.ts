@@ -322,34 +322,26 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
   await requireTenantRole(req, id, ['owner', 'manager']);
   const input = parseBody(integrationUpdateSchema, req.body);
   const company = await getCompany(id);
-  if (!company.render_service_id) throw new HttpError(409, 'Deploy this clinic agent before updating its service integrations.');
   const existingStatus = configuredStatus(company, input.provider);
   const updatedAt = new Date().toISOString();
-  let secretChanged = false;
-  let nextStatus: { configured: boolean; updatedAt?: string; note?: string } = { ...existingStatus };
   const config = { ...company.receptionist_config } as Record<string, unknown>;
+  let nextStatus: { configured: boolean; updatedAt?: string; note?: string } = { ...existingStatus };
 
   if (input.provider === 'gemini') {
     if (!input.apiKey) throw new HttpError(400, 'Enter a Gemini API key.');
-    await setRenderEnvironmentVariable(company.render_service_id, 'GEMINI_API_KEY', input.apiKey);
-    secretChanged = true;
-    nextStatus = { configured: true, updatedAt, note: 'Configured in the Render service environment' };
+    nextStatus = { configured: true, updatedAt, note: 'Credential stored in this clinic’s isolated Cloudflare voice container' };
   } else if (input.provider === 'cartesia') {
-    if (input.apiKey) {
-      await setRenderEnvironmentVariable(company.render_service_id, 'CARTESIA_API_KEY', input.apiKey);
-      secretChanged = true;
-    }
     if (input.voiceId) {
       const cartesia = nestedRecord(config.cartesia);
       config.cartesia = { ...cartesia, voice_id: input.voiceId };
     }
     if (!input.apiKey && !input.voiceId) throw new HttpError(400, 'Enter a Cartesia API key or voice ID.');
-    nextStatus = { configured: Boolean(existingStatus.configured || input.apiKey) && Boolean((nestedRecord(config.cartesia)).voice_id), updatedAt, note: 'Credentials stay server-side; voice ID is clinic configuration' };
+    nextStatus = {
+      configured: Boolean(existingStatus.configured || input.apiKey) && Boolean(nestedRecord(config.cartesia).voice_id),
+      updatedAt,
+      note: 'Credential stored in this clinic’s isolated Cloudflare voice container; voice ID is clinic configuration',
+    };
   } else if (input.provider === 'calcom') {
-    if (input.apiKey) {
-      await setRenderEnvironmentVariable(company.render_service_id, 'CALCOM_API_KEY', input.apiKey);
-      secretChanged = true;
-    }
     const calcom = nestedRecord(config.calcom);
     const hasNewId = typeof input.eventTypeId === 'number' && Number.isInteger(input.eventTypeId) && input.eventTypeId > 0;
     const hasNewSlug = Boolean(input.eventTypeSlug);
@@ -370,38 +362,23 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
     nextStatus = {
       configured: Boolean(existingStatus.configured || input.apiKey) && Boolean(resolved.event_type_id || (resolved.event_type_slug && (resolved.username || resolved.team_slug))),
       updatedAt,
-      note: 'Credentials stored server-side; event selector is clinic configuration',
+      note: 'Credential stored in this clinic’s isolated Cloudflare voice container; event selector is clinic configuration',
     };
   } else {
     const accountSid = input.accountSid?.trim() ?? '';
     const authToken = input.authToken?.trim() ?? '';
     const phoneNumber = input.phoneNumber?.trim() ?? '';
     if (!/^AC[a-zA-Z0-9]{20,64}$/.test(accountSid) || authToken.length < 16 || !/^\+[1-9]\d{7,14}$/.test(phoneNumber)) {
-      throw new HttpError(400, 'Enter a Twilio Account SID, Auth Token and E.164 phone number. Values are stored only; Twilio remains disconnected.');
+      throw new HttpError(400, 'Enter a Twilio Account SID, Auth Token and E.164 phone number. Values are not activated; Twilio remains disconnected.');
     }
-    await Promise.all([
-      setRenderEnvironmentVariable(company.render_service_id, 'TWILIO_ACCOUNT_SID', accountSid),
-      setRenderEnvironmentVariable(company.render_service_id, 'TWILIO_AUTH_TOKEN', authToken),
-      setRenderEnvironmentVariable(company.render_service_id, 'TWILIO_PHONE_NUMBER', phoneNumber),
-      setRenderEnvironmentVariable(company.render_service_id, 'TWILIO_ENABLED', 'false'),
-    ]);
-    secretChanged = true;
-    nextStatus = { configured: true, updatedAt, note: 'Credentials stored only; phone transport remains disabled and no Twilio API calls are made' };
+    nextStatus = { configured: false, updatedAt, note: 'Phone transport is not implemented; credentials are not activated or used' };
   }
 
   if (input.provider === 'cartesia' || input.provider === 'calcom') await updateCompany(id, { receptionist_config: config });
-  if (secretChanged) {
-    const deployment = await triggerRenderDeploy(company.render_service_id);
-    await updateDeployment(id, {
-      render_deployment_status: 'building',
-      render_last_deploy_id: deployment.deployId,
-      render_last_deploy_at: updatedAt,
-    });
-  }
   await updateIntegrationStatus(id, input.provider, nextStatus);
   res.json({ ok: true, provider: input.provider, message: input.provider === 'twilio'
-    ? 'Credentials saved to the Render service. Twilio remains disabled; no Twilio API or phone configuration was used.'
-    : 'Configuration saved server-side. Secret values are not returned.' });
+    ? 'Twilio remains disabled; no phone API or phone configuration was used.'
+    : 'Configuration saved. Provider credentials are kept in the clinic’s isolated Cloudflare voice container.' });
 }));
 
 apiRouter.get('/tenants/:tenantId/deployment-status', asyncRoute(async (req, res) => {
