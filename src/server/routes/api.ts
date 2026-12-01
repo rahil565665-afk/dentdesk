@@ -409,7 +409,7 @@ apiRouter.post('/tenants/:tenantId/redeploy', asyncRoute(async (req, res) => {
   await requirePlatformAdmin(req);
   const company = await getCompany(id);
   if (!company.render_service_url) throw new HttpError(409, 'This clinic has no configured Cloudflare voice container.');
-  await updateDeployment(id, { render_deployment_status: 'configured' });
+  await updateDeployment(id, { render_deployment_status: 'building' });
   res.json({ ok: true, deployId: null, message: 'A restart has been requested for this clinic’s Cloudflare voice container.' });
 }));
 
