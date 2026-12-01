@@ -112,11 +112,11 @@ export class AgentContainer extends DurableObject<Env> {
     if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) return Response.json({ error: "Invalid agent configuration." }, { status: 400 });
     const allowed = new Set(["TENANT_ID", "GEMINI_API_KEY", "DEEPGRAM_API_KEY", "CARTESIA_API_KEY", "CALCOM_API_KEY", "VOICE_TOKEN_SIGNING_SECRET", "DASHBOARD_ORIGIN", "TWILIO_ENABLED"]);
     const values = Object.fromEntries(Object.entries(incoming).filter(([key, value]) => allowed.has(key) && typeof value === "string" && value.length <= 16000)) as Record<string, string>;
-    if (!UUID.test(values.TENANT_ID ?? "") || !values.VOICE_TOKEN_SIGNING_SECRET || !values.GEMINI_API_KEY || !values.DEEPGRAM_API_KEY || !values.DASHBOARD_ORIGIN) {
-      return Response.json({ error: "Required clinic voice configuration is missing." }, { status: 400 });
-    }
     const existing = await this.runtimeEnvironment();
     const merged = { ...(existing ?? {}), ...values };
+    if (!UUID.test(merged.TENANT_ID ?? "") || !merged.VOICE_TOKEN_SIGNING_SECRET || !merged.GEMINI_API_KEY || !merged.DEEPGRAM_API_KEY || !merged.DASHBOARD_ORIGIN) {
+      return Response.json({ error: "Required clinic voice configuration is missing." }, { status: 400 });
+    }
     await this.ctx.storage.put("runtime-environment", merged);
     if (this.ctx.container.running) await this.ctx.container.destroy("Clinic voice configuration updated");
     return Response.json({ ok: true });
