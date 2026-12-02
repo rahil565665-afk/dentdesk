@@ -201,6 +201,8 @@ const createTenantSchema = z.object({
     calcomEventTypeSlug: z.string().trim().max(160),
     calcomUsername: z.string().trim().max(160),
     calcomTeamSlug: z.string().trim().max(160),
+    supabaseUrl: z.string().trim().min(1).max(300),
+    supabaseSecretKey: z.string().min(1).max(4096),
   }).strict(),
 }).strict();
 
@@ -213,10 +215,10 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   const cartesiaApiKey = integration.cartesiaApiKey || process.env.CARTESIA_API_KEY?.trim() || '';
   const cartesiaVoiceId = integration.cartesiaVoiceId || process.env.CARTESIA_VOICE_ID?.trim() || '';
   const calcomApiKey = integration.calcomApiKey || process.env.CALCOM_API_KEY?.trim() || '';
-  const supabaseUrl = process.env.SUPABASE_URL?.trim() || '';
-  const supabaseSecretKey = process.env.SUPABASE_SECRET_KEY?.trim() || '';
-  if (!geminiApiKey || !deepgramApiKey || !supabaseUrl || !supabaseSecretKey) {
-    throw new HttpError(400, 'Gemini and Deepgram API keys plus central Supabase server configuration are required. Enter Gemini in the form and configure DEEPGRAM_API_KEY as a protected dashboard-server secret.');
+  const supabaseUrl = integration.supabaseUrl;
+  const supabaseSecretKey = integration.supabaseSecretKey;
+  if (!geminiApiKey || !deepgramApiKey) {
+    throw new HttpError(400, 'Gemini and Deepgram API keys are required. Enter Gemini in the form and configure DEEPGRAM_API_KEY as a protected dashboard-server secret.');
   }
   const hasEventId = integration.calcomEventTypeId !== null;
   const hasEventSlug = Boolean(integration.calcomEventTypeSlug);
@@ -248,13 +250,15 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
     timezone: input.timezone,
     receptionistConfig,
   });
+  await syncTenantMetadata(company);
+  await connectTenantSupabase(company.id, supabaseUrl, supabaseSecretKey);
   await updateDeployment(company.id, { render_deployment_status: 'creating' });
   const updatedAt = new Date().toISOString();
   const integrationStatus = {
     gemini: { configured: true, updatedAt, note: 'Render environment variable present' },
     cartesia: { configured: Boolean(cartesiaApiKey && cartesiaVoiceId), updatedAt, note: cartesiaApiKey && cartesiaVoiceId ? 'Render environment variable and voice ID present' : 'Optional; enter an API key and voice ID to enable Cartesia output' },
     calcom: { configured: Boolean(calcomApiKey) && (hasEventId || (hasEventSlug && Boolean(integration.calcomUsername || integration.calcomTeamSlug))), updatedAt, note: calcomApiKey && (hasEventId || hasEventSlug) ? 'Render environment variable and event selector present' : 'Optional; configure an API key and event selector to enable scheduling' },
-    supabase: { configured: true, updatedAt, note: 'Central Supabase configuration present' },
+    supabase: { configured: true, updatedAt, note: 'Clinic-owned Supabase project verified and encrypted in the control plane' },
     twilio: { configured: false, note: 'Not connected' },
   };
   try {
