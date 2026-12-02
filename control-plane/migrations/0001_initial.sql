@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS tenants (
   timezone TEXT NOT NULL,
   is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0,1)),
   receptionist_config TEXT NOT NULL DEFAULT '{}',
+  integration_status TEXT NOT NULL DEFAULT '{}',
   voice_service_id TEXT,
   voice_service_url TEXT,
   voice_deployment_status TEXT NOT NULL DEFAULT 'not_created',
