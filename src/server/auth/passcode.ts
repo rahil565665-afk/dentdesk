@@ -20,7 +20,7 @@ const MAX_ATTEMPTS = 8;
 const WINDOW_MS = 15 * 60 * 1000;
 
 function configuredOrigin(): string | null {
-  const raw = process.env.APP_PUBLIC_URL || process.env.RENDER_EXTERNAL_URL;
+  const raw = process.env.APP_PUBLIC_URL || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : process.env.RENDER_EXTERNAL_URL);
   if (!raw) return null;
   try { return new URL(raw).origin; } catch { throw new HttpError(503, 'The dashboard public origin is not configured correctly.'); }
 }
@@ -41,7 +41,7 @@ export function assertTrustedOrigin(req: Request): void {
 }
 
 function secureRequest(req: Request): boolean {
-  return Boolean(req.get('origin')?.startsWith('https://') || process.env.APP_PUBLIC_URL?.startsWith('https://') || process.env.RENDER_EXTERNAL_URL?.startsWith('https://'));
+  return Boolean(req.get('origin')?.startsWith('https://') || process.env.APP_PUBLIC_URL?.startsWith('https://') || Boolean(process.env.VERCEL_URL) || process.env.RENDER_EXTERNAL_URL?.startsWith('https://'));
 }
 
 function passcodesMatch(candidate: string, expected: string): boolean {

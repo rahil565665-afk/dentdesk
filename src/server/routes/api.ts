@@ -39,7 +39,7 @@ function tenantId(req: Request): string {
 }
 
 function dashboardOrigin(): string {
-  const origin = (process.env.APP_PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/$/, '');
+  const origin = (process.env.APP_PUBLIC_URL || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : process.env.RENDER_EXTERNAL_URL) || '').trim().replace(/\/$/, '');
   try {
     const url = new URL(origin);
     if (url.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(url.hostname)) throw new Error('origin');
