@@ -70,6 +70,15 @@ export default {
         return json({ ok: true });
       }
     }
+    const membershipMatch = url.pathname.match(/^\/v1\/tenants\/([0-9a-f-]{36})\/memberships\/([0-9a-f-]{36})$/i);
+    if (membershipMatch && request.method === "GET") {
+      const tenantId = membershipMatch[1]!, userId = membershipMatch[2]!;
+      if (!validId(tenantId) || !validId(userId)) return json({ error: "Invalid identifier" }, 400);
+      const membership = await env.DB.prepare("SELECT role FROM tenant_memberships WHERE tenant_id=? AND user_id=?")
+        .bind(tenantId, userId).first();
+      return json({ membership: membership ?? null });
+    }
+
     const integrationMatch = url.pathname.match(/^\/v1\/tenants\/([0-9a-f-]{36})\/integrations\/([a-z0-9_-]+)$/i);
     if (integrationMatch) {
       const tenantId = integrationMatch[1]!, provider = integrationMatch[2]!;
