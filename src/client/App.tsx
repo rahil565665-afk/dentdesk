@@ -238,16 +238,20 @@ function ClinicSetup({ tenant, onUpdate }: { tenant: Company; onUpdate: (next: C
   return <div className="settings-layout"><section className="panel settings-main"><div className="panel-head"><div><div className="eyebrow">CALLER EXPERIENCE</div><h2>Reception instructions</h2></div><span className="mini-badge">{tenant.business_type.replaceAll('_', ' ')}</span></div><label className="field-label">Opening greeting<span>What callers hear when the assistant answers.</span></label><textarea className="textarea greeting-input" value={greeting} maxLength={800} onChange={(event) => setGreeting(event.target.value)} /><label className="field-label">Speech output<span>Gemini Live is the recommended real-time mode. Cartesia streaming TTS uses the clinic voice ID and requires a Gemini Live model that supports text output.</span></label><select className="select-field" value={voiceOutputMode} onChange={(event) => setVoiceOutputMode(event.target.value as 'native' | 'cartesia')}><option value="native">Gemini Live native speech (recommended)</option><option value="cartesia">Cartesia streaming TTS</option></select><label className="field-label">Knowledge base<span>Clinic policies, services, hours, and other reference information for the receptionist.</span></label><textarea className="textarea faq-input" value={knowledgeBase} onChange={(event) => setKnowledgeBase(event.target.value)} placeholder="Add clinic information the receptionist can use when answering caller questions." /><div className="field-label">Weekly working hours <span>These dashboard hours control which repair-visit times the receptionist can offer.</span></div><WorkingHoursEditor value={workingHours} onChange={setWorkingHours} /><label className="field-label">Frequently asked questions<span>Separate each entry with a blank line. Put the question first, then the answer.</span></label><textarea className="textarea faq-input" placeholder={'Do you accept walk-ins?\nWe recommend booking ahead so we can find a time that works for you.\n\nWhat are your hours?\nPlease check the clinic website for today’s hours.'} value={faqs} onChange={(event) => setFaqs(event.target.value)} /><div className="settings-footer">{notice && <span className="inline-notice">{notice}</span>}<button className="button primary" onClick={() => void save()} disabled={saving}>{saving ? 'Saving…' : 'Save reception setup'}</button></div></section><aside className="panel settings-aside"><div className="eyebrow">CLINIC PROFILE</div><h2>{tenant.name}</h2><label className="field-label">Business time zone (IANA)<span>Pacific Time is the default; enter the zone for this business.</span></label><input className="input-field" value={timezone} onChange={(event) => setTimezone(event.target.value.trim())} placeholder="America/Los_Angeles" /><div className="privacy-note"><ShieldCheck size={16} /><span>Changes apply to the active clinic. Only clinic managers and owners can edit this setup.</span></div></aside></div>;
 }
 
-const emptyProviderFields = () => ({ geminiApiKey: '', cartesiaApiKey: '', cartesiaVoiceId: '', calcomApiKey: '', calcomEventTypeId: '', calcomEventTypeSlug: '', calcomUsername: '', calcomTeamSlug: '', accountSid: '', authToken: '', phoneNumber: '' });
+const emptyProviderFields = () => ({ geminiApiKey: '', cartesiaApiKey: '', cartesiaVoiceId: '', calcomApiKey: '', calcomEventTypeId: '', calcomEventTypeSlug: '', calcomUsername: '', calcomTeamSlug: '', accountSid: '', authToken: '', phoneNumber: '', supabaseUrl: '', supabaseSecretKey: '' });
 type ProviderFields = ReturnType<typeof emptyProviderFields>;
 
 function Integrations({ tenant }: { tenant: Company }) {
   const [statuses, setStatuses] = useState<Record<string, IntegrationStatus>>({});
+  const [supabaseStatus, setSupabaseStatus] = useState<{ configured: boolean; projectRef?: string; schemaVersion?: number; lastVerifiedAt?: string }>({ configured: false });
   const [provider, setProvider] = useState('gemini');
   const [fields, setFields] = useState<ProviderFields>(emptyProviderFields());
   const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
-  async function refresh() { setStatuses(await api.integrations(tenant.id)); }
+  async function refresh() {
+    const [nextStatuses, nextSupabase] = await Promise.all([api.integrations(tenant.id), api.supabaseStatus(tenant.id)]);
+    setStatuses(nextStatuses); setSupabaseStatus(nextSupabase);
+  }
   useEffect(() => { void refresh().catch(() => setNotice('Could not load integration statuses.')); }, [tenant.id]);
   const providerInfo: Record<string, { title: string; description: string }> = {
     gemini: { title: 'Gemini Live', description: 'Realtime conversation, speech understanding, and receptionist tool selection.' },
@@ -259,13 +263,24 @@ function Integrations({ tenant }: { tenant: Company }) {
     { id: 'gemini', label: providerInfo.gemini.title },
     { id: 'cartesia', label: providerInfo.cartesia.title },
     { id: 'calcom', label: providerInfo.calcom.title },
-    { id: 'supabase', label: 'Central Supabase store' },
+    { id: 'supabase', label: 'Clinic Supabase database' },
     { id: 'twilio', label: providerInfo.twilio.title },
   ];
   async function save(event: React.FormEvent) {
     event.preventDefault(); setSaving(true); setNotice('');
     let keyFields: string[] = [];
     let payload: Record<string, unknown> = {};
+    if (provider === 'supabase') {
+      try {
+        const result = await api.connectSupabase(tenant.id, fields.supabaseUrl.trim(), fields.supabaseSecretKey);
+        setFields({ ...fields, supabaseUrl: '', supabaseSecretKey: '' });
+        await refresh();
+        setNotice(result.message);
+      } catch (cause) {
+        setNotice(cause instanceof Error ? cause.message : 'Could not connect this clinic’s Supabase project.');
+      } finally { setSaving(false); }
+      return;
+    }
     if (provider === 'gemini') { keyFields = ['geminiApiKey']; payload = { apiKey: fields.geminiApiKey.trim() }; }
     if (provider === 'cartesia') { keyFields = ['cartesiaApiKey']; payload = { apiKey: fields.cartesiaApiKey.trim(), voiceId: fields.cartesiaVoiceId.trim() }; }
     if (provider === 'calcom') {
@@ -280,17 +295,28 @@ function Integrations({ tenant }: { tenant: Company }) {
       if (provider === 'calcom') { next.calcomEventTypeId = ''; next.calcomEventTypeSlug = ''; next.calcomUsername = ''; next.calcomTeamSlug = ''; }
       if (provider === 'cartesia') next.cartesiaVoiceId = '';
       if (provider === 'twilio') next.phoneNumber = '';
-      setFields(next);
-      await refresh();
+      setFields(next); await refresh();
       setNotice(provider === 'twilio' ? 'Credentials saved server-side only. Twilio remains disconnected.' : 'Saved securely. Secret values are not shown again.');
-    } catch {
-      setNotice('Could not save provider configuration. Check the fields and try again.');
-    } finally { setSaving(false); }
+    } catch { setNotice('Could not save provider configuration. Check the fields and try again.'); }
+    finally { setSaving(false); }
   }
-  const isConfigured = (key: string) => statuses[key]?.configured;
+  async function disconnectSupabase() {
+    setSaving(true); setNotice('');
+    try { const result = await api.disconnectSupabase(tenant.id); await refresh(); setNotice(result.message); }
+    catch (cause) { setNotice(cause instanceof Error ? cause.message : 'Could not disconnect Supabase.'); }
+    finally { setSaving(false); }
+  }
+  const isConfigured = (key: string) => key === 'supabase' ? supabaseStatus.configured : statuses[key]?.configured;
   const secretInput = (key: keyof ProviderFields, label: string) => <label className="form-field" key={key}><span>{label}</span><input type="password" autoComplete="new-password" value={fields[key]} onChange={(event) => setFields({ ...fields, [key]: event.target.value })} placeholder="Enter a new value to rotate; existing value is never shown" /></label>;
   const textInput = (key: keyof ProviderFields, label: string, placeholder?: string) => <label className="form-field" key={key}><span>{label}</span><input type="text" autoComplete="off" value={fields[key]} onChange={(event) => setFields({ ...fields, [key]: event.target.value })} placeholder={placeholder ?? `Enter ${label.toLowerCase()}`} /></label>;
-  return <div className="integrations-layout"><section className="panel provider-list"><div className="panel-head"><div><div className="eyebrow">PROVIDER CONFIGURATION</div><h2>Integration status</h2></div></div>{providers.map((item) => <button key={item.id} className={`integration-row ${provider === item.id ? 'selected' : ''}`} onClick={() => { setProvider(item.id); setNotice(''); }}><span className={`provider-icon ${item.id}`}><i /></span><span className="integration-row-text"><strong>{item.label}</strong><small>{item.id === 'supabase' ? 'Central application database connection.' : providerInfo[item.id]?.description}</small></span><span className={`readiness-state ${isConfigured(item.id) ? 'ok' : ''}`}><i />{isConfigured(item.id) ? 'Configured' : 'Needs setup'}</span></button>)}</section><section className="panel integration-form"><div className="eyebrow">CONFIGURATION</div><h2>{provider === 'supabase' ? 'Central Supabase store' : providerInfo[provider].title}</h2><p>{provider === 'supabase' ? 'Shared central storage status. This connection is managed centrally and is not rotated from this clinic form.' : providerInfo[provider].description}</p>{provider === 'supabase' ? <div className="readiness-row"><span className="provider-name">Central Supabase status</span><span className={`readiness-state ${isConfigured('supabase') ? 'ok' : ''}`}><i />{isConfigured('supabase') ? 'Configured' : 'Needs setup'}</span></div> : <>
+  return <div className="integrations-layout"><section className="panel provider-list"><div className="panel-head"><div><div className="eyebrow">PROVIDER CONFIGURATION</div><h2>Integration status</h2></div></div>{providers.map((item) => <button key={item.id} className={`integration-row ${provider === item.id ? 'selected' : ''}`} onClick={() => { setProvider(item.id); setNotice(''); }}><span className={`provider-icon ${item.id}`}><i /></span><span className="integration-row-text"><strong>{item.label}</strong><small>{item.id === 'supabase' ? 'Each clinic connects its own Supabase project.' : providerInfo[item.id]?.description}</small></span><span className={`readiness-state ${isConfigured(item.id) ? 'ok' : ''}`}><i />{isConfigured(item.id) ? 'Configured' : 'Needs setup'}</span></button>)}</section><section className="panel integration-form"><div className="eyebrow">CONFIGURATION</div><h2>{provider === 'supabase' ? 'Clinic-owned Supabase project' : providerInfo[provider].title}</h2><p>{provider === 'supabase' ? 'Connect a dedicated Supabase project for this clinic. Patient records, call logs, transcripts, and appointments are stored in this project—not a shared DentDesk database.' : providerInfo[provider].description}</p>{provider === 'supabase' ? <>
+    <div className="readiness-row"><span className="provider-name">Connection status</span><span className={`readiness-state ${supabaseStatus.configured ? 'ok' : ''}`}><i />{supabaseStatus.configured ? 'Verified' : 'Not connected'}</span></div>
+    {supabaseStatus.configured && <div className="readiness-list"><div className="readiness-row"><span className="provider-name">Project reference</span><span className="readiness-state">{supabaseStatus.projectRef}</span></div><div className="readiness-row"><span className="provider-name">DentDesk schema</span><span className="readiness-state">v{supabaseStatus.schemaVersion}</span></div>{supabaseStatus.lastVerifiedAt && <div className="readiness-row"><span className="provider-name">Last verified</span><span className="readiness-state">{new Date(supabaseStatus.lastVerifiedAt).toLocaleString()}</span></div>}</div>}
+    <div className="privacy-note"><ShieldCheck size={16} /><span>First, open your Supabase project’s SQL Editor and run the <a href="https://github.com/rahil565665-afk/dentdesk/blob/feat/production-per-agent-supabase/supabase/tenant-migrations/0001_dentdesk_operational_schema.sql" target="_blank" rel="noreferrer">DentDesk clinic database migration</a>. Then enter the project URL and a Supabase secret/service-role key below. The key is encrypted before it is stored and is never sent to the voice agent or returned to this screen.</span></div>
+    <form onSubmit={(event) => void save(event)}>{textInput('supabaseUrl', 'Supabase project URL', 'https://abcdefghijklmnopqrst.supabase.co')}{secretInput('supabaseSecretKey', 'Supabase secret key (service role)')}<div className="form-bottom"><span className="inline-notice">{notice}</span><button className="button primary" disabled={saving}>{saving ? 'Verifying…' : supabaseStatus.configured ? 'Verify and rotate key' : 'Verify and connect'}</button></div></form>
+    {supabaseStatus.configured && <div className="modal-actions"><button className="button ghost" disabled={saving} onClick={() => void disconnectSupabase()}>Disconnect clinic database</button></div>}
+    <div className="secret-footnote"><ShieldCheck size={15} />Use a different Supabase project for every clinic unless you deliberately intend to share one database.</div>
+  </> : <>
     {provider === 'calcom' && <div className="privacy-note"><ShieldCheck size={16} /><span>Use a numeric event type ID, or an event slug with either the owner’s username or the team slug. A slug alone cannot identify a Cal.com calendar.</span></div>}
     {provider === 'twilio' && <><div className="alert">Credentials only — not connected.</div><div className="privacy-note"><ShieldCheck size={16} /><span>Values may be stored in the Render service environment, but this app does not validate or use them, call Twilio, configure webhooks, route phone calls, or enable the phone transport. The phone transport remains disconnected.</span></div></>}
     <form onSubmit={(event) => void save(event)}>
@@ -298,7 +324,7 @@ function Integrations({ tenant }: { tenant: Company }) {
       {provider === 'cartesia' && <>{secretInput('cartesiaApiKey', 'Cartesia API key')}{textInput('cartesiaVoiceId', 'Cartesia voice ID')}</>}
       {provider === 'calcom' && <>{secretInput('calcomApiKey', 'Cal.com API key')}{textInput('calcomEventTypeId', 'Numeric event type ID', 'e.g. 12345')}{textInput('calcomEventTypeSlug', 'Event type slug', 'Use with a username or team slug')}{textInput('calcomUsername', 'Cal.com username')}{textInput('calcomTeamSlug', 'Cal.com team slug')}</>}
       {provider === 'twilio' && <>{secretInput('accountSid', 'TWILIO_ACCOUNT_SID')}{secretInput('authToken', 'TWILIO_AUTH_TOKEN')}{textInput('phoneNumber', 'TWILIO_PHONE_NUMBER', '+15551234567')}</>}
-      <div className="form-bottom">{notice && <span className="inline-notice">{notice}</span>}<button className="button primary" disabled={saving}>{saving ? 'Saving…' : provider === 'twilio' ? 'Save credentials' : 'Save connection'}</button></div>
+      <div className="form-bottom"><span className="inline-notice">{notice}</span><button className="button primary" disabled={saving}>{saving ? 'Saving…' : provider === 'twilio' ? 'Save credentials' : 'Save connection'}</button></div>
     </form><div className="secret-footnote"><ShieldCheck size={15} />Secret fields are blank on load; stored values are never returned or displayed.</div></>}</section></div>;
 }
 
