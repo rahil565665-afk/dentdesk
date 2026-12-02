@@ -89,6 +89,24 @@ No `SUPABASE_URL` or `SUPABASE_SECRET_KEY` global variables should be required o
 - Back up control-plane metadata and document key rotation/recovery; losing the encryption key makes stored tenant credentials unrecoverable.
 - Ensure data export/deletion and retention workflows operate against the tenant's own Supabase project.
 
-## Current implementation gap
+## Implementation status (2026-12-02)
 
-The current Vercel migration branch is not yet multi-tenant Supabase-ready. `src/server/integrations/supabase.ts` constructs one process-global client from `SUPABASE_URL` and `SUPABASE_SECRET_KEY`. Tenant creation and call/appointment operations still depend on that global project, and `/tenants/:tenantId/integrations` reports Supabase as centrally managed. The implementation must not be represented as complete until those paths have been replaced and isolation tests pass.
+Implemented in the current draft branch:
+- Cloudflare D1 database `dentdesk-control-plane` provisioned in APAC, with tenant, membership, integration-envelope, and audit tables.
+- Private-token-protected Worker deployed as `dentdesk-control-plane`; it stores platform metadata and encrypted integration envelopes only.
+- Vercel preview branch has the control-plane URL, service token, AES-256-GCM encryption key, independent platform JWT signing key, dashboard session secret, passcode, and canonical preview origin configured as encrypted/sensitive environment variables where appropriate.
+- Clinic create flow now requires the clinic's own Supabase URL and secret key, verifies the DentDesk schema, encrypts the connection, and only then proceeds to voice-agent provisioning.
+- Integrations UI supports per-clinic connect/verify/rotate/disconnect and displays only masked project reference, schema version, and verification time.
+- Platform tenant metadata reads/writes use D1. Call logs, conversation messages, appointments, usage, and recent-call queries use the tenant-specific Supabase client.
+- Versioned clinic database migration is in `supabase/tenant-migrations/0001_dentdesk_operational_schema.sql`.
+- Python voice agent continues to call the authenticated dashboard bridge and never receives a Supabase secret.
+
+Still required before production:
+- CI and preview deployment must both be green on the latest commit; verify Worker-to-D1 and Vercel-to-Worker runtime requests end to end.
+- Run integration tests using two separately owned Supabase projects and prove clinic A cannot read/write clinic B data; test revoked keys, rotation, disconnect, schema mismatch, and provider outages.
+- The current passcode login still represents a single platform administrator. Full user invitation, tenant membership management, and role administration are not yet exposed in the UI.
+- Each clinic owner must apply the SQL migration in their own Supabase project before connecting it.
+- Configure the shared Deepgram provider key and Render provisioning credentials before creating voice agents; the Python voice runtime remains a separate service.
+- Do not promote this SaaS to commercial production on Vercel Hobby. Use a commercial-eligible hosting plan before offering paid customer access.
+
+The previous global Supabase client has been removed from the platform metadata and clinic operational data paths. No central clinic-data Supabase project is required by the current flow.
