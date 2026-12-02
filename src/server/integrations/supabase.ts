@@ -1,6 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { AppUser, Company } from '../types.js';
-import { getTenantSupabase } from './tenant-supabase.js';
+import { getTenantSupabase, getControlPlaneTenant, listControlPlaneTenants, syncTenantMetadata } from './tenant-supabase.js';
 
 export interface RenderCompanyFields {
   render_service_id?: string | null;
@@ -51,39 +52,56 @@ export async function getMembership(tenantId: string, userId: string): Promise<{
   return result.data;
 }
 
+function parseJsonRecord(value: unknown): Record<string, unknown> {
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
+  if (typeof value === 'string') { try { const parsed: unknown = JSON.parse(value); return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {}; } catch { return {}; } }
+  return {};
+}
+
+function mapControlPlaneTenant(row: Record<string, unknown>): ManagedCompany {
+  return {
+    id: String(row.id ?? ''), slug: String(row.slug ?? ''), name: String(row.name ?? ''),
+    business_type: String(row.business_type ?? ''), is_active: row.is_active === true || row.is_active === 1,
+    timezone: String(row.timezone ?? 'UTC'), receptionist_config: parseJsonRecord(row.receptionist_config) as Company['receptionist_config'],
+    created_at: typeof row.created_at === 'string' ? row.created_at : undefined,
+    integration_status: parseJsonRecord(row.integration_status) as ManagedCompany['integration_status'],
+    render_service_id: typeof row.voice_service_id === 'string' ? row.voice_service_id : null,
+    render_service_url: typeof row.voice_service_url === 'string' ? row.voice_service_url : null,
+    render_deployment_status: (typeof row.voice_deployment_status === 'string' ? row.voice_deployment_status : 'not_created') as ManagedCompany['render_deployment_status'],
+    render_last_deploy_id: typeof row.voice_last_deploy_id === 'string' ? row.voice_last_deploy_id : null,
+    render_last_deploy_at: typeof row.voice_last_deploy_at === 'string' ? row.voice_last_deploy_at : null,
+  };
+}
+
 export async function listCompanies(user: AppUser): Promise<ManagedCompany[]> {
-  const db = getSupabase();
-  if (user.is_platform_admin) return unwrap(await db.from('companies').select('*').order('created_at', { ascending: false })) as ManagedCompany[];
-  const memberships = unwrap(await db.from('tenant_memberships').select('tenant_id').eq('user_id', user.id)) as Array<{ tenant_id: string }>;
-  const ids = memberships.map((row) => row.tenant_id);
-  if (!ids.length) return [];
-  return unwrap(await db.from('companies').select('*').in('id', ids).order('created_at', { ascending: false })) as ManagedCompany[];
+  const rows = await listControlPlaneTenants();
+  if (user.is_platform_admin) return rows.map(mapControlPlaneTenant);
+  const memberships = await Promise.all(rows.map(async (row) => ({ row, membership: await getMembership(String(row.id), user.id) })));
+  return memberships.filter((entry) => entry.membership).map((entry) => mapControlPlaneTenant(entry.row));
 }
 
 export async function getCompany(tenantId: string): Promise<ManagedCompany> {
-  return unwrap(await getSupabase().from('companies').select('*').eq('id', tenantId).single()) as ManagedCompany;
+  return mapControlPlaneTenant(await getControlPlaneTenant(tenantId));
 }
 
 export async function createCompany(input: {
-  slug: string;
-  name: string;
-  businessType: string;
-  timezone: string;
-  receptionistConfig: Record<string, unknown>;
+  slug: string; name: string; businessType: string; timezone: string; receptionistConfig: Record<string, unknown>;
 }): Promise<ManagedCompany> {
-  const db = getSupabase();
-  return unwrap(await db.from('companies').insert({
-    slug: input.slug,
-    name: input.name,
-    business_type: input.businessType,
-    timezone: input.timezone,
-    receptionist_config: input.receptionistConfig,
-  }).select('*').single()) as ManagedCompany;
+  const company: ManagedCompany = {
+    id: randomUUID(), slug: input.slug, name: input.name, business_type: input.businessType,
+    timezone: input.timezone, is_active: true, receptionist_config: input.receptionistConfig as Company['receptionist_config'],
+    integration_status: {}, render_deployment_status: 'not_created',
+  };
+  await syncTenantMetadata(company);
+  return company;
 }
 
 export async function updateCompany(tenantId: string, changes: Partial<Pick<ManagedCompany,
   'name' | 'business_type' | 'timezone' | 'is_active' | 'receptionist_config' | 'render_service_id' | 'render_service_url' | 'render_deployment_status' | 'render_last_deploy_id' | 'render_last_deploy_at' | 'integration_status'>>): Promise<ManagedCompany> {
-  return unwrap(await getSupabase().from('companies').update({ ...changes, updated_at: new Date().toISOString() }).eq('id', tenantId).select('*').single()) as ManagedCompany;
+  const current = await getCompany(tenantId);
+  const updated = { ...current, ...changes };
+  await syncTenantMetadata(updated);
+  return updated;
 }
 
 export async function updateIntegrationStatus(tenantId: string, provider: string, status: { configured: boolean; updatedAt?: string; note?: string }): Promise<ManagedCompany> {
