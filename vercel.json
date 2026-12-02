@@ -5,12 +5,8 @@
   "outputDirectory": "dist/client",
   "installCommand": "corepack enable && pnpm install --frozen-lockfile",
   "functions": {
-    "api/index.ts": {
-      "runtime": "nodejs22.x",
+    "api/[...path].ts": {
       "maxDuration": 60
     }
-  },
-  "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api" }
-  ]
+  }
 }
