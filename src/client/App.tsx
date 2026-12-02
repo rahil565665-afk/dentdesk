@@ -73,7 +73,7 @@ export function App() {
   async function createTenant(input: {
     name: string; slug: string; timezone: string;
     receptionist_config: { greeting: string; knowledge_base: string; voice_output_mode: 'native' | 'cartesia'; working_hours: Record<string, { enabled: boolean; start: string; end: string }> };
-    integrations: { geminiApiKey: string; cartesiaApiKey: string; cartesiaVoiceId: string; calcomApiKey: string; calcomEventTypeId: number | null; calcomEventTypeSlug: string; calcomUsername: string; calcomTeamSlug: string };
+    integrations: { geminiApiKey: string; cartesiaApiKey: string; cartesiaVoiceId: string; calcomApiKey: string; calcomEventTypeId: number | null; calcomEventTypeSlug: string; calcomUsername: string; calcomTeamSlug: string; supabaseUrl: string; supabaseSecretKey: string };
   }) {
     const created = await api.createTenant(input);
     setTenants((current) => [created, ...current]);
