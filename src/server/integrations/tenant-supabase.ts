@@ -3,7 +3,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { HttpError } from '../http.js';
 
 type Envelope = { ciphertext: string; nonce: string; authTag: string; keyVersion: number; maskedProjectRef: string; schemaVersion: number };
-type StoredIntegration = Envelope & { status: string };
+type StoredIntegration = { ciphertext: string; nonce: string; auth_tag: string; key_version: number; masked_project_ref: string; schema_version: number; status: string; updated_at?: string; last_verified_at?: string };
 
 function controlPlane(): { url: string; token: string } {
   const url = process.env.CONTROL_PLANE_API_URL?.trim().replace(/\/$/, '');
@@ -61,6 +61,14 @@ export function validateSupabaseUrl(raw: string): { url: string; projectRef: str
   return { url: parsed.origin, projectRef: match[1]!.toLowerCase() };
 }
 
+
+export async function syncTenantMetadata(tenant: { id: string; slug: string; name: string; business_type: string; timezone: string; receptionist_config: Record<string, unknown> }): Promise<void> {
+  await cp(`/v1/tenants/${encodeURIComponent(tenant.id)}`, {
+    method: 'PUT',
+    body: JSON.stringify({ slug: tenant.slug, name: tenant.name, businessType: tenant.business_type, timezone: tenant.timezone, receptionistConfig: tenant.receptionist_config }),
+  });
+}
+
 export async function connectTenantSupabase(tenantId: string, rawUrl: string, rawKey: string): Promise<{ connected: boolean; projectRef: string; schemaVersion: number }> {
   if (!rawKey || rawKey.length > 4096 || /[\r\n]/.test(rawKey)) throw new HttpError(400, 'Enter a valid Supabase secret key.');
   const { url, projectRef } = validateSupabaseUrl(rawUrl);
@@ -99,10 +107,10 @@ export async function getTenantSupabase(tenantId: string): Promise<SupabaseClien
   const data = await cp(`/v1/tenants/${encodeURIComponent(tenantId)}/integrations/supabase`);
   const row = data.integration as StoredIntegration | null;
   if (!row || row.status !== 'connected') throw new HttpError(409, 'Connect and verify this clinic’s Supabase project before using patient and call records.');
-  const version = `${row.keyVersion}:${row.updatedAt ?? row.lastVerifiedAt ?? ''}`;
+  const version = `${row.key_version}:${row.updated_at ?? row.last_verified_at ?? ''}`;
   const cached = clients.get(tenantId);
   if (cached?.version === version) return cached.client;
-  const config = JSON.parse(decrypt(row)) as { url: string; secretKey: string };
+  const config = JSON.parse(decrypt({ ciphertext: row.ciphertext, nonce: row.nonce, authTag: row.auth_tag, keyVersion: row.key_version, maskedProjectRef: row.masked_project_ref, schemaVersion: row.schema_version })) as { url: string; secretKey: string };
   const client = createClient(config.url, config.secretKey, { auth: { persistSession: false, autoRefreshToken: false } });
   clients.set(tenantId, { version, client });
   return client;
