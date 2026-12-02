@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { AppUser, Company } from '../types.js';
-import { getTenantSupabase, getControlPlaneTenant, listControlPlaneTenants, syncTenantMetadata } from './tenant-supabase.js';
+import { getTenantSupabase, getControlPlaneTenant, getControlPlaneMembership, listControlPlaneTenants, syncTenantMetadata } from './tenant-supabase.js';
 
 export interface RenderCompanyFields {
   render_service_id?: string | null;
@@ -14,43 +13,16 @@ export interface RenderCompanyFields {
 
 export type ManagedCompany = Company & RenderCompanyFields;
 
-let client: SupabaseClient | undefined;
-export function getSupabase(): SupabaseClient {
-  if (client) return client;
-  const url = process.env.SUPABASE_URL;
-  const key = process.env.SUPABASE_SECRET_KEY;
-  if (!url || !key) throw new Error('Supabase server configuration is missing.');
-  client = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-  return client;
-}
-
 function unwrap<T>(result: { data: T | null; error: { message: string } | null }): T {
   if (result.error) throw new Error(`Database operation failed: ${result.error.message}`);
   if (result.data === null) throw new Error('Database returned no data.');
   return result.data;
 }
 
-export async function findOrCreateUser(identity: { openId: string; email: string; name: string }): Promise<AppUser> {
-  const db = getSupabase(); const email = identity.email.trim().toLowerCase();
-  const admins = (process.env.ADMIN_EMAILS ?? '').split(',').map((entry) => entry.trim().toLowerCase()).filter(Boolean);
-  const isPlatformAdmin = admins.includes(email);
-  const existing = await db.from('app_users').select('*').eq('manus_open_id', identity.openId).maybeSingle();
-  if (existing.error) throw new Error(`Could not load user profile: ${existing.error.message}`);
-  if (existing.data) return unwrap(await db.from('app_users').update({ email, display_name: identity.name, is_platform_admin: isPlatformAdmin, updated_at: new Date().toISOString() }).eq('id', existing.data.id).select('*').single());
-  return unwrap(await db.from('app_users').insert({ manus_open_id: identity.openId, email, display_name: identity.name, is_platform_admin: isPlatformAdmin }).select('*').single());
-}
-
-export async function getUserByOpenId(openId: string): Promise<AppUser | null> {
-  const result = await getSupabase().from('app_users').select('*').eq('manus_open_id', openId).eq('is_active', true).maybeSingle();
-  if (result.error) throw new Error(`Could not load user: ${result.error.message}`);
-  return result.data as AppUser | null;
-}
-
 export async function getMembership(tenantId: string, userId: string): Promise<{ role: string } | null> {
-  const result = await getSupabase().from('tenant_memberships').select('role').eq('tenant_id', tenantId).eq('user_id', userId).maybeSingle();
-  if (result.error) throw new Error(`Could not verify tenant membership: ${result.error.message}`);
-  return result.data;
+  return getControlPlaneMembership(tenantId, userId);
 }
+
 
 function parseJsonRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
