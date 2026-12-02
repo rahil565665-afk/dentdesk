@@ -43,7 +43,7 @@ function encrypt(value: string): { ciphertext: string; nonce: string; authTag: s
   return { ciphertext: ciphertext.toString('base64url'), nonce: nonce.toString('base64url'), authTag: cipher.getAuthTag().toString('base64url'), keyVersion: 1 };
 }
 
-function decrypt(row: StoredIntegration): string {
+function decrypt(row: { ciphertext: string; nonce: string; authTag: string }): string {
   try {
     const decipher = createDecipheriv('aes-256-gcm', encryptionKey(), Buffer.from(row.nonce, 'base64url'));
     decipher.setAuthTag(Buffer.from(row.authTag, 'base64url'));
