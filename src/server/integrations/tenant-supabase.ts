@@ -122,7 +122,7 @@ export async function getTenantSupabase(tenantId: string): Promise<SupabaseClien
   const version = `${row.key_version}:${row.updated_at ?? row.last_verified_at ?? ''}`;
   const cached = clients.get(tenantId);
   if (cached?.version === version) return cached.client;
-  const config = JSON.parse(decrypt({ ciphertext: row.ciphertext, nonce: row.nonce, authTag: row.auth_tag, keyVersion: row.key_version, maskedProjectRef: row.masked_project_ref, schemaVersion: row.schema_version })) as { url: string; secretKey: string };
+  const config = JSON.parse(decrypt({ ciphertext: row.ciphertext, nonce: row.nonce, authTag: row.auth_tag })) as { url: string; secretKey: string };
   const client = createClient(config.url, config.secretKey, { auth: { persistSession: false, autoRefreshToken: false } });
   clients.set(tenantId, { version, client });
   return client;
