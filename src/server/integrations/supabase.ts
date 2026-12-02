@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { AppUser, Company } from '../types.js';
+import { getTenantSupabase } from './tenant-supabase.js';
 
 export interface RenderCompanyFields {
   render_service_id?: string | null;
@@ -97,44 +98,51 @@ export async function updateDeployment(tenantId: string, fields: Partial<Pick<Ma
 }
 
 export async function createCallLog(tenantId: string, userId: string | null, transport: 'browser' | 'twilio'): Promise<string> {
-  const row = unwrap(await getSupabase().from('call_logs').insert({ tenant_id: tenantId, user_id: userId, transport }).select('id').single()) as { id: string };
+  const db = await getTenantSupabase(tenantId);
+  const row = unwrap(await db.from('call_logs').insert({ tenant_id: tenantId, user_id: userId, transport }).select('id').single()) as { id: string };
   return row.id;
 }
 
-export async function markTransferRequest(callId: string, reason: string): Promise<void> {
-  const result = await getSupabase().from('call_logs').update({ status: 'transfer_requested', transfer_requested: true, transfer_reason: reason }).eq('id', callId);
+export async function markTransferRequest(tenantId: string, callId: string, reason: string): Promise<void> {
+  const db = await getTenantSupabase(tenantId);
+  const result = await db.from('call_logs').update({ status: 'transfer_requested', transfer_requested: true, transfer_reason: reason }).eq('tenant_id', tenantId).eq('id', callId);
   if (result.error) throw new Error(`Could not record call handoff: ${result.error.message}`);
 }
 
-export async function endCallLog(callId: string, status: 'completed' | 'error' | 'transfer_requested', reason?: string): Promise<void> {
-  const result = await getSupabase().from('call_logs').update({ status, ended_at: new Date().toISOString(), ...(status === 'transfer_requested' ? { transfer_requested: true, transfer_reason: reason ?? null } : {}) }).eq('id', callId);
+export async function endCallLog(tenantId: string, callId: string, status: 'completed' | 'error' | 'transfer_requested', reason?: string): Promise<void> {
+  const db = await getTenantSupabase(tenantId);
+  const result = await db.from('call_logs').update({ status, ended_at: new Date().toISOString(), ...(status === 'transfer_requested' ? { transfer_requested: true, transfer_reason: reason ?? null } : {}) }).eq('tenant_id', tenantId).eq('id', callId);
   if (result.error) throw new Error(`Could not close call log: ${result.error.message}`);
 }
 
 export async function updateAgentCallLog(tenantId: string, callId: string, fields: Record<string, unknown>): Promise<void> {
-  const result = await getSupabase().from('call_logs').update(fields).eq('tenant_id', tenantId).eq('id', callId).select('id').maybeSingle();
+  const db = await getTenantSupabase(tenantId);
+  const result = await db.from('call_logs').update(fields).eq('tenant_id', tenantId).eq('id', callId).select('id').maybeSingle();
   if (result.error) throw new Error(`Could not update call log: ${result.error.message}`);
   if (!result.data) throw new Error('Call log was not found for this clinic.');
 }
 
 export async function addMessage(tenantId: string, callId: string, role: string, content: string): Promise<void> {
   if (!content.trim()) return;
-  const result = await getSupabase().from('conversation_messages').insert({ tenant_id: tenantId, call_id: callId, role, content: content.slice(0, 8000) });
+  const db = await getTenantSupabase(tenantId);
+  const result = await db.from('conversation_messages').insert({ tenant_id: tenantId, call_id: callId, role, content: content.slice(0, 8000) });
   if (result.error) throw new Error(`Could not store conversation transcript: ${result.error.message}`);
 }
 
 export async function recordAppointment(input: { tenantId: string; bookingUid: string; status: string; start: string; end?: string; type: string; name: string; email?: string; phone?: string; callId?: string }): Promise<void> {
-  const result = await getSupabase().from('receptionist_appointments').upsert({ tenant_id: input.tenantId, cal_booking_uid: input.bookingUid, status: input.status, starts_at: input.start, ends_at: input.end ?? null, appointment_type: input.type, attendee_name: input.name, attendee_email: input.email ?? null, attendee_phone: input.phone ?? null, last_call_id: input.callId ?? null, updated_at: new Date().toISOString() }, { onConflict: 'tenant_id,cal_booking_uid' });
+  const db = await getTenantSupabase(input.tenantId);
+  const result = await db.from('receptionist_appointments').upsert({ tenant_id: input.tenantId, cal_booking_uid: input.bookingUid, status: input.status, starts_at: input.start, ends_at: input.end ?? null, appointment_type: input.type, attendee_name: input.name, attendee_email: input.email ?? null, attendee_phone: input.phone ?? null, last_call_id: input.callId ?? null, updated_at: new Date().toISOString() }, { onConflict: 'tenant_id,cal_booking_uid' });
   if (result.error) throw new Error(`Could not store booking record: ${result.error.message}`);
 }
 
 export async function updateAppointmentStatus(tenantId: string, bookingUid: string, status: string): Promise<void> {
-  const result = await getSupabase().from('receptionist_appointments').update({ status, updated_at: new Date().toISOString() }).eq('tenant_id', tenantId).eq('cal_booking_uid', bookingUid);
+  const db = await getTenantSupabase(tenantId);
+  const result = await db.from('receptionist_appointments').update({ status, updated_at: new Date().toISOString() }).eq('tenant_id', tenantId).eq('cal_booking_uid', bookingUid);
   if (result.error) throw new Error(`Could not update booking record: ${result.error.message}`);
 }
 
 export async function recordReschedule(tenantId: string, oldUid: string, newUid: string | undefined, start: string, callId?: string): Promise<void> {
-  const db = getSupabase();
+  const db = await getTenantSupabase(tenantId);
   const previous = await db.from('receptionist_appointments').select('*').eq('tenant_id', tenantId).eq('cal_booking_uid', oldUid).maybeSingle();
   if (previous.error) throw new Error(`Could not load prior booking: ${previous.error.message}`);
   const updated = await db.from('receptionist_appointments').update({ status: 'rescheduled', updated_at: new Date().toISOString() }).eq('tenant_id', tenantId).eq('cal_booking_uid', oldUid);
@@ -150,11 +158,12 @@ export async function recordReschedule(tenantId: string, oldUid: string, newUid:
 }
 
 export async function listRecentCalls(tenantId: string, limit = 20): Promise<unknown[]> {
-  return unwrap(await getSupabase().from('call_logs').select('id,status,transport,started_at,ended_at,caller_name,transfer_requested,transfer_reason').eq('tenant_id', tenantId).order('started_at', { ascending: false }).limit(limit)) as unknown[];
+  const db = await getTenantSupabase(tenantId);
+  return unwrap(await db.from('call_logs').select('id,status,transport,started_at,ended_at,caller_name,transfer_requested,transfer_reason').eq('tenant_id', tenantId).order('started_at', { ascending: false }).limit(limit)) as unknown[];
 }
 
 export async function getUsageSummary(tenantId: string, since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)): Promise<{ calls: number; appointments: number; escalationCount: number; talkSeconds: number; periodStart: string }> {
-  const db = getSupabase();
+  const db = await getTenantSupabase(tenantId);
   const periodStart = since.toISOString();
   const [callCount, appointmentCount, rows] = await Promise.all([
     db.from('call_logs').select('id', { count: 'exact', head: true }).eq('tenant_id', tenantId).gte('started_at', periodStart),
