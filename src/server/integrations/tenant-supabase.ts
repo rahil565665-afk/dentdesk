@@ -76,6 +76,11 @@ export async function getControlPlaneTenant(tenantId: string): Promise<Record<st
   return result.tenant as Record<string, unknown>;
 }
 
+export async function getControlPlaneMembership(tenantId: string, userId: string): Promise<{ role: string } | null> {
+  const result = await cp(`/v1/tenants/${encodeURIComponent(tenantId)}/memberships/${encodeURIComponent(userId)}`);
+  return result.membership && typeof result.membership === 'object' ? result.membership as { role: string } : null;
+}
+
 export async function listControlPlaneTenants(): Promise<Record<string, unknown>[]> {
   const result = await cp('/v1/tenants');
   return Array.isArray(result.tenants) ? result.tenants as Record<string, unknown>[] : [];
