@@ -62,11 +62,23 @@ export function validateSupabaseUrl(raw: string): { url: string; projectRef: str
 }
 
 
-export async function syncTenantMetadata(tenant: { id: string; slug: string; name: string; business_type: string; timezone: string; receptionist_config: Record<string, unknown> }): Promise<void> {
+export async function syncTenantMetadata(tenant: { id: string; slug: string; name: string; business_type: string; timezone: string; is_active?: boolean; receptionist_config: Record<string, unknown>; integration_status?: Record<string, unknown>; render_service_id?: string | null; render_service_url?: string | null; render_deployment_status?: string | null; render_last_deploy_id?: string | null; render_last_deploy_at?: string | null }): Promise<void> {
   await cp(`/v1/tenants/${encodeURIComponent(tenant.id)}`, {
     method: 'PUT',
-    body: JSON.stringify({ slug: tenant.slug, name: tenant.name, businessType: tenant.business_type, timezone: tenant.timezone, receptionistConfig: tenant.receptionist_config }),
+    body: JSON.stringify({ slug: tenant.slug, name: tenant.name, businessType: tenant.business_type, timezone: tenant.timezone, isActive: tenant.is_active, receptionistConfig: tenant.receptionist_config, integrationStatus: tenant.integration_status, voiceServiceId: tenant.render_service_id, voiceServiceUrl: tenant.render_service_url, voiceDeploymentStatus: tenant.render_deployment_status, voiceLastDeployId: tenant.render_last_deploy_id, voiceLastDeployAt: tenant.render_last_deploy_at }),
   });
+}
+
+
+export async function getControlPlaneTenant(tenantId: string): Promise<Record<string, unknown>> {
+  const result = await cp(`/v1/tenants/${encodeURIComponent(tenantId)}`);
+  if (!result.tenant || typeof result.tenant !== 'object') throw new HttpError(404, 'Clinic not found.');
+  return result.tenant as Record<string, unknown>;
+}
+
+export async function listControlPlaneTenants(): Promise<Record<string, unknown>[]> {
+  const result = await cp('/v1/tenants');
+  return Array.isArray(result.tenants) ? result.tenants as Record<string, unknown>[] : [];
 }
 
 export async function connectTenantSupabase(tenantId: string, rawUrl: string, rawKey: string): Promise<{ connected: boolean; projectRef: string; schemaVersion: number }> {
