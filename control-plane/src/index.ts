@@ -59,12 +59,13 @@ export default {
         if (!slug || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || !name || !businessType || !timezone) return json({ error: "Invalid tenant metadata" }, 400);
         const config = input.receptionistConfig && typeof input.receptionistConfig === "object" ? JSON.stringify(input.receptionistConfig) : "{}";
         const integrationStatus = input.integrationStatus && typeof input.integrationStatus === "object" ? JSON.stringify(input.integrationStatus) : "{}";
+        const isActive = input.isActive === false ? 0 : 1;
         const serviceId = text(input.voiceServiceId, 160), serviceUrl = text(input.voiceServiceUrl, 500);
         const deployStatus = text(input.voiceDeploymentStatus, 40) ?? "not_created";
         const deployId = text(input.voiceLastDeployId, 160), deployAt = text(input.voiceLastDeployAt, 64);
-        await env.DB.prepare(`INSERT INTO tenants (id,slug,name,business_type,timezone,receptionist_config,integration_status,voice_service_id,voice_service_url,voice_deployment_status,voice_last_deploy_id,voice_last_deploy_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-          ON CONFLICT(id) DO UPDATE SET slug=excluded.slug,name=excluded.name,business_type=excluded.business_type,timezone=excluded.timezone,receptionist_config=excluded.receptionist_config,integration_status=excluded.integration_status,voice_service_id=excluded.voice_service_id,voice_service_url=excluded.voice_service_url,voice_deployment_status=excluded.voice_deployment_status,voice_last_deploy_id=excluded.voice_last_deploy_id,voice_last_deploy_at=excluded.voice_last_deploy_at,updated_at=CURRENT_TIMESTAMP`)
-          .bind(id, slug, name, businessType, timezone, config, integrationStatus, serviceId, serviceUrl, deployStatus, deployId, deployAt).run();
+        await env.DB.prepare(`INSERT INTO tenants (id,slug,name,business_type,timezone,is_active,receptionist_config,integration_status,voice_service_id,voice_service_url,voice_deployment_status,voice_last_deploy_id,voice_last_deploy_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+          ON CONFLICT(id) DO UPDATE SET slug=excluded.slug,name=excluded.name,business_type=excluded.business_type,timezone=excluded.timezone,is_active=excluded.is_active,receptionist_config=excluded.receptionist_config,integration_status=excluded.integration_status,voice_service_id=excluded.voice_service_id,voice_service_url=excluded.voice_service_url,voice_deployment_status=excluded.voice_deployment_status,voice_last_deploy_id=excluded.voice_last_deploy_id,voice_last_deploy_at=excluded.voice_last_deploy_at,updated_at=CURRENT_TIMESTAMP`)
+          .bind(id, slug, name, businessType, timezone, isActive, config, integrationStatus, serviceId, serviceUrl, deployStatus, deployId, deployAt).run();
         await audit(env.DB, id, "tenant.metadata.updated");
         return json({ ok: true });
       }
