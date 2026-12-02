@@ -28,6 +28,8 @@ export interface NewTenantInput {
     calcomEventTypeSlug: string;
     calcomUsername: string;
     calcomTeamSlug: string;
+    supabaseUrl: string;
+    supabaseSecretKey: string;
   };
 }
 
