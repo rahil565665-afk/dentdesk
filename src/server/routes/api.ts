@@ -356,13 +356,13 @@ apiRouter.get('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
   const id = tenantId(req);
   await requireTenantRole(req, id);
   const company = await getCompany(id);
-  const centralSupabase = Boolean(process.env.SUPABASE_URL?.trim() && process.env.SUPABASE_SECRET_KEY?.trim());
+  const tenantSupabase = await getTenantSupabaseStatus(id);
   const integrations = {
     gemini: configuredStatus(company, 'gemini'),
     cartesia: configuredStatus(company, 'cartesia'),
     calcom: configuredStatus(company, 'calcom'),
     twilio: configuredStatus(company, 'twilio'),
-    supabase: { configured: centralSupabase, note: 'Managed centrally by the server' },
+    supabase: { configured: tenantSupabase.configured, updatedAt: tenantSupabase.lastVerifiedAt, note: tenantSupabase.configured ? `Clinic project ${tenantSupabase.projectRef} · schema v${tenantSupabase.schemaVersion}` : 'Connect this clinic’s own Supabase project.' },
   };
   res.json({ integrations });
 }));
