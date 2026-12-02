@@ -26,7 +26,7 @@ export function voiceTokenSigningKeyHex(tenantId: string): string {
 }
 
 export function requestIsSecure(origin?: string | null): boolean {
-  return Boolean(origin?.startsWith('https://') || process.env.APP_PUBLIC_URL?.startsWith('https://') || process.env.RENDER_EXTERNAL_URL?.startsWith('https://'));
+  return Boolean(origin?.startsWith('https://') || process.env.APP_PUBLIC_URL?.startsWith('https://') || process.env.VERCEL_URL || process.env.RENDER_EXTERNAL_URL?.startsWith('https://'));
 }
 
 export function cookieOptions(name = SESSION_COOKIE, secure = requestIsSecure()): CookieOptions {
@@ -45,6 +45,5 @@ export function assertServerConfig(): void {
   if (missing.length) throw new Error(`Missing server configuration: ${missing.join(', ')}`);
   const passcode = process.env.DASHBOARD_ADMIN_PASSCODE ?? '';
   if (passcode.length < 8 || passcode.length > 128) throw new Error('DASHBOARD_ADMIN_PASSCODE must be between 8 and 128 characters.');
-  // Validate the stable signing key in production; development receives one ephemeral process key.
   sessionSecretBytes();
 }
