@@ -30,6 +30,7 @@ import {
   triggerRenderDeploy,
 } from '../integrations/render.js';
 import { assertServerConfig, voiceTokenSigningKeyHex } from '../config.js';
+import { connectTenantSupabase, disconnectTenantSupabase, getTenantSupabaseStatus, syncTenantMetadata } from '../integrations/tenant-supabase.js';
 
 export const apiRouter = Router();
 
@@ -320,6 +321,35 @@ apiRouter.patch('/tenants/:tenantId', asyncRoute(async (req, res) => {
     receptionist_config: receptionistConfigSchema.optional(),
   }).strict();
   res.json({ tenant: await updateCompany(id, parseBody(schema, req.body)) });
+}));
+
+apiRouter.get('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
+  const id = tenantId(req);
+  await requireTenantRole(req, id);
+  const status = await getTenantSupabaseStatus(id);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ supabase: status });
+}));
+
+apiRouter.put('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
+  const id = tenantId(req);
+  await requireTenantRole(req, id, ['owner']);
+  const input = parseBody(z.object({
+    url: z.string().trim().min(1).max(300),
+    secretKey: z.string().min(1).max(4096),
+  }).strict(), req.body);
+  const company = await getCompany(id);
+  await syncTenantMetadata(company);
+  const status = await connectTenantSupabase(id, input.url, input.secretKey);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, supabase: status, message: 'Supabase project verified and connected. The secret key is encrypted and will not be shown again.' });
+}));
+
+apiRouter.delete('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
+  const id = tenantId(req);
+  await requireTenantRole(req, id, ['owner']);
+  await disconnectTenantSupabase(id);
+  res.json({ ok: true, message: 'Clinic Supabase connection disconnected.' });
 }));
 
 apiRouter.get('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => {
