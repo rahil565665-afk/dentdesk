@@ -28,16 +28,23 @@ function configuredOrigin(): string | null {
 export function assertTrustedOrigin(req: Request): void {
   const raw = req.get('origin');
   if (!raw) throw new HttpError(403, 'A trusted browser origin is required.');
+
   let origin: URL;
   try { origin = new URL(raw); } catch { throw new HttpError(403, 'The browser origin is invalid.'); }
-  const configured = configuredOrigin();
-  if (configured) {
-    if (origin.origin !== configured) throw new HttpError(403, 'The request origin is not allowed.');
-    return;
+
+  // This dashboard serves its API and UI from the same Vercel hostname. Compare
+  // the browser Origin with the hostname Vercel routed this request to instead
+  // of a pinned APP_PUBLIC_URL: preview deployments and branch aliases have
+  // different hostnames, and a stale pinned value rejects legitimate logins.
+  const requestHost = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0]!.trim().toLowerCase();
+  if (!requestHost || origin.host.toLowerCase() !== requestHost) {
+    throw new HttpError(403, 'The request origin does not match this dashboard host.');
   }
-  if ((origin.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(origin.hostname)) ||
-      (origin.protocol === 'https:' && (origin.hostname.endsWith('.manus.computer') || origin.hostname.endsWith('.manus.space')))) return;
-  throw new HttpError(403, 'Set APP_PUBLIC_URL to the dashboard HTTPS origin before using this action.');
+
+  const isLocal = ['localhost', '127.0.0.1'].includes(origin.hostname);
+  if (origin.protocol !== 'https:' && !(origin.protocol === 'http:' && isLocal)) {
+    throw new HttpError(403, 'The dashboard must be accessed over HTTPS.');
+  }
 }
 
 function secureRequest(req: Request): boolean {
