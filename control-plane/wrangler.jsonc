@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "dentdesk-control-plane",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-02",
+  "workers_dev": true,
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "dentdesk-control-plane",
+      "database_id": "ebd141fe-4c3a-47b4-857d-0b874f57ca59"
+    }
+  ]
+}

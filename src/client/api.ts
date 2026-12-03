@@ -28,6 +28,8 @@ export interface NewTenantInput {
     calcomEventTypeSlug: string;
     calcomUsername: string;
     calcomTeamSlug: string;
+    supabaseUrl: string;
+    supabaseSecretKey: string;
   };
 }
 
@@ -46,6 +48,9 @@ export const api = {
   tenants: async () => (await request<{ tenants: Company[] }>('/api/tenants')).tenants,
   createTenant: async (input: NewTenantInput) => (await request<{ tenant: Company }>('/api/tenants', { method: 'POST', body: JSON.stringify(input) })).tenant,
   updateTenant: async (id: string, changes: Record<string, unknown>) => (await request<{ tenant: Company }>(`/api/tenants/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(changes) })).tenant,
+  supabaseStatus: async (id: string) => (await request<{ supabase: { configured: boolean; projectRef?: string; schemaVersion?: number; lastVerifiedAt?: string } }>(`/api/tenants/${encodeURIComponent(id)}/supabase`)).supabase,
+  connectSupabase: async (id: string, url: string, secretKey: string) => request<{ ok: boolean; supabase: { configured: boolean; projectRef: string; schemaVersion: number }; message: string }>(`/api/tenants/${encodeURIComponent(id)}/supabase`, { method: 'PUT', body: JSON.stringify({ url, secretKey }) }),
+  disconnectSupabase: async (id: string) => request<{ ok: boolean; message: string }>(`/api/tenants/${encodeURIComponent(id)}/supabase`, { method: 'DELETE' }),
   integrations: async (id: string) => (await request<{ integrations: Record<string, IntegrationStatus> }>(`/api/tenants/${encodeURIComponent(id)}/integrations`)).integrations,
   updateIntegration: async (id: string, provider: string, values: Record<string, unknown>) => request<{ ok: boolean; provider: string; message: string }>(`/api/tenants/${encodeURIComponent(id)}/integrations`, { method: 'PUT', body: JSON.stringify({ provider, ...values }) }),
   deploymentStatus: async (id: string) => request<Record<string, unknown>>(`/api/tenants/${encodeURIComponent(id)}/deployment-status`),

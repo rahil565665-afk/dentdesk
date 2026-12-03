@@ -30,6 +30,7 @@ import {
   triggerRenderDeploy,
 } from '../integrations/render.js';
 import { assertServerConfig, voiceTokenSigningKeyHex } from '../config.js';
+import { connectTenantSupabase, disconnectTenantSupabase, getTenantSupabaseStatus, syncTenantMetadata } from '../integrations/tenant-supabase.js';
 
 export const apiRouter = Router();
 
@@ -39,7 +40,7 @@ function tenantId(req: Request): string {
 }
 
 function dashboardOrigin(): string {
-  const origin = (process.env.APP_PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/$/, '');
+  const origin = (process.env.APP_PUBLIC_URL || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : process.env.RENDER_EXTERNAL_URL) || '').trim().replace(/\/$/, '');
   try {
     const url = new URL(origin);
     if (url.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(url.hostname)) throw new Error('origin');
@@ -200,6 +201,8 @@ const createTenantSchema = z.object({
     calcomEventTypeSlug: z.string().trim().max(160),
     calcomUsername: z.string().trim().max(160),
     calcomTeamSlug: z.string().trim().max(160),
+    supabaseUrl: z.string().trim().min(1).max(300),
+    supabaseSecretKey: z.string().min(1).max(4096),
   }).strict(),
 }).strict();
 
@@ -212,10 +215,10 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   const cartesiaApiKey = integration.cartesiaApiKey || process.env.CARTESIA_API_KEY?.trim() || '';
   const cartesiaVoiceId = integration.cartesiaVoiceId || process.env.CARTESIA_VOICE_ID?.trim() || '';
   const calcomApiKey = integration.calcomApiKey || process.env.CALCOM_API_KEY?.trim() || '';
-  const supabaseUrl = process.env.SUPABASE_URL?.trim() || '';
-  const supabaseSecretKey = process.env.SUPABASE_SECRET_KEY?.trim() || '';
-  if (!geminiApiKey || !deepgramApiKey || !supabaseUrl || !supabaseSecretKey) {
-    throw new HttpError(400, 'Gemini and Deepgram API keys plus central Supabase server configuration are required. Enter Gemini in the form and configure DEEPGRAM_API_KEY as a protected dashboard-server secret.');
+  const supabaseUrl = integration.supabaseUrl;
+  const supabaseSecretKey = integration.supabaseSecretKey;
+  if (!geminiApiKey || !deepgramApiKey) {
+    throw new HttpError(400, 'Gemini and Deepgram API keys are required. Enter Gemini in the form and configure DEEPGRAM_API_KEY as a protected dashboard-server secret.');
   }
   const hasEventId = integration.calcomEventTypeId !== null;
   const hasEventSlug = Boolean(integration.calcomEventTypeSlug);
@@ -247,13 +250,15 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
     timezone: input.timezone,
     receptionistConfig,
   });
+  await syncTenantMetadata(company);
+  await connectTenantSupabase(company.id, supabaseUrl, supabaseSecretKey);
   await updateDeployment(company.id, { render_deployment_status: 'creating' });
   const updatedAt = new Date().toISOString();
   const integrationStatus = {
     gemini: { configured: true, updatedAt, note: 'Render environment variable present' },
     cartesia: { configured: Boolean(cartesiaApiKey && cartesiaVoiceId), updatedAt, note: cartesiaApiKey && cartesiaVoiceId ? 'Render environment variable and voice ID present' : 'Optional; enter an API key and voice ID to enable Cartesia output' },
     calcom: { configured: Boolean(calcomApiKey) && (hasEventId || (hasEventSlug && Boolean(integration.calcomUsername || integration.calcomTeamSlug))), updatedAt, note: calcomApiKey && (hasEventId || hasEventSlug) ? 'Render environment variable and event selector present' : 'Optional; configure an API key and event selector to enable scheduling' },
-    supabase: { configured: true, updatedAt, note: 'Central Supabase configuration present' },
+    supabase: { configured: true, updatedAt, note: 'Clinic-owned Supabase project verified and encrypted in the control plane' },
     twilio: { configured: false, note: 'Not connected' },
   };
   try {
@@ -322,17 +327,46 @@ apiRouter.patch('/tenants/:tenantId', asyncRoute(async (req, res) => {
   res.json({ tenant: await updateCompany(id, parseBody(schema, req.body)) });
 }));
 
+apiRouter.get('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
+  const id = tenantId(req);
+  await requireTenantRole(req, id);
+  const status = await getTenantSupabaseStatus(id);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ supabase: status });
+}));
+
+apiRouter.put('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
+  const id = tenantId(req);
+  await requireTenantRole(req, id, ['owner']);
+  const input = parseBody(z.object({
+    url: z.string().trim().min(1).max(300),
+    secretKey: z.string().min(1).max(4096),
+  }).strict(), req.body);
+  const company = await getCompany(id);
+  await syncTenantMetadata(company);
+  const status = await connectTenantSupabase(id, input.url, input.secretKey);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, supabase: status, message: 'Supabase project verified and connected. The secret key is encrypted and will not be shown again.' });
+}));
+
+apiRouter.delete('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
+  const id = tenantId(req);
+  await requireTenantRole(req, id, ['owner']);
+  await disconnectTenantSupabase(id);
+  res.json({ ok: true, message: 'Clinic Supabase connection disconnected.' });
+}));
+
 apiRouter.get('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => {
   const id = tenantId(req);
   await requireTenantRole(req, id);
   const company = await getCompany(id);
-  const centralSupabase = Boolean(process.env.SUPABASE_URL?.trim() && process.env.SUPABASE_SECRET_KEY?.trim());
+  const tenantSupabase = await getTenantSupabaseStatus(id);
   const integrations = {
     gemini: configuredStatus(company, 'gemini'),
     cartesia: configuredStatus(company, 'cartesia'),
     calcom: configuredStatus(company, 'calcom'),
     twilio: configuredStatus(company, 'twilio'),
-    supabase: { configured: centralSupabase, note: 'Managed centrally by the server' },
+    supabase: { configured: tenantSupabase.configured, updatedAt: tenantSupabase.lastVerifiedAt, note: tenantSupabase.configured ? `Clinic project ${tenantSupabase.projectRef} · schema v${tenantSupabase.schemaVersion}` : 'Connect this clinic’s own Supabase project.' },
   };
   res.json({ integrations });
 }));
