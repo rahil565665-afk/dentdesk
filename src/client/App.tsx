@@ -58,8 +58,8 @@ export function App() {
     try {
       await api.login(submittedPasscode);
       await load();
-    } catch {
-      setError('Passcode sign-in failed. Check the passcode and try again.');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Sign-in failed. Please try again.');
     }
   }
 
