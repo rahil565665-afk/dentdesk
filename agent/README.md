@@ -1,6 +1,6 @@
 # CounselDesk Legal Intake Pipecat Agent
 
-The Python/FastAPI service runs one firm's legal-intake assistant. Each Render service is pinned to one `TENANT_ID`, one tenant-derived voice signing secret, and the dashboard's exact HTTPS origin. It streams browser microphone audio over Pipecat, uses Deepgram Flux for incoming speech, Gemini for conversation reasoning and native speech output, and optionally Cartesia streaming TTS.
+The Python/FastAPI service runs one firm's legal-intake assistant. Each Render service is pinned to one `TENANT_ID`, one tenant-derived voice signing secret, and the dashboard's exact HTTPS origin. It streams browser microphone audio over Pipecat and uses Gemini for conversation reasoning. Gemini voice mode uses Gemini speech recognition and speech output; Cartesia voice mode uses Cartesia Ink speech recognition and Cartesia Sonic speech output.
 
 This is a preliminary administrative intake assistant, not an attorney, paralegal, legal-advice service or law firm. It must not provide legal advice, interpret law, assess merits, predict outcomes, calculate deadlines, imply privilege, or claim the firm has accepted representation. Authorized firm staff must complete conflict checks and the firm's written engagement process. Callers should provide only basic contact details, conflict-check names and a high-level matter summary. Do not invite confidential or highly sensitive details before the firm's process.
 
@@ -9,8 +9,8 @@ This is a preliminary administrative intake assistant, not an attorney, paralega
 - `TENANT_ID` — one firm UUID, fixed to this Render service.
 - `VOICE_TOKEN_SIGNING_SECRET` — tenant-specific 64-hex HMAC key.
 - `DASHBOARD_ORIGIN` — exact HTTPS origin of the CounselDesk dashboard.
-- `GEMINI_API_KEY` and `DEEPGRAM_API_KEY` — required voice providers.
-- `CARTESIA_API_KEY` — optional, only when Cartesia output is selected.
+- `GEMINI_API_KEY` — required for conversation reasoning and Gemini voice mode.
+- `CARTESIA_API_KEY` plus the firm's Cartesia voice ID — required when Cartesia voice mode is selected. Cartesia supplies both recognition (Ink) and speech output (Sonic).
 - `CALCOM_API_KEY` — optional consultation-calendar integration.
 - `PORT` — supplied by Render; defaults to `10000`.
 
@@ -63,10 +63,10 @@ The browser transcript is session-only. This starter records call and consultati
 
 ## Voice pipeline
 
-- Incoming speech recognition: Deepgram Flux with domain keyterms and conservative turn detection.
-- Conversation reasoning: Gemini through `GoogleLLMService`.
-- Default speech output: Gemini TTS.
-- Optional speech output: Cartesia TTS, using the configured firm voice ID.
+- Conversation reasoning: Gemini through `GoogleLLMService` in both modes.
+- Gemini voice mode: `GeminiSTTService` for speech recognition and `GeminiTTSService` for speech output.
+- Cartesia voice mode: `CartesiaTurnsSTTService` (Ink) for recognition and `CartesiaTTSService` (Sonic) for speech output, using the configured firm voice ID.
+- Deepgram is not used or required.
 - Browser transport: Pipecat protobuf WebSocket transport with origin and short-lived token validation.
 
 Only one active browser session is accepted per agent process in this evaluation demo. Load testing and horizontal scaling are not complete. Render Free services may sleep after inactivity; the dashboard only wakes an agent after a user explicitly starts a browser voice test.
