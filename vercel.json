@@ -22,6 +22,10 @@
       "destination": "/api/dispatch?__vercel_route=session"
     },
     {
+      "source": "/api/tenants",
+      "destination": "/api/dispatch?__vercel_route=tenants"
+    },
+    {
       "source": "/api/tenants/:path*",
       "destination": "/api/dispatch?__vercel_route=tenants/:path*"
     }
