@@ -152,24 +152,64 @@ export async function recordAppointment(input: { tenantId: string; bookingUid: s
 
 export async function updateAppointmentStatus(tenantId: string, bookingUid: string, status: string): Promise<void> {
   const db = await getTenantSupabase(tenantId);
-  const result = await db.from('receptionist_appointments').update({ status, updated_at: new Date().toISOString() }).eq('tenant_id', tenantId).eq('cal_booking_uid', bookingUid);
+  const result = await db.from('receptionist_appointments')
+    .update({ status, updated_at: new Date().toISOString() })
+    .eq('tenant_id', tenantId)
+    .eq('cal_booking_uid', bookingUid)
+    .select('id')
+    .maybeSingle();
   if (result.error) throw new Error(`Could not update booking record: ${result.error.message}`);
+  if (!result.data) throw new Error('The consultation was changed in Cal.com, but no matching firm record exists.');
 }
 
 export async function recordReschedule(tenantId: string, oldUid: string, newUid: string | undefined, start: string, callId?: string): Promise<void> {
   const db = await getTenantSupabase(tenantId);
-  const previous = await db.from('receptionist_appointments').select('*').eq('tenant_id', tenantId).eq('cal_booking_uid', oldUid).maybeSingle();
+  const previous = await db.from('receptionist_appointments')
+    .select('*')
+    .eq('tenant_id', tenantId)
+    .eq('cal_booking_uid', oldUid)
+    .maybeSingle();
   if (previous.error) throw new Error(`Could not load prior booking: ${previous.error.message}`);
-  const updated = await db.from('receptionist_appointments').update({ status: 'rescheduled', updated_at: new Date().toISOString() }).eq('tenant_id', tenantId).eq('cal_booking_uid', oldUid);
-  if (updated.error) throw new Error(`Could not update prior booking: ${updated.error.message}`);
-  if (newUid && previous.data) {
+  if (!previous.data) throw new Error('The consultation was rescheduled in Cal.com, but its prior firm record could not be found.');
+
+  const updatedAt = new Date().toISOString();
+  if (newUid && newUid !== oldUid) {
+    const updated = await db.from('receptionist_appointments')
+      .update({ status: 'rescheduled', updated_at: updatedAt })
+      .eq('tenant_id', tenantId)
+      .eq('cal_booking_uid', oldUid)
+      .select('id')
+      .maybeSingle();
+    if (updated.error) throw new Error(`Could not update prior booking: ${updated.error.message}`);
+    if (!updated.data) throw new Error('The prior consultation record could not be updated.');
+
     const result = await db.from('receptionist_appointments').upsert({
-      tenant_id: tenantId, cal_booking_uid: newUid, status: 'accepted', starts_at: start,
-      ends_at: null, appointment_type: previous.data.appointment_type, attendee_name: previous.data.attendee_name,
-      attendee_email: previous.data.attendee_email, attendee_phone: previous.data.attendee_phone, last_call_id: callId ?? null,
+      tenant_id: tenantId,
+      cal_booking_uid: newUid,
+      status: 'accepted',
+      starts_at: start,
+      ends_at: null,
+      appointment_type: previous.data.appointment_type,
+      attendee_name: previous.data.attendee_name,
+      attendee_email: previous.data.attendee_email,
+      attendee_phone: previous.data.attendee_phone,
+      last_call_id: callId ?? null,
+      updated_at: updatedAt,
     }, { onConflict: 'tenant_id,cal_booking_uid' });
     if (result.error) throw new Error(`Could not record rescheduled booking: ${result.error.message}`);
+    return;
   }
+
+  // Some Cal.com reschedules retain the booking UID. Update the existing row
+  // in place instead of leaving it marked as rescheduled at its old start time.
+  const updated = await db.from('receptionist_appointments')
+    .update({ status: 'accepted', starts_at: start, last_call_id: callId ?? null, updated_at: updatedAt })
+    .eq('tenant_id', tenantId)
+    .eq('cal_booking_uid', oldUid)
+    .select('id')
+    .maybeSingle();
+  if (updated.error) throw new Error(`Could not update rescheduled booking: ${updated.error.message}`);
+  if (!updated.data) throw new Error('The rescheduled consultation could not be updated in the firm database.');
 }
 
 export async function listRecentCalls(tenantId: string, limit = 20): Promise<unknown[]> {
