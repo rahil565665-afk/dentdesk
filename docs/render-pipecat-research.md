@@ -26,7 +26,7 @@ Pipecat's Gemini Live service provides real-time speech input/output and functio
 
 ## Product and data boundaries
 
-The dashboard and clinic agents use the same source repository but have distinct runtime roles. The dashboard has the protected Supabase secret and Render API key. Each agent has only its clinic's provider keys, tenant UUID and tenant-specific signing secret. Clinic configuration and call/appointment lifecycle metadata cross a short-lived signed bridge; the dashboard validates tenant scope before using Supabase. Agents do not persist audio, transcripts, caller identity or full conversations. Appointment records can include attendee name/email.
+The dashboard and clinic agents use the same source repository but have distinct runtime roles. The dashboard has the protected platform Supabase secret, tenant encryption key and Render API key. Each agent has only its clinic's provider keys, tenant UUID and tenant-specific signing secret. Clinic configuration and call/appointment lifecycle metadata cross a short-lived signed bridge; the dashboard validates tenant scope before using Supabase. Agents do not persist audio, transcripts, caller identity or full conversations. Appointment records can include attendee name/email.
 
 Clinic context supports a greeting, text knowledge field and structured FAQs. There is no uploaded-document extraction, embedding or vector search. Cal.com supports availability, booking, rescheduling and cancellation. Appointment changes require approval in the browser; existing booking changes also compare the supplied attendee email. The web human-transfer tool raises an escalation event and does not make a phone call.
 
