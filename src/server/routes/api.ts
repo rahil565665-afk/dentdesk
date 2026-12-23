@@ -446,7 +446,7 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
     nextStatus = {
       configured: Boolean(existingStatus.configured || input.apiKey) && Boolean(resolved.event_type_id || (resolved.event_type_slug && (resolved.username || resolved.team_slug))),
       updatedAt,
-      note: 'Credentials stored server-side; event selector is clinic configuration',
+      note: 'Credentials stored server-side; event selector is firm configuration',
     };
   } else {
     const accountSid = input.accountSid?.trim() ?? '';
