@@ -4,7 +4,7 @@ Private service for platform firm metadata, membership lookup and encrypted inte
 
 ## Runtime bindings
 
-- D1 binding `DB` -> `counseldesk-control-plane`
+- D1 binding `DB` -> `dentdesk-control-plane`
 - Worker secret `SERVICE_TOKEN` -> high-entropy token shared only with the server-side Vercel backend
 
 All `/v1/*` routes require the service token. Browser clients and firm voice agents must never call this Worker directly or receive the token. The `/health` route exposes process health only.
@@ -14,7 +14,7 @@ All `/v1/*` routes require the service token. Browser clients and firm voice age
 From this directory with Wrangler:
 
 ```sh
-npx wrangler d1 migrations apply counseldesk-control-plane --remote
+npx wrangler d1 migrations apply dentdesk-control-plane --remote
 npx wrangler secret put SERVICE_TOKEN
 npx wrangler deploy
 ```
