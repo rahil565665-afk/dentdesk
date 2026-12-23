@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { AppUser, Company } from '../types.js';
+import type { ProviderIntegrationStatus } from './provider-status.js';
 import { getTenantSupabase, getControlPlaneTenant, getControlPlaneMembership, listControlPlaneTenants, syncTenantMetadata } from './tenant-supabase.js';
 
 export interface RenderCompanyFields {
@@ -8,7 +9,7 @@ export interface RenderCompanyFields {
   render_deployment_status?: 'not_created' | 'creating' | 'building' | 'live' | 'failed' | 'suspended';
   render_last_deploy_id?: string | null;
   render_last_deploy_at?: string | null;
-  integration_status?: Record<string, { configured: boolean; updatedAt?: string; note?: string }>;
+  integration_status?: Record<string, ProviderIntegrationStatus>;
 }
 
 export type ManagedCompany = Company & RenderCompanyFields;
@@ -100,7 +101,7 @@ export async function updateCompany(tenantId: string, changes: Partial<Pick<Mana
   return updated;
 }
 
-export async function updateIntegrationStatus(tenantId: string, provider: string, status: { configured: boolean; updatedAt?: string; note?: string }): Promise<ManagedCompany> {
+export async function updateIntegrationStatus(tenantId: string, provider: string, status: ProviderIntegrationStatus): Promise<ManagedCompany> {
   const company = await getCompany(tenantId);
   const integration_status = { ...(company.integration_status ?? {}), [provider]: status };
   return updateCompany(tenantId, { integration_status });

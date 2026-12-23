@@ -10,7 +10,8 @@
     "dev:web": "vite --host 0.0.0.0 --port 3000 --strictPort",
     "build": "pnpm typecheck && vite build",
     "typecheck": "tsc --noEmit",
-    "start": "tsx src/server/index.ts"
+    "start": "tsx src/server/index.ts",
+    "test": "node --import tsx --test src/server/integrations/tenant-supabase.test.ts"
   },
   "dependencies": {
     "@google/genai": "^1.52.0",

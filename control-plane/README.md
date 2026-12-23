@@ -9,7 +9,18 @@ Private service for platform firm metadata, membership lookup and encrypted inte
 
 All `/v1/*` routes require the service token. Browser clients and firm voice agents must never call this Worker directly or receive the token. The `/health` route exposes process health only.
 
+The dashboard's `CONTROL_PLANE_API_URL` must be the origin of this exact Worker deployment (for example, `https://dentdesk-control-plane.<your-workers-dev-subdomain>.workers.dev`), with no path or query string. The suffix must match the `workers.dev` subdomain of the Cloudflare account where this Worker is deployed. The server-side `CONTROL_PLANE_SERVICE_TOKEN` in Vercel must exactly match this Worker’s `SERVICE_TOKEN` secret. These are separate from `RENDER_API_KEY`, which the dashboard uses only to create, redeploy, update or delete each firm's voice-agent service on Render. A missing Render key must not prevent sign-in or loading saved firm workspaces.
+
 ## Deploy
+
+First confirm that Wrangler is authenticated to the Cloudflare account that owns the configured `workers.dev` hostname:
+
+```sh
+npx wrangler whoami
+npx wrangler d1 list
+```
+
+The listed D1 database ID must match `d1_databases[0].database_id` in `wrangler.jsonc`. If the Worker or database is listed under a different Cloudflare account, switch Wrangler to that account; do not create a new empty database or change the dashboard URL until existing firm records have been preserved.
 
 From this directory with Wrangler:
 

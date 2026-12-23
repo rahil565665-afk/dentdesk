@@ -32,6 +32,7 @@ import {
 } from '../integrations/render.js';
 import { assertServerConfig, voiceTokenSigningKeyHex } from '../config.js';
 import { connectTenantSupabase, disconnectTenantSupabase, getTenantSupabaseStatus, syncTenantMetadata } from '../integrations/tenant-supabase.js';
+import { calcomIntegrationStatus, cartesiaIntegrationStatus, type ProviderIntegrationStatus } from '../integrations/provider-status.js';
 
 export const apiRouter = Router();
 
@@ -55,7 +56,7 @@ function nestedRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
-function configuredStatus(company: ManagedCompany, provider: string): { configured: boolean; updatedAt?: string; note?: string } {
+function configuredStatus(company: ManagedCompany, provider: string): ProviderIntegrationStatus {
   const entry = company.integration_status?.[provider];
   return entry ?? { configured: false };
 }
@@ -276,8 +277,8 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   const updatedAt = new Date().toISOString();
   const integrationStatus = {
     gemini: { configured: true, updatedAt, note: 'Gemini conversation and reasoning key is present in the Render service environment' },
-    cartesia: { configured: Boolean(cartesiaApiKey && cartesiaVoiceId), updatedAt, note: cartesiaApiKey && cartesiaVoiceId ? 'Cartesia Ink speech recognition and Sonic speech output are configured' : 'Not configured; select Gemini speech mode or add a Cartesia key and voice ID' },
-    calcom: { configured: Boolean(calcomApiKey) && (hasEventId || (hasEventSlug && Boolean(integration.calcomUsername || integration.calcomTeamSlug))), updatedAt, note: calcomApiKey && (hasEventId || hasEventSlug) ? 'Render environment variable and event selector present' : 'Optional; configure an API key and event selector to enable scheduling' },
+    cartesia: { configured: Boolean(cartesiaApiKey && cartesiaVoiceId), apiKeyConfigured: Boolean(cartesiaApiKey), voiceIdConfigured: Boolean(cartesiaVoiceId), updatedAt, note: cartesiaApiKey && cartesiaVoiceId ? 'Cartesia Ink speech recognition and Sonic speech output are configured' : 'Not configured; select Gemini speech mode or add a Cartesia key and voice ID' },
+    calcom: { configured: Boolean(calcomApiKey) && (hasEventId || (hasEventSlug && Boolean(integration.calcomUsername || integration.calcomTeamSlug))), apiKeyConfigured: Boolean(calcomApiKey), selectorConfigured: hasEventId || (hasEventSlug && Boolean(integration.calcomUsername || integration.calcomTeamSlug)), updatedAt, note: calcomApiKey && (hasEventId || hasEventSlug) ? 'Render environment variable and event selector present' : 'Optional; configure an API key and event selector to enable scheduling' },
     supabase: { configured: false, updatedAt, note: 'Verifying firm-owned Supabase project' },
     twilio: { configured: false, note: 'Not connected' },
   };
@@ -426,7 +427,7 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
   const existingStatus = configuredStatus(company, input.provider);
   const updatedAt = new Date().toISOString();
   let secretChanged = false;
-  let nextStatus: { configured: boolean; updatedAt?: string; note?: string } = { ...existingStatus };
+  let nextStatus: ProviderIntegrationStatus = { ...existingStatus };
   const config = { ...company.receptionist_config } as Record<string, unknown>;
 
   if (input.provider === 'gemini') {
@@ -444,7 +445,12 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
       config.cartesia = { ...cartesia, voice_id: input.voiceId };
     }
     if (!input.apiKey && !input.voiceId) throw new HttpError(400, 'Enter a Cartesia API key or voice ID.');
-    nextStatus = { configured: Boolean(existingStatus.configured || input.apiKey) && Boolean((nestedRecord(config.cartesia)).voice_id), updatedAt, note: 'Credentials stay server-side; voice ID is firm configuration' };
+    const voiceId = nestedRecord(config.cartesia).voice_id;
+    nextStatus = cartesiaIntegrationStatus(existingStatus, {
+      apiKeyProvided: Boolean(input.apiKey),
+      voiceIdConfigured: typeof voiceId === 'string' && Boolean(voiceId.trim()),
+      updatedAt,
+    });
   } else if (input.provider === 'calcom') {
     if (input.apiKey) {
       await setRenderEnvironmentVariable(company.render_service_id, 'CALCOM_API_KEY', input.apiKey);
@@ -467,11 +473,11 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
     }
     if (!input.apiKey && !hasNewId && !hasNewSlug && !input.username && !input.teamSlug) throw new HttpError(400, 'Enter a Cal.com API key or event selector.');
     const resolved = nestedRecord(config.calcom);
-    nextStatus = {
-      configured: Boolean(existingStatus.configured || input.apiKey) && Boolean(resolved.event_type_id || (resolved.event_type_slug && (resolved.username || resolved.team_slug))),
+    nextStatus = calcomIntegrationStatus(existingStatus, {
+      apiKeyProvided: Boolean(input.apiKey),
+      selectorConfigured: Boolean(resolved.event_type_id || (resolved.event_type_slug && (resolved.username || resolved.team_slug))),
       updatedAt,
-      note: 'Credentials stored server-side; event selector is firm configuration',
-    };
+    });
   } else {
     const accountSid = input.accountSid?.trim() ?? '';
     const authToken = input.authToken?.trim() ?? '';
