@@ -363,19 +363,24 @@ class ApprovalGate:
         approval_id = secrets.token_urlsafe(18)
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         self.pending[approval_id] = future
-        await rtvi.send_server_message(
-            {
-                "type": "repair.approval.request",
-                "approvalId": approval_id,
-                "operation": operation,
-                "summary": summary,
-                "expiresInSeconds": 60,
-            }
-        )
         try:
-            return await asyncio.wait_for(future, timeout=60)
-        except asyncio.TimeoutError:
-            return False
+            await rtvi.send_server_message(
+                {
+                    "type": "repair.approval.request",
+                    "approvalId": approval_id,
+                    "operation": operation,
+                    "summary": summary,
+                    "expiresInSeconds": 60,
+                }
+            )
+            try:
+                return await asyncio.wait_for(future, timeout=60)
+            except asyncio.TimeoutError:
+                await rtvi.send_server_message({
+                    "type": "repair.approval.expired",
+                    "approvalId": approval_id,
+                })
+                return False
         finally:
             self.pending.pop(approval_id, None)
 
