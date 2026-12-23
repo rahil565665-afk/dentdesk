@@ -65,3 +65,16 @@
   .modal-actions{flex-wrap:nowrap;gap:8px}
   .modal-actions .button{min-width:0}
 }
+
+.workspace-loading{
+  min-height:180px;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:12px;
+  border:1px solid #2b3a40;
+  border-radius:10px;
+  background:#172126;
+  color:#9aacab;
+  font-size:11px;
+}
