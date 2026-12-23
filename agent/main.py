@@ -141,7 +141,7 @@ def _aware_iso(value: Any, label: str) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
-def _appointment_prompt_context(config: dict[str, Any]) -> str:
+def _legal_intake_prompt_context(config: dict[str, Any]) -> str:
     tenant = config["tenant_id"][:128]
     firm = config.get("firm_name") or config.get("business_name") or "the law firm"
     knowledge = config.get("knowledge")
@@ -530,7 +530,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             await params.result_callback({
                 "ok": True,
                 "booking": result,
-                "dashboardNote": None if logged else "The cancellation succeeded in Cal.com; no matching dashboard appointment record was updated.",
+                "dashboardNote": None if logged else "The cancellation succeeded in Cal.com; no matching dashboard consultation record was updated.",
             })
         except (ValueError, CalComError) as exc:
             await params.result_callback({"ok": False, "message": str(exc)})
@@ -605,7 +605,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
         ),
     ]
     tools = ToolsSchema(standard_tools=schemas)
-    system_instruction = _appointment_prompt_context(clinic)
+    system_instruction = _legal_intake_prompt_context(clinic)
 
     # Deepgram Flux handles incoming speech recognition and end-of-turn detection.
     stt = DeepgramFluxSTTService(
