@@ -22,6 +22,9 @@ export function App() {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [tenants, setTenants] = useState<Company[]>([]);
   const [activeId, setActiveId] = useState('');
+  const [tenantsLoading, setTenantsLoading] = useState(false);
+  const [tenantsLoadFailed, setTenantsLoadFailed] = useState(false);
+  const tenantRequestRef = React.useRef(0);
   const [page, setPage] = useState<Page>('overview');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -42,19 +45,34 @@ export function App() {
       const session = await api.getSession();
       setUser(session.user);
       if (session.user) {
-        try {
-          const data = await api.tenants();
-          setTenants(data);
-          setActiveId((current) => data.some((tenant) => tenant.id === current) ? current : data[0]?.id ?? '');
-        } catch (cause) {
-          setTenants([]);
-          setActiveId('');
-          setError(cause instanceof Error ? `Signed in, but clinic workspaces could not be loaded: ${cause.message}` : 'Signed in, but clinic workspaces could not be loaded.');
-        }
+        const requestId = ++tenantRequestRef.current;
+        setTenants([]);
+        setActiveId('');
+        setTenantsLoading(true);
+        setTenantsLoadFailed(false);
+        void api.tenants()
+          .then((data) => {
+            if (requestId !== tenantRequestRef.current) return;
+            setTenants(data);
+            setActiveId((current) => data.some((tenant) => tenant.id === current) ? current : data[0]?.id ?? '');
+          })
+          .catch((cause) => {
+            if (requestId !== tenantRequestRef.current) return;
+            setTenants([]);
+            setActiveId('');
+            setTenantsLoadFailed(true);
+            setError(cause instanceof Error ? `Signed in, but clinic workspaces could not be loaded: ${cause.message}` : 'Signed in, but clinic workspaces could not be loaded.');
+          })
+          .finally(() => {
+            if (requestId === tenantRequestRef.current) setTenantsLoading(false);
+          });
         return true;
       }
+      tenantRequestRef.current += 1;
       setTenants([]);
       setActiveId('');
+      setTenantsLoading(false);
+      setTenantsLoadFailed(false);
       return false;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not load the console.');
@@ -77,7 +95,7 @@ export function App() {
       setAuthStatus('Passcode accepted. Opening your workspace…');
       const authenticated = await load(false, false);
       if (!authenticated) {
-        setError('The passcode was accepted, but your login session could not be confirmed. Your passcode has been kept; please try again.');
+        setError((current) => current || 'The passcode was accepted, but your login session could not be confirmed. Your passcode has been kept; please try again.');
         setAuthStatus('');
         return;
       }
@@ -98,9 +116,12 @@ export function App() {
     } catch (cause) {
       logoutError = cause instanceof Error ? cause.message : 'The server could not confirm sign-out.';
     } finally {
+      tenantRequestRef.current += 1;
       setUser(null);
       setTenants([]);
       setActiveId('');
+      setTenantsLoading(false);
+      setTenantsLoadFailed(false);
       setPasscode('');
       setAuthStatus('');
       if (logoutError) setError(`Signed out locally, but the server did not confirm sign-out: ${logoutError}`);
@@ -150,7 +171,9 @@ export function App() {
         <div className="page-heading"><div><div className="eyebrow">{page === 'voice' ? 'BROWSER AUDIO · NO PHONE LINE' : 'MULTI-TENANT RECEPTION'}</div><h1>{pageTitle[page]}</h1><p>{page === 'overview' ? 'A clear view of your repair business, receptionist, and scheduling readiness.' : page === 'voice' ? 'Test the receptionist with your microphone before connecting a phone line.' : page === 'clinic' ? 'Tune the greeting, repair services, safety guidance, and caller experience.' : page === 'integrations' ? 'Connect provider accounts without exposing credentials to the browser.' : 'Recent calls, handoff requests, and assistant activity.'}</p></div><div className="heading-actions">{user.isPlatformAdmin && <button className="button primary" onClick={() => setShowCreate(true)}><Plus size={16} /> Add repair receptionist</button>}</div></div>
         {error && <div className="alert error inline-alert">{error}<button onClick={() => setError('')}><X size={14} /></button></div>}
         {active && <div className="tenant-context"><div className="tenant-monogram">{shortName(active.name)}</div><div className="tenant-context-name"><span>ACTIVE BUSINESS</span><strong>{active.name}</strong></div><div className="tenant-switcher"><select aria-label="Choose active clinic" value={active.id} onChange={(event) => setActiveId(event.target.value)}>{tenants.map((tenant) => <option key={tenant.id} value={tenant.id}>{tenant.name}</option>)}</select><ChevronDown size={14} /></div><span className={`pill ${active.is_active ? 'active-pill' : 'paused-pill'}`}><i />{active.is_active ? 'ACTIVE' : 'PAUSED'}</span></div>}
-        {!active && user.isPlatformAdmin && <div className="empty-state"><div className="empty-icon"><Droplets size={22} /></div><h2>Create your first clinic agent</h2><p>Each clinic agent runs as a separate Render service, using this shared codebase.</p><button className="button primary" onClick={() => setShowCreate(true)}><Plus size={16} /> Add clinic agent</button></div>}
+        {!active && user.isPlatformAdmin && tenantsLoading && <div className="workspace-loading"><span className="spinner" /><span>Loading clinic workspaces…</span></div>}
+        {!active && user.isPlatformAdmin && !tenantsLoading && tenantsLoadFailed && <div className="empty-state"><div className="empty-icon"><Activity size={22} /></div><h2>Could not load clinic workspaces</h2><p>Your session is active, but the clinic list could not be retrieved. Check your connection and retry.</p><button className="button secondary" onClick={() => void load(false, false)}>Retry loading clinics</button></div>}
+        {!active && user.isPlatformAdmin && !tenantsLoading && !tenantsLoadFailed && <div className="empty-state"><div className="empty-icon"><Droplets size={22} /></div><h2>Create your first clinic agent</h2><p>Each clinic agent runs as a separate Render service, using this shared codebase.</p><button className="button primary" onClick={() => setShowCreate(true)}><Plus size={16} /> Add clinic agent</button></div>}
         {active && page === 'overview' && <Overview tenant={active as ExtendedCompany} go={setPage} canManage={user.isPlatformAdmin} onUpdate={(next) => setTenants((items) => items.map((item) => item.id === next.id ? next : item))} />}
         {active && page === 'voice' && voiceTenant && <React.Suspense fallback={<div className="loading-screen"><div className="spinner" /><span>Loading voice test tools</span></div>}><VoiceTester tenant={voiceTenant} /></React.Suspense>}
         {active && page === 'clinic' && <ClinicSetup tenant={active} onUpdate={(next) => setTenants((items) => items.map((item) => item.id === next.id ? next : item))} />}
