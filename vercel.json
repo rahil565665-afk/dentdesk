@@ -4,7 +4,32 @@
   "buildCommand": "pnpm build",
   "outputDirectory": "dist/client",
   "installCommand": "corepack enable && pnpm install --frozen-lockfile",
+  "rewrites": [
+    {
+      "source": "/api/auth/:path*",
+      "destination": "/api/dispatch?__vercel_route=auth/:path*"
+    },
+    {
+      "source": "/api/agent/:path*",
+      "destination": "/api/dispatch?__vercel_route=agent/:path*"
+    },
+    {
+      "source": "/api/health",
+      "destination": "/api/dispatch?__vercel_route=health"
+    },
+    {
+      "source": "/api/session",
+      "destination": "/api/dispatch?__vercel_route=session"
+    },
+    {
+      "source": "/api/tenants/:path*",
+      "destination": "/api/dispatch?__vercel_route=tenants/:path*"
+    }
+  ],
   "functions": {
+    "api/dispatch.ts": {
+      "maxDuration": 60
+    },
     "api/[...path].ts": {
       "maxDuration": 60
     }
