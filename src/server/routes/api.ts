@@ -96,9 +96,9 @@ const agentAppointmentSchema = z.object({
 apiRouter.get('/agent/clinic-config', asyncRoute(async (req, res) => {
   const id = await assertAgentBridge(req);
   const company = await getCompany(id);
-  if (!company.is_active) throw new HttpError(403, 'This clinic agent is inactive.');
+  if (!company.is_active) throw new HttpError(403, 'This firm's intake assistant is inactive.');
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ id: company.id, name: company.name, business_type: company.business_type, timezone: company.timezone, receptionist_config: { ...company.receptionist_config, clinic_name: company.name } });
+  res.json({ id: company.id, name: company.name, firm_name: company.name, business_type: company.business_type, timezone: company.timezone, receptionist_config: { ...company.receptionist_config, firm_name: company.name, clinic_name: company.name } });
 }));
 
 apiRouter.post('/agent/call-logs', asyncRoute(async (req, res) => {
@@ -162,9 +162,9 @@ apiRouter.post('/agent/appointments/reschedule', asyncRoute(async (req, res) => 
 apiRouter.get('/health', (_req, res) => {
   try {
     assertServerConfig();
-    res.json({ ok: true, service: 'dentdesk-dashboard', configurationReady: true });
+    res.json({ ok: true, service: 'counseldesk-dashboard', configurationReady: true });
   } catch {
-    res.status(503).json({ ok: false, service: 'dentdesk-dashboard', configurationReady: false });
+    res.status(503).json({ ok: false, service: 'counseldesk-dashboard', configurationReady: false });
   }
 });
 
@@ -264,7 +264,7 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
     gemini: { configured: true, updatedAt, note: 'Render environment variable present' },
     cartesia: { configured: Boolean(cartesiaApiKey && cartesiaVoiceId), updatedAt, note: cartesiaApiKey && cartesiaVoiceId ? 'Render environment variable and voice ID present' : 'Optional; enter an API key and voice ID to enable Cartesia output' },
     calcom: { configured: Boolean(calcomApiKey) && (hasEventId || (hasEventSlug && Boolean(integration.calcomUsername || integration.calcomTeamSlug))), updatedAt, note: calcomApiKey && (hasEventId || hasEventSlug) ? 'Render environment variable and event selector present' : 'Optional; configure an API key and event selector to enable scheduling' },
-    supabase: { configured: true, updatedAt, note: 'Clinic-owned Supabase project verified and encrypted in the control plane' },
+    supabase: { configured: true, updatedAt, note: 'Firm-owned Supabase project verified and encrypted in the control plane' },
     twilio: { configured: false, note: 'Not connected' },
   };
   try {
@@ -362,7 +362,7 @@ apiRouter.delete('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
   const id = tenantId(req);
   await requireTenantRole(req, id, ['owner']);
   await disconnectTenantSupabase(id);
-  res.json({ ok: true, message: 'Clinic Supabase connection disconnected.' });
+  res.json({ ok: true, message: 'Firm Supabase connection disconnected.' });
 }));
 
 apiRouter.get('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => {
@@ -375,7 +375,7 @@ apiRouter.get('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
     cartesia: configuredStatus(company, 'cartesia'),
     calcom: configuredStatus(company, 'calcom'),
     twilio: configuredStatus(company, 'twilio'),
-    supabase: { configured: tenantSupabase.configured, updatedAt: tenantSupabase.lastVerifiedAt, note: tenantSupabase.configured ? `Clinic project ${tenantSupabase.projectRef} · schema v${tenantSupabase.schemaVersion}` : 'Connect this clinic’s own Supabase project.' },
+    supabase: { configured: tenantSupabase.configured, updatedAt: tenantSupabase.lastVerifiedAt, note: tenantSupabase.configured ? `Clinic project ${tenantSupabase.projectRef} · schema v${tenantSupabase.schemaVersion}` : 'Connect this firm’s own Supabase project.' },
   };
   res.json({ integrations });
 }));
@@ -398,7 +398,7 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
   await requireTenantRole(req, id, ['owner', 'manager']);
   const input = parseBody(integrationUpdateSchema, req.body);
   const company = await getCompany(id);
-  if (!company.render_service_id) throw new HttpError(409, 'Deploy this clinic agent before updating its service integrations.');
+  if (!company.render_service_id) throw new HttpError(409, 'Deploy this firm's intake assistant before updating its integrations.');
   const existingStatus = configuredStatus(company, input.provider);
   const updatedAt = new Date().toISOString();
   let secretChanged = false;
@@ -515,7 +515,7 @@ apiRouter.post('/tenants/:tenantId/redeploy', asyncRoute(async (req, res) => {
   const id = tenantId(req);
   await requirePlatformAdmin(req);
   const company = await getCompany(id);
-  if (!company.render_service_id) throw new HttpError(409, 'This clinic has no Render agent to redeploy.');
+  if (!company.render_service_id) throw new HttpError(409, 'This firm has no intake assistant to redeploy.');
   const deepgramApiKey = process.env.DEEPGRAM_API_KEY?.trim();
   if (!deepgramApiKey) throw new HttpError(503, 'Configure DEEPGRAM_API_KEY as a protected dashboard-server secret before redeploying this voice agent.');
   await setRenderEnvironmentVariable(company.render_service_id, 'DEEPGRAM_API_KEY', deepgramApiKey);
@@ -532,7 +532,7 @@ apiRouter.delete('/tenants/:tenantId/agent', asyncRoute(async (req, res) => {
   const id = tenantId(req);
   await requirePlatformAdmin(req);
   const company = await getCompany(id);
-  if (!company.render_service_id) throw new HttpError(409, 'This clinic has no Render agent service to remove.');
+  if (!company.render_service_id) throw new HttpError(409, 'This firm has no intake assistant service to remove.');
   await deleteRenderService(company.render_service_id);
   await updateDeployment(id, {
     render_service_id: null,
@@ -550,7 +550,7 @@ apiRouter.delete('/tenants/:tenantId/agent', asyncRoute(async (req, res) => {
     });
   }
   const updatedCompany = await getCompany(id);
-  res.json({ ok: true, tenant: updatedCompany, message: 'Render service deleted; clinic call and appointment history was preserved.' });
+  res.json({ ok: true, tenant: updatedCompany, message: 'Render service deleted; the firm's call and consultation history was preserved.' });
 }));
 
 apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => {
@@ -558,8 +558,8 @@ apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => 
   const id = tenantId(req);
   await requireTenantRole(req, id);
   const company = await getCompany(id);
-  if (!company.is_active) throw new HttpError(409, 'This clinic is inactive.');
-  if (!company.render_service_url) throw new HttpError(409, 'This clinic has no deployed voice agent.');
+  if (!company.is_active) throw new HttpError(409, 'This firm is inactive.');
+  if (!company.render_service_url) throw new HttpError(409, 'This firm has no deployed intake assistant.');
   const receptionist = company.receptionist_config ?? {};
   const voiceOutputMode = receptionist.voice_output_mode === 'cartesia' ? 'cartesia' : 'native';
   if (voiceOutputMode === 'cartesia' && !configuredStatus(company, 'cartesia').configured) {
