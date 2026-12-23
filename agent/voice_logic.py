@@ -51,13 +51,11 @@ def assert_slot_within_firm_hours(
     if not isinstance(day_hours, dict) or day_hours.get("enabled") is not True:
         raise ValueError("The requested day is outside the firm's consultation hours")
 
-    from datetime import datetime as DateTime, time as Time
-
     try:
-        opening_time = DateTime.strptime(str(day_hours.get("start")), "%H:%M").time()
-        closing_time = DateTime.strptime(str(day_hours.get("end")), "%H:%M").time()
-        opening = DateTime.combine(local_start.date(), opening_time, tzinfo=zone)
-        closing = DateTime.combine(local_start.date(), closing_time, tzinfo=zone)
+        opening_time = datetime.strptime(str(day_hours.get("start")), "%H:%M").time()
+        closing_time = datetime.strptime(str(day_hours.get("end")), "%H:%M").time()
+        opening = datetime.combine(local_start.date(), opening_time, tzinfo=zone)
+        closing = datetime.combine(local_start.date(), closing_time, tzinfo=zone)
     except ValueError as exc:
         raise ValueError("The firm's consultation hours are not configured correctly") from exc
 
