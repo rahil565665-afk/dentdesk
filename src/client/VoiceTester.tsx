@@ -219,7 +219,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               appendTranscript({
                 role: 'system',
                 text: message.calendarBooked === true && message.dashboardSaved === true
-                  ? 'Consultation confirmed by the calendar provider and saved in the firm's dashboard.'
+                  ? "Consultation confirmed by the calendar provider and saved in the firm's dashboard."
                   : message.calendarBooked === true
                     ? 'Consultation calendar booking confirmed, but saving its dashboard record failed. Firm staff must verify it.'
                     : 'The calendar provider did not confirm the consultation.',
@@ -241,7 +241,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
             if (message.type === 'repair.escalation.requested') {
               setStatus('transfer_requested');
-              setError(typeof message.reason === 'string' ? `A member of the firm's intake team has been requested: ${message.reason}. This browser test cannot transfer the call to a phone line.` : 'A member of the firm's intake team has been requested. This browser test cannot transfer the call to a phone line.');
+              setError(typeof message.reason === 'string' ? `A member of the firm's intake team has been requested: ${message.reason}. This browser test cannot transfer the call to a phone line.` : "A member of the firm's intake team has been requested. This browser test cannot transfer the call to a phone line.");
             }
           },
         },
