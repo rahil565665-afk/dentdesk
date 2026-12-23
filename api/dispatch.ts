@@ -1,0 +1,33 @@
+import type { Request, Response } from 'express';
+import { app } from '../src/server/app.js';
+
+/**
+ * Vercel rewrites API URLs to this fixed function and provides the original
+ * API sub-path in __vercel_route. Restore the public /api/... URL before
+ * handing the request to Express so the existing router sees the same paths
+ * locally and on Vercel.
+ */
+export default function dispatchApiRequest(req: Request, res: Response): void {
+  const rewrittenUrl = new URL(req.url ?? '/api/dispatch', `https://${req.headers.host || 'localhost'}`);
+  const routeValue = rewrittenUrl.searchParams.get('__vercel_route');
+
+  if (!routeValue) {
+    res.status(400).json({ error: 'Missing API route provided by the deployment router.' });
+    return;
+  }
+
+  const route = routeValue.replace(/^\\/+/, '');
+  const segments = route.split('/');
+  if (!route || segments.some((segment) => segment === '.' || segment === '..' || segment.length === 0)) {
+    res.status(400).json({ error: 'Invalid API route.' });
+    return;
+  }
+
+  // Drop the private routing parameter but preserve any query string that
+  // belonged to the original API request.
+  rewrittenUrl.searchParams.delete('__vercel_route');
+  const encodedRoute = segments.map((segment) => encodeURIComponent(segment)).join('/');
+  req.url = `/api/${encodedRoute}${rewrittenUrl.search}`;
+
+  app(req, res);
+}
