@@ -35,18 +35,18 @@ interface RenderServiceRecord {
 
 function renderKey(): string {
   const value = process.env.RENDER_API_KEY?.trim();
-  if (!value) throw new HttpError(503, 'Render provisioning is not configured.');
+  if (!value) throw new HttpError(503, 'Render provisioning is not configured. Set RENDER_API_KEY as a protected dashboard-server secret in Vercel.');
   return value;
 }
 
 function repoDetails(): { repo: string; branch: string; region: string } {
   const repo = process.env.RENDER_REPO_URL?.trim();
-  if (!repo) throw new HttpError(503, 'Connect a private Git repository before deploying clinic agents.');
+  if (!repo) throw new HttpError(503, 'Render provisioning needs RENDER_REPO_URL. Set it to the private GitHub repository URL used by the firm agent services.');
   let url: URL;
   try { url = new URL(repo); } catch { throw new HttpError(503, 'The configured Render repository URL is invalid.'); }
   const repoPath = url.pathname.replace(/\.git$/, '');
   if (url.protocol !== 'https:' || url.hostname !== 'github.com' || url.username || url.password || url.search || url.hash || !/^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoPath)) {
-    throw new HttpError(503, 'Set RENDER_REPO_URL to a private GitHub repository URL without embedded credentials.');
+    throw new HttpError(503, 'RENDER_REPO_URL must be an HTTPS GitHub repository URL without embedded credentials.');
   }
   const branch = process.env.RENDER_BRANCH?.trim() || 'main';
   if (!/^[A-Za-z0-9._/-]{1,120}$/.test(branch) || branch.includes('..')) throw new HttpError(503, 'The configured Render branch name is invalid.');
@@ -87,7 +87,7 @@ function summary(record: RenderServiceRecord): RenderServiceSummary {
   const url = record.serviceDetails?.url;
   return {
     id: record.id ?? '',
-    name: record.name ?? 'Clinic agent',
+    name: record.name ?? 'Firm intake assistant',
     slug: record.slug ?? '',
     url: typeof url === 'string' && /^https:\/\//.test(url) ? url.replace(/\/$/, '') : null,
     suspended: record.suspended ?? null,
@@ -109,7 +109,7 @@ export async function createRenderAgentService(input: {
 }): Promise<{ service: RenderServiceSummary; deployId: string | null }> {
   const { repo, branch, region } = repoDetails();
   const ownerId = await workspaceId();
-  const slug = input.tenantSlug.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'clinic';
+  const slug = input.tenantSlug.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'firm';
   const safeTenantSuffix = input.tenantId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toLowerCase();
   const envVars = Object.entries(input.envVars)
     .filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].length > 0)
