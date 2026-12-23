@@ -31,7 +31,8 @@ import {
   triggerRenderDeploy,
 } from '../integrations/render.js';
 import { assertServerConfig, voiceTokenSigningKeyHex } from '../config.js';
-import { connectTenantSupabase, disconnectTenantSupabase, getTenantSupabaseStatus, syncTenantMetadata } from '../integrations/tenant-supabase.js';
+import { connectTenantSupabase, disconnectTenantSupabase, getTenantSupabaseStatus } from '../integrations/tenant-supabase.js';
+import { checkPlatformDatabase, savePlatformCompany } from '../integrations/platform-supabase.js';
 import { calcomIntegrationStatus, cartesiaIntegrationStatus, type ProviderIntegrationStatus } from '../integrations/provider-status.js';
 
 export const apiRouter = Router();
@@ -161,14 +162,12 @@ apiRouter.post('/agent/appointments/reschedule', asyncRoute(async (req, res) => 
   res.json({ ok: true });
 }));
 
-apiRouter.get('/health', (_req, res) => {
-  try {
-    assertServerConfig();
-    res.json({ ok: true, service: 'counseldesk-dashboard', configurationReady: true });
-  } catch {
-    res.status(503).json({ ok: false, service: 'counseldesk-dashboard', configurationReady: false });
-  }
-});
+apiRouter.get('/health', asyncRoute(async (_req, res) => {
+  assertServerConfig();
+  await checkPlatformDatabase();
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, service: 'counseldesk-dashboard', configurationReady: true, platformDatabaseReady: true });
+}));
 
 apiRouter.get('/session', asyncRoute(async (req, res) => {
   if (!req.user) return res.json({ authenticated: false, user: null });
@@ -377,7 +376,7 @@ apiRouter.put('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
     secretKey: z.string().min(1).max(4096),
   }).strict(), req.body);
   const company = await getCompany(id);
-  await syncTenantMetadata(company);
+  await savePlatformCompany(company);
   const status = await connectTenantSupabase(id, input.url, input.secretKey);
   res.setHeader('Cache-Control', 'no-store');
   res.json({ ok: true, supabase: status, message: 'Supabase project verified and connected. The secret key is encrypted and will not be shown again.' });
