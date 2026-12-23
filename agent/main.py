@@ -35,6 +35,8 @@ from pipecat.transports.websocket.fastapi import (
 from pipecat.workers.runner import WorkerRunner
 
 from calcom import CalComClient, CalComError
+from voice_logic import assert_slot_within_firm_hours, slot_rows
+
 from supabase_config import (
     TenantConfigError,
     insert_browser_call_log,
@@ -142,56 +144,6 @@ def _aware_iso(value: Any, label: str) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
-def _slot_rows(provider_data: Any) -> list[dict[str, Any]]:
-    """Normalize Cal.com's documented date->slots payload and legacy wrapped payloads."""
-    if not isinstance(provider_data, dict):
-        raise CalComError("Cal.com returned an unsupported availability response")
-    raw_slots = provider_data.get("slots", provider_data)
-    if not isinstance(raw_slots, dict):
-        raise CalComError("Cal.com returned an unsupported availability response")
-    rows: list[dict[str, Any]] = []
-    for day_slots in raw_slots.values():
-        if not isinstance(day_slots, list):
-            continue
-        rows.extend(item for item in day_slots if isinstance(item, dict))
-    return rows
-
-
-def _assert_slot_within_firm_hours(
-    clinic: dict[str, Any],
-    slot_start: datetime,
-    slot_end: datetime,
-) -> str:
-    zone_name = clinic.get("timezone") or "America/New_York"
-    try:
-        zone = ZoneInfo(zone_name)
-    except ZoneInfoNotFoundError as exc:
-        raise ValueError("Configured firm timezone is not a valid IANA timezone") from exc
-
-    local_start = slot_start.astimezone(zone)
-    local_end = slot_end.astimezone(zone)
-    day_keys = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-    day_hours = (clinic.get("working_hours") or {}).get(day_keys[local_start.weekday()], {})
-    if not isinstance(day_hours, dict) or day_hours.get("enabled") is not True:
-        raise ValueError("The requested day is outside the firm's consultation hours")
-    try:
-        opening_time = datetime.strptime(str(day_hours.get("start")), "%H:%M").time()
-        closing_time = datetime.strptime(str(day_hours.get("end")), "%H:%M").time()
-        opening = datetime.combine(local_start.date(), opening_time, tzinfo=zone)
-        closing = datetime.combine(local_start.date(), closing_time, tzinfo=zone)
-    except ValueError as exc:
-        raise ValueError("The firm's consultation hours are not configured correctly") from exc
-
-    if (
-        slot_end <= slot_start
-        or local_end.date() != local_start.date()
-        or local_start < opening
-        or local_end > closing
-    ):
-        raise ValueError("The requested consultation slot is outside the firm's configured hours")
-    return zone_name
-
-
 async def _find_live_slot_end(
     calendar: CalComClient,
     clinic: dict[str, Any],
@@ -216,7 +168,7 @@ async def _find_live_slot_end(
         booking_uid_to_reschedule=booking_uid_to_reschedule,
     )
     matching_end: datetime | None = None
-    for item in _slot_rows(provider_data):
+    for item in slot_rows(provider_data):
         raw_start, raw_end = item.get("start"), item.get("end")
         if not isinstance(raw_start, str) or not isinstance(raw_end, str):
             continue
@@ -231,7 +183,7 @@ async def _find_live_slot_end(
 
     if matching_end is None:
         raise ValueError("That exact time is no longer available in the firm's live calendar. Check availability again before asking for approval.")
-    _assert_slot_within_firm_hours(clinic, requested_start, matching_end)
+    assert_slot_within_firm_hours(clinic.get('working_hours'), zone_name, requested_start, matching_end)
     return matching_end
 
 
