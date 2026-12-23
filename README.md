@@ -144,7 +144,7 @@ Set `TENANT_ID`, `GEMINI_API_KEY`, `DASHBOARD_ORIGIN`, and `VOICE_TOKEN_SIGNING_
 ## Project structure
 
 - `src/client/` — CounselDesk dashboard, passcode sign-in, firm setup, integrations, call activity and browser voice tester.
-- `src/server/` — API, authentication, Render provisioning, D1 platform database access, encrypted firm integrations and tenant-scoped agent bridge.
+- `src/server/` — API, authentication, Render provisioning, platform Supabase database access, encrypted firm integrations and tenant-scoped agent bridge.
 - `agent/` — Python/FastAPI Pipecat legal-intake agent, Gemini, Cartesia and Cal.com adapter.
 - `src/server/integrations/platform-supabase.ts` — central platform Supabase repository.
 - `supabase/tenant-migrations/` — firm-owned Supabase operational schema.
