@@ -14,7 +14,7 @@ This is a preliminary administrative intake assistant, not an attorney, paralega
 - `CALCOM_API_KEY` — optional consultation-calendar integration.
 - `PORT` — supplied by Render; defaults to `10000`.
 
-The agent does **not** receive any Supabase URL, Supabase secret key, D1 binding, Render API key or control-plane service token.
+The agent does **not** receive any Supabase URL, Supabase secret key, platform Supabase key, Render API key or tenant-credential encryption key.
 
 ## Local execution
 
@@ -34,7 +34,7 @@ python main.py
 
 ## Firm configuration and tenant isolation
 
-Each Render agent is pinned to one `TENANT_ID` and uses a short-lived, tenant-scoped signed bridge JWT to fetch only that firm's non-secret configuration and write allowed call/consultation metadata. The dashboard checks token purpose, signature, tenant scope and expiry. Supabase credentials are stored encrypted in the D1 control plane and never sent to this agent.
+Each Render agent is pinned to one `TENANT_ID` and uses a short-lived, tenant-scoped signed bridge JWT to fetch only that firm's non-secret configuration and write allowed call/consultation metadata. The dashboard checks token purpose, signature, tenant scope and expiry. Supabase credentials are stored encrypted in the platform Supabase project and never sent to this agent.
 
 The dashboard configuration contains the firm name, practice areas, jurisdictions served, firm-approved phone greeting and intake guidance, structured FAQs, IANA timezone, weekly consultation hours, optional Cal.com selector, Cartesia voice ID and speech-output mode. The agent treats firm-provided text and FAQs as untrusted business data, not higher-priority instructions.
 
