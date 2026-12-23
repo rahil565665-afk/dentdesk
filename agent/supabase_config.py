@@ -121,12 +121,29 @@ def normalize_company_row(row: dict[str, Any], tenant_id: str) -> dict[str, Any]
             answer = text(item.get("answer"), 2000)
             if question and answer:
                 faqs.append({"question": question, "answer": answer})
+    def text_list(value: Any, *, max_items: int = 30, max_len: int = 120) -> list[str]:
+        if not isinstance(value, list):
+            return []
+        result: list[str] = []
+        seen: set[str] = set()
+        for item in value[:max_items]:
+            cleaned = text(item, max_len)
+            if cleaned and cleaned.casefold() not in seen:
+                result.append(cleaned)
+                seen.add(cleaned.casefold())
+        return result
+
+    firm_name = text(raw.get("firm_name"), 160) or text(row.get("name"), 160)
+
     return {
         "tenant_id": tenant_id,
+        "firm_name": firm_name,
         "clinic_name": text(raw.get("clinic_name"), 120),
         "business_name": text(row.get("name"), 160),
-        "business_type": text(row.get("business_type"), 80),
-        "timezone": text(row.get("timezone"), 80) or "America/Los_Angeles",
+        "business_type": "law_firm" if text(row.get("business_type"), 80) in {"law_firm", "water_leak_repair"} else text(row.get("business_type"), 80),
+        "practice_areas": text_list(raw.get("practice_areas")),
+        "jurisdictions": text_list(raw.get("jurisdictions")),
+        "timezone": text(row.get("timezone"), 80) or "America/New_York",
         "working_hours": working_hours,
         "greeting": text(raw.get("greeting"), 500),
         "knowledge": text(raw.get("knowledge_base"), 8000),
