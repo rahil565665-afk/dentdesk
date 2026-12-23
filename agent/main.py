@@ -403,7 +403,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             # silently treating real availability as an unsupported response.
             provider_data = await require_cal().available_slots(start, end, zone_name)
             slots: list[dict[str, str]] = []
-            for item in _slot_rows(provider_data):
+            for item in slot_rows(provider_data):
                 raw_start, raw_end = item.get("start"), item.get("end")
                 if not isinstance(raw_start, str) or not isinstance(raw_end, str):
                     continue
