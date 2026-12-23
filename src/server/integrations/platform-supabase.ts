@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { HttpError } from '../http.js';
 
@@ -51,7 +52,7 @@ function platformSettings(): { url: string; secretKey: string } {
 
 export function getPlatformSupabase(): SupabaseClient {
   const { url, secretKey } = platformSettings();
-  const fingerprint = `${url}: ${secretKey}`;
+  const fingerprint = createHash('sha256').update(url).update('\0').update(secretKey).digest('hex');
   if (!cachedClient || cachedClient.fingerprint !== fingerprint) {
     cachedClient = {
       fingerprint,
