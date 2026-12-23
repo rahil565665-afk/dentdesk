@@ -64,8 +64,8 @@ The browser transcript is session-only. This starter records call and consultati
 ## Voice pipeline
 
 - Conversation reasoning: Gemini through `GoogleLLMService` in both modes.
-- Gemini voice mode: `GeminiSTTService` for speech recognition and `GeminiTTSService` for speech output.
-- Cartesia voice mode: `CartesiaTurnsSTTService` (Ink) for recognition and `CartesiaTTSService` (Sonic) for speech output, using the configured firm voice ID.
+- Gemini voice mode: `GeminiSTTService` (`gemini-transcribe-live-1`) for speech recognition and `GeminiTTSService` for speech output. Speech output is configured for `en-US`.
+- Cartesia voice mode: `CartesiaTurnsSTTService` (Ink-2) for recognition and `CartesiaTTSService` (Sonic) for speech output, using the configured firm voice ID. Ink-2 and the current output configuration are English-only; callers preferring another language should be routed to firm staff.
 - Deepgram is not used or required.
 - Browser transport: Pipecat protobuf WebSocket transport with origin and short-lived token validation.
 
