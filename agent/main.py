@@ -151,7 +151,7 @@ def _appointment_prompt_context(config: dict[str, Any]) -> str:
     practice_text = ", ".join(practice_areas) if isinstance(practice_areas, list) and practice_areas else "Not provided"
     jurisdiction_text = ", ".join(jurisdictions) if isinstance(jurisdictions, list) and jurisdictions else "Not provided"
     faqs = config.get("faqs", [])
-    faq_text = "\\n".join(
+    faq_text = "\n".join(
         f"Q: {item['question']}\\nA: {item['answer']}"
         for item in faqs
         if isinstance(item, dict) and item.get("question") and item.get("answer")
@@ -390,7 +390,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             name = _clean_text(params.arguments.get("prospective_client_name"), "prospective_client_name", max_len=120)
             email = _clean_email(params.arguments.get("prospective_client_email"))
             start = _aware_iso(params.arguments.get("start"), "start")
-            zone_name = clinic.get("timezone") or "America/Los_Angeles"
+            zone_name = clinic.get("timezone") or "America/New_York"
             try:
                 ZoneInfo(zone_name)
             except ZoneInfoNotFoundError as exc:
@@ -412,7 +412,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             booking_client = require_cal()
             approved = await gate.request(
                 worker.rtvi,
-                "create_booking",
+                "book_initial_consultation",
                 {"prospectiveClientName": name, "prospectiveClientEmail": email, "start": start.isoformat(), "timeZone": zone_name},
             )
             if not approved:
@@ -463,7 +463,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             start = _aware_iso(params.arguments.get("new_start"), "new_start")
             if start <= datetime.now(timezone.utc):
                 raise ValueError("New consultation time must be in the future")
-            zone_name = clinic.get("timezone") or "America/Los_Angeles"
+            zone_name = clinic.get("timezone") or "America/New_York"
             zone = ZoneInfo(zone_name)
             day_keys = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
             local_start = start.astimezone(zone)
@@ -480,7 +480,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             await require_cal().require_attendee_identity(uid, email)
             approved = await gate.request(
                 worker.rtvi,
-                "reschedule_booking",
+                "reschedule_consultation",
                 {"bookingUid": uid, "prospectiveClientEmail": email, "newStart": start.isoformat()},
             )
             if not approved:
@@ -518,7 +518,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             await require_cal().require_attendee_identity(uid, email)
             approved = await gate.request(
                 worker.rtvi,
-                "cancel_booking",
+                "cancel_consultation",
                 {"bookingUid": uid, "prospectiveClientEmail": email, "reason": reason},
             )
             if not approved:
