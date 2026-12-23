@@ -96,7 +96,7 @@ const agentAppointmentSchema = z.object({
 apiRouter.get('/agent/clinic-config', asyncRoute(async (req, res) => {
   const id = await assertAgentBridge(req);
   const company = await getCompany(id);
-  if (!company.is_active) throw new HttpError(403, 'This firm's intake assistant is inactive.');
+  if (!company.is_active) throw new HttpError(403, "This firm's intake assistant is inactive.");
   res.setHeader('Cache-Control', 'no-store');
   res.json({ id: company.id, name: company.name, firm_name: company.name, business_type: company.business_type, timezone: company.timezone, receptionist_config: { ...company.receptionist_config, firm_name: company.name, clinic_name: company.name } });
 }));
@@ -398,7 +398,7 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
   await requireTenantRole(req, id, ['owner', 'manager']);
   const input = parseBody(integrationUpdateSchema, req.body);
   const company = await getCompany(id);
-  if (!company.render_service_id) throw new HttpError(409, 'Deploy this firm's intake assistant before updating its integrations.');
+  if (!company.render_service_id) throw new HttpError(409, "Deploy this firm's intake assistant before updating its integrations.");
   const existingStatus = configuredStatus(company, input.provider);
   const updatedAt = new Date().toISOString();
   let secretChanged = false;
@@ -550,7 +550,7 @@ apiRouter.delete('/tenants/:tenantId/agent', asyncRoute(async (req, res) => {
     });
   }
   const updatedCompany = await getCompany(id);
-  res.json({ ok: true, tenant: updatedCompany, message: 'Render service deleted; the firm's call and consultation history was preserved.' });
+  res.json({ ok: true, tenant: updatedCompany, message: "Render service deleted; the firm's call and consultation history was preserved." });
 }));
 
 apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => {
