@@ -1,6 +1,6 @@
 # CounselDesk — Legal Intake Assistant
 
-CounselDesk is a passcode-protected, multi-firm dashboard for configuring and testing a dedicated AI voice-intake assistant for each law firm. It is built with React, Express, Python/FastAPI, and Pipecat. The browser tester streams microphone audio over an authenticated WebSocket; Deepgram handles incoming speech recognition, Gemini handles conversation reasoning and native speech, and Cartesia is an optional voice-output provider.
+CounselDesk is a passcode-protected, multi-firm dashboard for configuring and testing a dedicated AI voice-intake assistant for each law firm. It is built with React, Express, Python/FastAPI, and Pipecat. The browser tester streams microphone audio over an authenticated WebSocket. Gemini handles conversation reasoning. Gemini voice mode uses Gemini speech recognition and speech output; Cartesia voice mode uses Cartesia Ink for speech recognition and Cartesia Sonic for speech output.
 
 The application supports preliminary enquiry intake, firm-approved information and FAQs, practice-area and jurisdiction context, consultation scheduling, call activity, integration configuration, and a browser voice-test lab. Each firm receives an independent Render-hosted agent and its own Supabase project. Cal.com is an optional external consultation-calendar integration. Every firm has its own IANA timezone and weekly consultation hours.
 
@@ -30,9 +30,10 @@ Do not test this application with live confidential matter details until the law
 
 ## Voice and consultation behavior
 
-- Deepgram Flux handles incoming speech recognition and end-of-turn detection.
-- Gemini handles the conversation and the default native speech-output mode.
-- Cartesia streaming TTS is optional and requires a configured Cartesia API key and voice ID.
+- Gemini handles conversation reasoning in both voice modes.
+- Gemini voice mode uses `GeminiSTTService` and `GeminiTTSService` with the firm's Gemini API key.
+- Cartesia voice mode uses Cartesia Ink speech recognition and Cartesia Sonic speech output; it requires a Cartesia API key and voice ID.
+- Deepgram is not required or used.
 - The firm's weekly hours and IANA timezone are used as scheduling constraints. When Cal.com is configured, availability comes from the connected event type/calendar; only returned slots may be offered. Without a calendar connection, the assistant may collect a preferred callback window but must not claim a consultation is booked.
 - Cal.com needs a numeric event type ID, or an event slug plus exactly one firm username or team slug.
 - Existing consultation changes require an attendee-email match and browser approval of the exact change.
@@ -40,9 +41,8 @@ Do not test this application with live confidential matter details until the law
 
 ## Integrations
 
-- **Gemini:** conversation reasoning and native speech output.
-- **Deepgram:** incoming speech recognition. Configure `DEEPGRAM_API_KEY` as a protected dashboard-server secret; it is copied into each firm agent at creation.
-- **Cartesia:** optional streaming text-to-speech.
+- **Gemini:** conversation reasoning and, in Gemini voice mode, speech recognition and speech output.
+- **Cartesia:** Ink speech recognition and Sonic speech output in Cartesia voice mode.
 - **Cal.com:** optional external consultation calendar. Booking mutations require browser approval.
 - **Supabase:** one dedicated project per firm. Apply the firm schema migration in that firm's project.
 - **Cloudflare D1/Worker:** private platform control plane for firm metadata and encrypted integration envelopes.
@@ -56,9 +56,9 @@ Do not test this application with live confidential matter details until the law
 - A Cloudflare account with the D1 control-plane database and Worker deployed.
 - A separate Supabase project for each firm and permission to apply the schema migration.
 - A Render account/API key and permission for Render to clone the private GitHub repository.
-- Gemini and Deepgram API keys. Cartesia and Cal.com are optional.
+- A Gemini API key for conversation reasoning. Cartesia mode additionally requires a Cartesia API key and voice ID; Gemini mode uses Gemini for speech recognition and speech output. Cal.com is optional.
 
-Keep `DASHBOARD_ADMIN_PASSCODE`, signing secrets, Render API keys, control-plane service tokens, encryption keys, Gemini/Deepgram keys, and firm Supabase keys out of source control. Never put a secret in a browser-exposed `NEXT_PUBLIC_*` or `VITE_*` variable.
+Keep `DASHBOARD_ADMIN_PASSCODE`, signing secrets, Render API keys, control-plane service tokens, encryption keys, Gemini/Cartesia keys, and firm Supabase keys out of source control. Never put a secret in a browser-exposed `NEXT_PUBLIC_*` or `VITE_*` variable.
 
 ## Local dashboard setup
 
@@ -114,7 +114,6 @@ The dashboard needs these protected server-side variables to create firm agents:
 - `RENDER_REPO_URL` pointing to the private CounselDesk repository
 - `RENDER_BRANCH` (normally `main`)
 - `RENDER_REGION`
-- `DEEPGRAM_API_KEY`
 
 You may also configure `RENDER_OWNER_ID` when the Render API key can access more than one workspace. Gemini may be provided in the firm's onboarding form or as a protected server default. Cartesia and Cal.com keys may be supplied per firm. Render must be authorized to clone the private repository through its Git provider integration; a Render API key alone does not grant GitHub repository access.
 
@@ -131,13 +130,13 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-Set `TENANT_ID`, `GEMINI_API_KEY`, `DEEPGRAM_API_KEY`, `DASHBOARD_ORIGIN`, and `VOICE_TOKEN_SIGNING_SECRET`. The agent does not need a Supabase URL or Supabase secret key. The dashboard gives it a short-lived, tenant-scoped signed bridge token.
+Set `TENANT_ID`, `GEMINI_API_KEY`, `DASHBOARD_ORIGIN`, and `VOICE_TOKEN_SIGNING_SECRET`. For Cartesia voice mode, also set `CARTESIA_API_KEY` and include the firm's Cartesia voice ID in firm configuration. The agent does not need a Supabase URL or Supabase secret key. The dashboard gives it a short-lived, tenant-scoped signed bridge token.
 
 ## Project structure
 
 - `src/client/` — CounselDesk dashboard, passcode sign-in, firm setup, integrations, call activity and browser voice tester.
 - `src/server/` — API, authentication, Render provisioning, D1 control-plane access, encrypted firm integrations and tenant-scoped agent bridge.
-- `agent/` — Python/FastAPI Pipecat legal-intake agent, Gemini, Deepgram, optional Cartesia and Cal.com adapter.
+- `agent/` — Python/FastAPI Pipecat legal-intake agent, Gemini, Cartesia and Cal.com adapter.
 - `control-plane/` — Cloudflare Worker and D1 migration for firm metadata and encrypted integration envelopes.
 - `supabase/tenant-migrations/` — firm-owned Supabase operational schema.
 
