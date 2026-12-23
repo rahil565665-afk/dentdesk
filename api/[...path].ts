@@ -1,0 +1,4 @@
+import { app } from '../src/server/app.js';
+
+// Catch all /api/* requests and dispatch them through the existing Express router.
+export default app;

@@ -22,58 +22,113 @@ export function App() {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [tenants, setTenants] = useState<Company[]>([]);
   const [activeId, setActiveId] = useState('');
+  const [tenantsLoading, setTenantsLoading] = useState(false);
+  const [tenantsLoadFailed, setTenantsLoadFailed] = useState(false);
+  const tenantRequestRef = React.useRef(0);
   const [page, setPage] = useState<Page>('overview');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showCreate, setShowCreate] = useState(false);
   const [navOpen, setNavOpen] = useState(true);
   const [passcode, setPasscode] = useState('');
+  const [authenticating, setAuthenticating] = useState(false);
+  const [authStatus, setAuthStatus] = useState('');
   const active = useMemo(() => tenants.find((tenant) => tenant.id === activeId) ?? tenants[0] ?? null, [activeId, tenants]);
 
-  async function load() {
-    setLoading(true);
-    setError('');
+  async function load(showLoading = true, clearMessages = true): Promise<boolean> {
+    if (showLoading) setLoading(true);
+    if (clearMessages) {
+      setError('');
+      setAuthStatus('');
+    }
     try {
       const session = await api.getSession();
       setUser(session.user);
       if (session.user) {
-        const data = await api.tenants();
-        setTenants(data);
-        setActiveId((current) => data.some((tenant) => tenant.id === current) ? current : data[0]?.id ?? '');
-      } else {
+        const requestId = ++tenantRequestRef.current;
         setTenants([]);
         setActiveId('');
+        setTenantsLoading(true);
+        setTenantsLoadFailed(false);
+        void api.tenants()
+          .then((data) => {
+            if (requestId !== tenantRequestRef.current) return;
+            setTenants(data);
+            setActiveId((current) => data.some((tenant) => tenant.id === current) ? current : data[0]?.id ?? '');
+          })
+          .catch((cause) => {
+            if (requestId !== tenantRequestRef.current) return;
+            setTenants([]);
+            setActiveId('');
+            setTenantsLoadFailed(true);
+            setError(cause instanceof Error ? `Signed in, but clinic workspaces could not be loaded: ${cause.message}` : 'Signed in, but clinic workspaces could not be loaded.');
+          })
+          .finally(() => {
+            if (requestId === tenantRequestRef.current) setTenantsLoading(false);
+          });
+        return true;
       }
-    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not load the console.'); }
-    finally { setLoading(false); }
+      tenantRequestRef.current += 1;
+      setTenants([]);
+      setActiveId('');
+      setTenantsLoading(false);
+      setTenantsLoadFailed(false);
+      return false;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not load the console.');
+      return false;
+    } finally {
+      if (showLoading) setLoading(false);
+    }
   }
 
   useEffect(() => { void load(); }, []);
 
   async function signIn(event: React.FormEvent) {
     event.preventDefault();
-    const submittedPasscode = passcode;
-    setPasscode('');
+    if (authenticating || !passcode) return;
+    setAuthenticating(true);
     setError('');
+    setAuthStatus('Checking your passcode securely…');
     try {
-      await api.login(submittedPasscode);
-      await load();
-    } catch {
-      setError('Passcode sign-in failed. Check the passcode and try again.');
+      await api.login(passcode);
+      setAuthStatus('Passcode accepted. Opening your workspace…');
+      const authenticated = await load(false, false);
+      if (!authenticated) {
+        setError((current) => current || 'The passcode was accepted, but your login session could not be confirmed. Your passcode has been kept; please try again.');
+        setAuthStatus('');
+        return;
+      }
+      setPasscode('');
+      setAuthStatus('');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Sign-in failed. Please try again.');
+      setAuthStatus('');
+    } finally {
+      setAuthenticating(false);
     }
   }
 
   async function signOut() {
-    await api.logout();
-    setUser(null);
-    setTenants([]);
-    setActiveId('');
+    try {
+      await api.logout();
+      tenantRequestRef.current += 1;
+      setUser(null);
+      setTenants([]);
+      setActiveId('');
+      setTenantsLoading(false);
+      setTenantsLoadFailed(false);
+      setPasscode('');
+      setAuthStatus('');
+    } catch (cause) {
+      setError(cause instanceof Error ? `Could not sign out: ${cause.message}` : 'Could not sign out. Please try again.');
+    }
   }
 
   async function createTenant(input: {
     name: string; slug: string; timezone: string;
     receptionist_config: { greeting: string; knowledge_base: string; voice_output_mode: 'native' | 'cartesia'; working_hours: Record<string, { enabled: boolean; start: string; end: string }> };
-    integrations: { geminiApiKey: string; cartesiaApiKey: string; cartesiaVoiceId: string; calcomApiKey: string; calcomEventTypeId: number | null; calcomEventTypeSlug: string; calcomUsername: string; calcomTeamSlug: string };
+    integrations: { geminiApiKey: string; cartesiaApiKey: string; cartesiaVoiceId: string; calcomApiKey: string; calcomEventTypeId: number | null; calcomEventTypeSlug: string; calcomUsername: string; calcomTeamSlug: string; supabaseUrl: string; supabaseSecretKey: string };
   }) {
     const created = await api.createTenant(input);
     setTenants((current) => [created, ...current]);
@@ -86,7 +141,7 @@ export function App() {
 
   if (loading) return <div className="loading-screen"><div className="spinner" /><span>Loading reception console</span></div>;
 
-  if (!user) return <main className="login-wrap"><div className="login-card"><div className="brand-symbol"><Droplets size={25} /></div><div className="eyebrow">LEAKDESK · RECEPTION OPERATIONS</div><h1>A calmer front desk,<br /><em>ready to listen.</em></h1><p>Enter your workspace passcode to configure a clinic, test a voice session, and review call activity.</p>{error && <div className="alert error">{error}</div>}<form onSubmit={(event) => void signIn(event)}><label className="form-field"><span>Workspace passcode</span><input type="password" autoComplete="current-password" value={passcode} onChange={(event) => setPasscode(event.target.value)} required /></label><button className="button primary wide">Continue <ChevronRight size={17} /></button></form><div className="login-note"><ShieldCheck size={15} /> Secure passcode sign-in · Clinic access is role-controlled</div></div><div className="login-aside"><span className="mini-label">RECEPTION CONSOLE</span><div className="signal-wave"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div><div className="aside-title">Every call starts<br />with listening.</div><div className="aside-copy">Appointments, common questions, and the moment a person needs a person.</div></div></main>;
+  if (!user) return <main className="login-wrap"><div className="login-card"><div className="brand-symbol"><Droplets size={25} /></div><div className="eyebrow">LEAKDESK · RECEPTION OPERATIONS</div><h1>A calmer front desk,<br /><em>ready to listen.</em></h1><p>Enter your workspace passcode to configure a clinic, test a voice session, and review call activity.</p>{error && <div className="alert error">{error}</div>}<form onSubmit={(event) => void signIn(event)} aria-busy={authenticating}><label className="form-field"><span>Workspace passcode</span><input type="password" autoComplete="current-password" value={passcode} onChange={(event) => setPasscode(event.target.value)} disabled={authenticating} required /></label><button type="submit" className="button primary wide" disabled={authenticating || !passcode}>{authenticating && <span className="button-spinner" aria-hidden="true" />}{authenticating ? 'Signing in…' : 'Continue'}{!authenticating && <ChevronRight size={17} />}</button></form>{authStatus && <div className="login-progress" role="status" aria-live="polite">{authStatus}</div>}<div className="login-note"><ShieldCheck size={15} /> Secure passcode sign-in · Clinic access is role-controlled</div></div><div className="login-aside"><span className="mini-label">RECEPTION CONSOLE</span><div className="signal-wave"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div><div className="aside-title">Every call starts<br />with listening.</div><div className="aside-copy">Appointments, common questions, and the moment a person needs a person.</div></div></main>;
 
   if (!active && !user.isPlatformAdmin) return <main className="login-wrap"><div className="login-card"><div className="brand-symbol"><Droplets size={25} /></div><div className="eyebrow">ACCOUNT READY</div><h1>Clinic access<br /><em>is not assigned.</em></h1><p>Your account is signed in, but no clinic has been assigned. Ask your platform administrator to add your account to a clinic.</p><button className="button secondary" onClick={() => void signOut()}><LogOut size={16} /> Sign out</button></div></main>;
 
@@ -109,11 +164,13 @@ export function App() {
     </aside>
     <main className="main-panel">
       <header className="topbar"><div className="breadcrumbs"><span>Workspace</span><ChevronRight size={14} /><strong>{pageTitle[page]}</strong></div><div className="topbar-right"><span className="topbar-status"><i className="status-dot mint" /> CONSOLE READY</span><button className="help-button" title="Help"><CircleHelp size={16} /></button></div></header>
-      <div className="content-scroll">
+      <div className="content-scroll">{authStatus && <div className="login-progress dashboard-progress" role="status" aria-live="polite">{authStatus}</div>}
         <div className="page-heading"><div><div className="eyebrow">{page === 'voice' ? 'BROWSER AUDIO · NO PHONE LINE' : 'MULTI-TENANT RECEPTION'}</div><h1>{pageTitle[page]}</h1><p>{page === 'overview' ? 'A clear view of your repair business, receptionist, and scheduling readiness.' : page === 'voice' ? 'Test the receptionist with your microphone before connecting a phone line.' : page === 'clinic' ? 'Tune the greeting, repair services, safety guidance, and caller experience.' : page === 'integrations' ? 'Connect provider accounts without exposing credentials to the browser.' : 'Recent calls, handoff requests, and assistant activity.'}</p></div><div className="heading-actions">{user.isPlatformAdmin && <button className="button primary" onClick={() => setShowCreate(true)}><Plus size={16} /> Add repair receptionist</button>}</div></div>
         {error && <div className="alert error inline-alert">{error}<button onClick={() => setError('')}><X size={14} /></button></div>}
         {active && <div className="tenant-context"><div className="tenant-monogram">{shortName(active.name)}</div><div className="tenant-context-name"><span>ACTIVE BUSINESS</span><strong>{active.name}</strong></div><div className="tenant-switcher"><select aria-label="Choose active clinic" value={active.id} onChange={(event) => setActiveId(event.target.value)}>{tenants.map((tenant) => <option key={tenant.id} value={tenant.id}>{tenant.name}</option>)}</select><ChevronDown size={14} /></div><span className={`pill ${active.is_active ? 'active-pill' : 'paused-pill'}`}><i />{active.is_active ? 'ACTIVE' : 'PAUSED'}</span></div>}
-        {!active && user.isPlatformAdmin && <div className="empty-state"><div className="empty-icon"><Droplets size={22} /></div><h2>Create your first clinic agent</h2><p>Each clinic agent runs as a separate Render service, using this shared codebase.</p><button className="button primary" onClick={() => setShowCreate(true)}><Plus size={16} /> Add clinic agent</button></div>}
+        {!active && user.isPlatformAdmin && tenantsLoading && <div className="workspace-loading"><span className="spinner" /><span>Loading clinic workspaces…</span></div>}
+        {!active && user.isPlatformAdmin && !tenantsLoading && tenantsLoadFailed && <div className="empty-state"><div className="empty-icon"><Activity size={22} /></div><h2>Could not load clinic workspaces</h2><p>Your session is active, but the clinic list could not be retrieved. Check your connection and retry.</p><button className="button secondary" onClick={() => void load(false, true)}>Retry loading clinics</button></div>}
+        {!active && user.isPlatformAdmin && !tenantsLoading && !tenantsLoadFailed && <div className="empty-state"><div className="empty-icon"><Droplets size={22} /></div><h2>Create your first clinic agent</h2><p>Each clinic agent runs as a separate Render service, using this shared codebase.</p><button className="button primary" onClick={() => setShowCreate(true)}><Plus size={16} /> Add clinic agent</button></div>}
         {active && page === 'overview' && <Overview tenant={active as ExtendedCompany} go={setPage} canManage={user.isPlatformAdmin} onUpdate={(next) => setTenants((items) => items.map((item) => item.id === next.id ? next : item))} />}
         {active && page === 'voice' && voiceTenant && <React.Suspense fallback={<div className="loading-screen"><div className="spinner" /><span>Loading voice test tools</span></div>}><VoiceTester tenant={voiceTenant} /></React.Suspense>}
         {active && page === 'clinic' && <ClinicSetup tenant={active} onUpdate={(next) => setTenants((items) => items.map((item) => item.id === next.id ? next : item))} />}
@@ -238,16 +295,20 @@ function ClinicSetup({ tenant, onUpdate }: { tenant: Company; onUpdate: (next: C
   return <div className="settings-layout"><section className="panel settings-main"><div className="panel-head"><div><div className="eyebrow">CALLER EXPERIENCE</div><h2>Reception instructions</h2></div><span className="mini-badge">{tenant.business_type.replaceAll('_', ' ')}</span></div><label className="field-label">Opening greeting<span>What callers hear when the assistant answers.</span></label><textarea className="textarea greeting-input" value={greeting} maxLength={800} onChange={(event) => setGreeting(event.target.value)} /><label className="field-label">Speech output<span>Gemini Live is the recommended real-time mode. Cartesia streaming TTS uses the clinic voice ID and requires a Gemini Live model that supports text output.</span></label><select className="select-field" value={voiceOutputMode} onChange={(event) => setVoiceOutputMode(event.target.value as 'native' | 'cartesia')}><option value="native">Gemini Live native speech (recommended)</option><option value="cartesia">Cartesia streaming TTS</option></select><label className="field-label">Knowledge base<span>Clinic policies, services, hours, and other reference information for the receptionist.</span></label><textarea className="textarea faq-input" value={knowledgeBase} onChange={(event) => setKnowledgeBase(event.target.value)} placeholder="Add clinic information the receptionist can use when answering caller questions." /><div className="field-label">Weekly working hours <span>These dashboard hours control which repair-visit times the receptionist can offer.</span></div><WorkingHoursEditor value={workingHours} onChange={setWorkingHours} /><label className="field-label">Frequently asked questions<span>Separate each entry with a blank line. Put the question first, then the answer.</span></label><textarea className="textarea faq-input" placeholder={'Do you accept walk-ins?\nWe recommend booking ahead so we can find a time that works for you.\n\nWhat are your hours?\nPlease check the clinic website for today’s hours.'} value={faqs} onChange={(event) => setFaqs(event.target.value)} /><div className="settings-footer">{notice && <span className="inline-notice">{notice}</span>}<button className="button primary" onClick={() => void save()} disabled={saving}>{saving ? 'Saving…' : 'Save reception setup'}</button></div></section><aside className="panel settings-aside"><div className="eyebrow">CLINIC PROFILE</div><h2>{tenant.name}</h2><label className="field-label">Business time zone (IANA)<span>Pacific Time is the default; enter the zone for this business.</span></label><input className="input-field" value={timezone} onChange={(event) => setTimezone(event.target.value.trim())} placeholder="America/Los_Angeles" /><div className="privacy-note"><ShieldCheck size={16} /><span>Changes apply to the active clinic. Only clinic managers and owners can edit this setup.</span></div></aside></div>;
 }
 
-const emptyProviderFields = () => ({ geminiApiKey: '', cartesiaApiKey: '', cartesiaVoiceId: '', calcomApiKey: '', calcomEventTypeId: '', calcomEventTypeSlug: '', calcomUsername: '', calcomTeamSlug: '', accountSid: '', authToken: '', phoneNumber: '' });
+const emptyProviderFields = () => ({ geminiApiKey: '', cartesiaApiKey: '', cartesiaVoiceId: '', calcomApiKey: '', calcomEventTypeId: '', calcomEventTypeSlug: '', calcomUsername: '', calcomTeamSlug: '', accountSid: '', authToken: '', phoneNumber: '', supabaseUrl: '', supabaseSecretKey: '' });
 type ProviderFields = ReturnType<typeof emptyProviderFields>;
 
 function Integrations({ tenant }: { tenant: Company }) {
   const [statuses, setStatuses] = useState<Record<string, IntegrationStatus>>({});
+  const [supabaseStatus, setSupabaseStatus] = useState<{ configured: boolean; projectRef?: string; schemaVersion?: number; lastVerifiedAt?: string }>({ configured: false });
   const [provider, setProvider] = useState('gemini');
   const [fields, setFields] = useState<ProviderFields>(emptyProviderFields());
   const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
-  async function refresh() { setStatuses(await api.integrations(tenant.id)); }
+  async function refresh() {
+    const [nextStatuses, nextSupabase] = await Promise.all([api.integrations(tenant.id), api.supabaseStatus(tenant.id)]);
+    setStatuses(nextStatuses); setSupabaseStatus(nextSupabase);
+  }
   useEffect(() => { void refresh().catch(() => setNotice('Could not load integration statuses.')); }, [tenant.id]);
   const providerInfo: Record<string, { title: string; description: string }> = {
     gemini: { title: 'Gemini Live', description: 'Realtime conversation, speech understanding, and receptionist tool selection.' },
@@ -259,13 +320,24 @@ function Integrations({ tenant }: { tenant: Company }) {
     { id: 'gemini', label: providerInfo.gemini.title },
     { id: 'cartesia', label: providerInfo.cartesia.title },
     { id: 'calcom', label: providerInfo.calcom.title },
-    { id: 'supabase', label: 'Central Supabase store' },
+    { id: 'supabase', label: 'Clinic Supabase database' },
     { id: 'twilio', label: providerInfo.twilio.title },
   ];
   async function save(event: React.FormEvent) {
     event.preventDefault(); setSaving(true); setNotice('');
     let keyFields: string[] = [];
     let payload: Record<string, unknown> = {};
+    if (provider === 'supabase') {
+      try {
+        const result = await api.connectSupabase(tenant.id, fields.supabaseUrl.trim(), fields.supabaseSecretKey);
+        setFields({ ...fields, supabaseUrl: '', supabaseSecretKey: '' });
+        await refresh();
+        setNotice(result.message);
+      } catch (cause) {
+        setNotice(cause instanceof Error ? cause.message : 'Could not connect this clinic’s Supabase project.');
+      } finally { setSaving(false); }
+      return;
+    }
     if (provider === 'gemini') { keyFields = ['geminiApiKey']; payload = { apiKey: fields.geminiApiKey.trim() }; }
     if (provider === 'cartesia') { keyFields = ['cartesiaApiKey']; payload = { apiKey: fields.cartesiaApiKey.trim(), voiceId: fields.cartesiaVoiceId.trim() }; }
     if (provider === 'calcom') {
@@ -280,17 +352,28 @@ function Integrations({ tenant }: { tenant: Company }) {
       if (provider === 'calcom') { next.calcomEventTypeId = ''; next.calcomEventTypeSlug = ''; next.calcomUsername = ''; next.calcomTeamSlug = ''; }
       if (provider === 'cartesia') next.cartesiaVoiceId = '';
       if (provider === 'twilio') next.phoneNumber = '';
-      setFields(next);
-      await refresh();
+      setFields(next); await refresh();
       setNotice(provider === 'twilio' ? 'Credentials saved server-side only. Twilio remains disconnected.' : 'Saved securely. Secret values are not shown again.');
-    } catch {
-      setNotice('Could not save provider configuration. Check the fields and try again.');
-    } finally { setSaving(false); }
+    } catch { setNotice('Could not save provider configuration. Check the fields and try again.'); }
+    finally { setSaving(false); }
   }
-  const isConfigured = (key: string) => statuses[key]?.configured;
+  async function disconnectSupabase() {
+    setSaving(true); setNotice('');
+    try { const result = await api.disconnectSupabase(tenant.id); await refresh(); setNotice(result.message); }
+    catch (cause) { setNotice(cause instanceof Error ? cause.message : 'Could not disconnect Supabase.'); }
+    finally { setSaving(false); }
+  }
+  const isConfigured = (key: string) => key === 'supabase' ? supabaseStatus.configured : statuses[key]?.configured;
   const secretInput = (key: keyof ProviderFields, label: string) => <label className="form-field" key={key}><span>{label}</span><input type="password" autoComplete="new-password" value={fields[key]} onChange={(event) => setFields({ ...fields, [key]: event.target.value })} placeholder="Enter a new value to rotate; existing value is never shown" /></label>;
   const textInput = (key: keyof ProviderFields, label: string, placeholder?: string) => <label className="form-field" key={key}><span>{label}</span><input type="text" autoComplete="off" value={fields[key]} onChange={(event) => setFields({ ...fields, [key]: event.target.value })} placeholder={placeholder ?? `Enter ${label.toLowerCase()}`} /></label>;
-  return <div className="integrations-layout"><section className="panel provider-list"><div className="panel-head"><div><div className="eyebrow">PROVIDER CONFIGURATION</div><h2>Integration status</h2></div></div>{providers.map((item) => <button key={item.id} className={`integration-row ${provider === item.id ? 'selected' : ''}`} onClick={() => { setProvider(item.id); setNotice(''); }}><span className={`provider-icon ${item.id}`}><i /></span><span className="integration-row-text"><strong>{item.label}</strong><small>{item.id === 'supabase' ? 'Central application database connection.' : providerInfo[item.id]?.description}</small></span><span className={`readiness-state ${isConfigured(item.id) ? 'ok' : ''}`}><i />{isConfigured(item.id) ? 'Configured' : 'Needs setup'}</span></button>)}</section><section className="panel integration-form"><div className="eyebrow">CONFIGURATION</div><h2>{provider === 'supabase' ? 'Central Supabase store' : providerInfo[provider].title}</h2><p>{provider === 'supabase' ? 'Shared central storage status. This connection is managed centrally and is not rotated from this clinic form.' : providerInfo[provider].description}</p>{provider === 'supabase' ? <div className="readiness-row"><span className="provider-name">Central Supabase status</span><span className={`readiness-state ${isConfigured('supabase') ? 'ok' : ''}`}><i />{isConfigured('supabase') ? 'Configured' : 'Needs setup'}</span></div> : <>
+  return <div className="integrations-layout"><section className="panel provider-list"><div className="panel-head"><div><div className="eyebrow">PROVIDER CONFIGURATION</div><h2>Integration status</h2></div></div>{providers.map((item) => <button key={item.id} className={`integration-row ${provider === item.id ? 'selected' : ''}`} onClick={() => { setProvider(item.id); setNotice(''); }}><span className={`provider-icon ${item.id}`}><i /></span><span className="integration-row-text"><strong>{item.label}</strong><small>{item.id === 'supabase' ? 'Each clinic connects its own Supabase project.' : providerInfo[item.id]?.description}</small></span><span className={`readiness-state ${isConfigured(item.id) ? 'ok' : ''}`}><i />{isConfigured(item.id) ? 'Configured' : 'Needs setup'}</span></button>)}</section><section className="panel integration-form"><div className="eyebrow">CONFIGURATION</div><h2>{provider === 'supabase' ? 'Clinic-owned Supabase project' : providerInfo[provider].title}</h2><p>{provider === 'supabase' ? 'Connect a dedicated Supabase project for this clinic. Patient records, call logs, transcripts, and appointments are stored in this project—not a shared DentDesk database.' : providerInfo[provider].description}</p>{provider === 'supabase' ? <>
+    <div className="readiness-row"><span className="provider-name">Connection status</span><span className={`readiness-state ${supabaseStatus.configured ? 'ok' : ''}`}><i />{supabaseStatus.configured ? 'Verified' : 'Not connected'}</span></div>
+    {supabaseStatus.configured && <div className="readiness-list"><div className="readiness-row"><span className="provider-name">Project reference</span><span className="readiness-state">{supabaseStatus.projectRef}</span></div><div className="readiness-row"><span className="provider-name">DentDesk schema</span><span className="readiness-state">v{supabaseStatus.schemaVersion}</span></div>{supabaseStatus.lastVerifiedAt && <div className="readiness-row"><span className="provider-name">Last verified</span><span className="readiness-state">{new Date(supabaseStatus.lastVerifiedAt).toLocaleString()}</span></div>}</div>}
+    <div className="privacy-note"><ShieldCheck size={16} /><span>First, open your Supabase project’s SQL Editor and run the <a href="https://github.com/rahil565665-afk/dentdesk/blob/feat/production-per-agent-supabase/supabase/tenant-migrations/0001_dentdesk_operational_schema.sql" target="_blank" rel="noreferrer">DentDesk clinic database migration</a>. Then enter the project URL and a Supabase secret/service-role key below. The key is encrypted before it is stored and is never sent to the voice agent or returned to this screen.</span></div>
+    <form onSubmit={(event) => void save(event)}>{textInput('supabaseUrl', 'Supabase project URL', 'https://abcdefghijklmnopqrst.supabase.co')}{secretInput('supabaseSecretKey', 'Supabase secret key (service role)')}<div className="form-bottom"><span className="inline-notice">{notice}</span><button className="button primary" disabled={saving}>{saving ? 'Verifying…' : supabaseStatus.configured ? 'Verify and rotate key' : 'Verify and connect'}</button></div></form>
+    {supabaseStatus.configured && <div className="modal-actions"><button className="button ghost" disabled={saving} onClick={() => void disconnectSupabase()}>Disconnect clinic database</button></div>}
+    <div className="secret-footnote"><ShieldCheck size={15} />Use a different Supabase project for every clinic unless you deliberately intend to share one database.</div>
+  </> : <>
     {provider === 'calcom' && <div className="privacy-note"><ShieldCheck size={16} /><span>Use a numeric event type ID, or an event slug with either the owner’s username or the team slug. A slug alone cannot identify a Cal.com calendar.</span></div>}
     {provider === 'twilio' && <><div className="alert">Credentials only — not connected.</div><div className="privacy-note"><ShieldCheck size={16} /><span>Values may be stored in the Render service environment, but this app does not validate or use them, call Twilio, configure webhooks, route phone calls, or enable the phone transport. The phone transport remains disconnected.</span></div></>}
     <form onSubmit={(event) => void save(event)}>
@@ -298,7 +381,7 @@ function Integrations({ tenant }: { tenant: Company }) {
       {provider === 'cartesia' && <>{secretInput('cartesiaApiKey', 'Cartesia API key')}{textInput('cartesiaVoiceId', 'Cartesia voice ID')}</>}
       {provider === 'calcom' && <>{secretInput('calcomApiKey', 'Cal.com API key')}{textInput('calcomEventTypeId', 'Numeric event type ID', 'e.g. 12345')}{textInput('calcomEventTypeSlug', 'Event type slug', 'Use with a username or team slug')}{textInput('calcomUsername', 'Cal.com username')}{textInput('calcomTeamSlug', 'Cal.com team slug')}</>}
       {provider === 'twilio' && <>{secretInput('accountSid', 'TWILIO_ACCOUNT_SID')}{secretInput('authToken', 'TWILIO_AUTH_TOKEN')}{textInput('phoneNumber', 'TWILIO_PHONE_NUMBER', '+15551234567')}</>}
-      <div className="form-bottom">{notice && <span className="inline-notice">{notice}</span>}<button className="button primary" disabled={saving}>{saving ? 'Saving…' : provider === 'twilio' ? 'Save credentials' : 'Save connection'}</button></div>
+      <div className="form-bottom"><span className="inline-notice">{notice}</span><button className="button primary" disabled={saving}>{saving ? 'Saving…' : provider === 'twilio' ? 'Save credentials' : 'Save connection'}</button></div>
     </form><div className="secret-footnote"><ShieldCheck size={15} />Secret fields are blank on load; stored values are never returned or displayed.</div></>}</section></div>;
 }
 
@@ -322,7 +405,7 @@ function WorkingHoursEditor({ value, onChange }: { value: Record<string, { enabl
     return <div className="working-hours-row" key={day.key}><label className="working-hours-day"><input type="checkbox" checked={hours.enabled} onChange={(event) => onChange({ ...value, [day.key]: { ...hours, enabled: event.target.checked } })} /><span>{day.label}</span></label><input aria-label={day.label + ' opening time'} type="time" value={hours.start} disabled={!hours.enabled} onChange={(event) => onChange({ ...value, [day.key]: { ...hours, start: event.target.value } })} /><span>to</span><input aria-label={day.label + ' closing time'} type="time" value={hours.end} disabled={!hours.enabled} onChange={(event) => onChange({ ...value, [day.key]: { ...hours, end: event.target.value } })} /></div>;
   })}</div>;
 }
-function CreateTenantModal({ onClose, onCreate }: { onClose: () => void; onCreate: (input: { name: string; slug: string; timezone: string; receptionist_config: { greeting: string; knowledge_base: string; voice_output_mode: 'native' | 'cartesia'; working_hours: Record<string, { enabled: boolean; start: string; end: string }> }; integrations: { geminiApiKey: string; cartesiaApiKey: string; cartesiaVoiceId: string; calcomApiKey: string; calcomEventTypeId: number | null; calcomEventTypeSlug: string; calcomUsername: string; calcomTeamSlug: string } }) => Promise<void> }) {
+function CreateTenantModal({ onClose, onCreate }: { onClose: () => void; onCreate: (input: { name: string; slug: string; timezone: string; receptionist_config: { greeting: string; knowledge_base: string; voice_output_mode: 'native' | 'cartesia'; working_hours: Record<string, { enabled: boolean; start: string; end: string }> }; integrations: { geminiApiKey: string; cartesiaApiKey: string; cartesiaVoiceId: string; calcomApiKey: string; calcomEventTypeId: number | null; calcomEventTypeSlug: string; calcomUsername: string; calcomTeamSlug: string; supabaseUrl: string; supabaseSecretKey: string } }) => Promise<void> }) {
   const [name, setName] = useState('Pacific Leak Repair');
   const [slug, setSlug] = useState('pacific-leak-repair');
   const [timezone, setTimezone] = useState('America/Los_Angeles');
@@ -337,29 +420,79 @@ function CreateTenantModal({ onClose, onCreate }: { onClose: () => void; onCreat
   const [calcomEventTypeSlug, setCalcomEventTypeSlug] = useState('');
   const [calcomUsername, setCalcomUsername] = useState('');
   const [calcomTeamSlug, setCalcomTeamSlug] = useState('');
+  const [supabaseUrl, setSupabaseUrl] = useState('');
+  const [supabaseSecretKey, setSupabaseSecretKey] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !saving) onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [onClose, saving]);
+
   function changeName(value: string) { setName(value); setSlug(value.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')); }
   async function submit(event: React.FormEvent) {
-    event.preventDefault(); setSaving(true); setError('');
+    event.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    setError('');
+
     const hasEventId = calcomEventTypeId.trim().length > 0;
     const hasEventSlug = calcomEventTypeSlug.trim().length > 0;
-    if ((hasEventId && hasEventSlug) || (hasEventId && !/^\d+$/.test(calcomEventTypeId.trim())) || (hasEventSlug && Boolean(calcomUsername.trim()) === Boolean(calcomTeamSlug.trim()))) {
-      setError('Use a numeric Cal.com event type ID, or an event slug with exactly one username or team slug. You can also configure the calendar after creating the voice agent.'); setSaving(false); return;
+    const eventTypeId = hasEventId ? Number(calcomEventTypeId.trim()) : null;
+    const hasCalcomOwner = Boolean(calcomUsername.trim() || calcomTeamSlug.trim());
+
+    if (hasEventId && (!/^\\d+$/.test(calcomEventTypeId.trim()) || !Number.isSafeInteger(eventTypeId) || (eventTypeId ?? 0) <= 0)) {
+      setError('Enter a valid positive whole-number Cal.com event type ID.');
+      setSaving(false);
+      return;
     }
-    const submittedSecrets = [geminiApiKey, cartesiaApiKey, calcomApiKey];
+    if ((hasEventId && hasEventSlug) || (hasEventSlug && Boolean(calcomUsername.trim()) === Boolean(calcomTeamSlug.trim())) || (!hasEventSlug && hasCalcomOwner)) {
+      setError('Use a numeric Cal.com event type ID, or an event slug with exactly one username or team slug. You can also configure the calendar after creating the voice agent.');
+      setSaving(false);
+      return;
+    }
+
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: timezone }).format();
+    } catch {
+      setError('Enter a valid IANA time zone, such as America/Los_Angeles or Asia/Kolkata.');
+      setSaving(false);
+      return;
+    }
+
+    const invalidHoursDay = WEEK_DAYS.find((day) => {
+      const hours = workingHours[day.key];
+      return hours?.enabled && hours.start >= hours.end;
+    });
+    if (invalidHoursDay) {
+      setError(`Closing time must be after opening time on ${invalidHoursDay.label}.`);
+      setSaving(false);
+      return;
+    }
+
     try {
       await onCreate({
-        name, slug, timezone,
+        name: name.trim(),
+        slug: slug.trim(),
+        timezone: timezone.trim(),
         receptionist_config: { greeting, knowledge_base: knowledgeBase, voice_output_mode: 'native', working_hours: workingHours },
-        integrations: { geminiApiKey, cartesiaApiKey, cartesiaVoiceId, calcomApiKey, calcomEventTypeId: hasEventId ? Number(calcomEventTypeId.trim()) : null, calcomEventTypeSlug, calcomUsername, calcomTeamSlug },
+        integrations: { geminiApiKey, cartesiaApiKey, cartesiaVoiceId, calcomApiKey, calcomEventTypeId: eventTypeId, calcomEventTypeSlug: calcomEventTypeSlug.trim(), calcomUsername: calcomUsername.trim(), calcomTeamSlug: calcomTeamSlug.trim(), supabaseUrl: supabaseUrl.trim(), supabaseSecretKey },
       });
-      setGeminiApiKey(''); setCartesiaApiKey(''); setCalcomApiKey('');
-    } catch {
-      setError('Could not create the clinic agent. Check the details and try again.');
-      setGeminiApiKey(''); setCartesiaApiKey(''); setCalcomApiKey('');
-    } finally { void submittedSecrets; setSaving(false); }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not create the clinic agent. Check the details and try again.');
+    } finally {
+      setSaving(false);
+    }
   }
-  const secretField = (label: string, value: string, change: (value: string) => void) => <label className="form-field"><span>{label}</span><input type="password" autoComplete="new-password" value={value} onChange={(event) => change(event.target.value)} placeholder="Leave blank to use a protected server default" /></label>;
-  return <div className="modal-backdrop" onClick={onClose}><section className="modal-card" onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><div className="eyebrow">NEW REPAIR RECEPTIONIST</div><h2>Add repair receptionist</h2></div><button className="icon-button" onClick={onClose} aria-label="Close"><X size={18} /></button></div><p>Creates a separate Render service for this repair business, not a separate codebase. Provider secrets are submitted to the server and never prefilled in this form.</p>{error && <div className="alert error">{error}</div>}<form onSubmit={(event) => void submit(event)}><label className="form-field"><span>Business name</span><input required maxLength={160} value={name} onChange={(event) => changeName(event.target.value)} placeholder="e.g. Pacific Leak Repair" /></label><label className="form-field"><span>Service slug</span><input required value={slug} onChange={(event) => setSlug(event.target.value)} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" placeholder="northside-dental" /></label><label className="form-field"><span>Business time zone (IANA)</span><input required value={timezone} onChange={(event) => setTimezone(event.target.value.trim())} placeholder="America/Los_Angeles" /><small>Defaults to Pacific Time. Enter the IANA zone for this business, such as America/New_York or Asia/Kolkata.</small></label><label className="form-field"><span>Repair receptionist greeting</span><textarea required className="textarea" value={greeting} onChange={(event) => setGreeting(event.target.value)} /></label><label className="form-field"><span>Repair services, safety guidance, and service area</span><textarea required className="textarea" value={knowledgeBase} onChange={(event) => setKnowledgeBase(event.target.value)} placeholder="Repair services, coverage area, and emergency policy" /></label><div className="field-label">Working hours <span>Set the weekly schedule used by the receptionist to offer visit times. Times use the business time zone above.</span></div><WorkingHoursEditor value={workingHours} onChange={setWorkingHours} /><div className="eyebrow">OPTIONAL PROVIDER CONNECTIONS</div>{secretField('Gemini API key', geminiApiKey, setGeminiApiKey)}{secretField('Cartesia API key', cartesiaApiKey, setCartesiaApiKey)}<label className="form-field"><span>Cartesia voice ID</span><input value={cartesiaVoiceId} onChange={(event) => setCartesiaVoiceId(event.target.value)} placeholder="Leave blank to use protected server default" /></label>{secretField('Cal.com API key', calcomApiKey, setCalcomApiKey)}<div className="privacy-note"><ShieldCheck size={16} /><span>The weekly hours above are the primary availability source. Cal.com is optional and used only when connected for external booking.</span></div><label className="form-field"><span>Numeric Cal.com event type ID</span><input inputMode="numeric" value={calcomEventTypeId} onChange={(event) => setCalcomEventTypeId(event.target.value)} placeholder="Use this OR the slug fields below" /></label><label className="form-field"><span>Cal.com event slug</span><input value={calcomEventTypeSlug} onChange={(event) => setCalcomEventTypeSlug(event.target.value)} /></label><label className="form-field"><span>Cal.com username</span><input value={calcomUsername} onChange={(event) => setCalcomUsername(event.target.value)} /></label><label className="form-field"><span>Cal.com team slug</span><input value={calcomTeamSlug} onChange={(event) => setCalcomTeamSlug(event.target.value)} /></label><div className="modal-actions"><button type="button" className="button ghost" onClick={onClose}>Cancel</button><button className="button primary" disabled={saving}>{saving ? 'Creating…' : 'Create clinic agent'}</button></div></form></section></div>;
+  const secretField = (label: string, value: string, change: (value: string) => void, required = false) => <label className="form-field"><span>{label}</span><input type="password" autoComplete="new-password" value={value} onChange={(event) => change(event.target.value)} placeholder={required ? 'Required for this clinic' : 'Leave blank to use a protected server default'} required={required} /></label>;
+  return <div className="modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget && !saving) onClose(); }}><section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="create-tenant-title" aria-busy={saving} onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><div className="eyebrow">NEW REPAIR RECEPTIONIST</div><h2 id="create-tenant-title">Add repair receptionist</h2></div><button type="button" className="icon-button" onClick={onClose} disabled={saving} aria-label="Close"><X size={18} /></button></div><p>Creates a separate voice service and binds it to this clinic’s own Supabase project. The database key is verified server-side, encrypted, and never sent to the voice agent.</p>{error && <div className="alert error">{error}</div>}<form onSubmit={(event) => void submit(event)}><label className="form-field"><span>Business name</span><input required maxLength={160} value={name} onChange={(event) => changeName(event.target.value)} placeholder="e.g. Pacific Leak Repair" /></label><label className="form-field"><span>Service slug</span><input required value={slug} onChange={(event) => setSlug(event.target.value)} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" placeholder="northside-dental" /></label><label className="form-field"><span>Business time zone (IANA)</span><input required value={timezone} onChange={(event) => setTimezone(event.target.value.trim())} placeholder="America/Los_Angeles" /><small>Defaults to Pacific Time. Enter the IANA zone for this business, such as America/New_York or Asia/Kolkata.</small></label><label className="form-field"><span>Repair receptionist greeting</span><textarea required className="textarea" value={greeting} onChange={(event) => setGreeting(event.target.value)} /></label><label className="form-field"><span>Repair services, safety guidance, and service area</span><textarea required className="textarea" value={knowledgeBase} onChange={(event) => setKnowledgeBase(event.target.value)} placeholder="Repair services, coverage area, and emergency policy" /></label><div className="field-label">Working hours <span>Set the weekly schedule used by the receptionist to offer visit times. Times use the business time zone above.</span></div><WorkingHoursEditor value={workingHours} onChange={setWorkingHours} /><div className="eyebrow">REQUIRED CLINIC DATABASE</div><div className="privacy-note"><ShieldCheck size={16} /><span>Each receptionist must use its own Supabase project. Before continuing, run the <a href="https://github.com/rahil565665-afk/dentdesk/blob/feat/production-per-agent-supabase/supabase/tenant-migrations/0001_dentdesk_operational_schema.sql" target="_blank" rel="noreferrer">DentDesk clinic database migration</a> in that project’s SQL Editor.</span></div><label className="form-field"><span>Supabase project URL</span><input required type="url" value={supabaseUrl} onChange={(event) => setSupabaseUrl(event.target.value)} placeholder="https://your-project-ref.supabase.co" /></label>{secretField('Supabase secret key (service role)', supabaseSecretKey, setSupabaseSecretKey, true)}<div className="eyebrow">OPTIONAL PROVIDER CONNECTIONS</div>{secretField('Gemini API key', geminiApiKey, setGeminiApiKey)}{secretField('Cartesia API key', cartesiaApiKey, setCartesiaApiKey)}<label className="form-field"><span>Cartesia voice ID</span><input value={cartesiaVoiceId} onChange={(event) => setCartesiaVoiceId(event.target.value)} placeholder="Leave blank to use protected server default" /></label>{secretField('Cal.com API key', calcomApiKey, setCalcomApiKey)}<div className="privacy-note"><ShieldCheck size={16} /><span>The weekly hours above are the primary availability source. Cal.com is optional and used only when connected for external booking.</span></div><label className="form-field"><span>Numeric Cal.com event type ID</span><input inputMode="numeric" value={calcomEventTypeId} onChange={(event) => setCalcomEventTypeId(event.target.value)} placeholder="Use this OR the slug fields below" /></label><label className="form-field"><span>Cal.com event slug</span><input value={calcomEventTypeSlug} onChange={(event) => setCalcomEventTypeSlug(event.target.value)} /></label><label className="form-field"><span>Cal.com username</span><input value={calcomUsername} onChange={(event) => setCalcomUsername(event.target.value)} /></label><label className="form-field"><span>Cal.com team slug</span><input value={calcomTeamSlug} onChange={(event) => setCalcomTeamSlug(event.target.value)} /></label><div className="modal-actions"><button type="button" className="button ghost" onClick={onClose} disabled={saving}>Cancel</button><button type="submit" className="button primary" disabled={saving}>{saving && <span className="button-spinner" aria-hidden="true" />}{saving ? 'Creating clinic…' : 'Create clinic agent'}</button></div>{saving && <div className="login-progress" role="status" aria-live="polite">Validating the clinic database and requesting its voice service. Keep this window open.</div>}</form></section></div>;
 }

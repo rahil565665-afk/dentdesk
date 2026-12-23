@@ -21,12 +21,20 @@ export function sessionSigningKey(): Uint8Array {
   return sessionSecretBytes();
 }
 
+function platformJwtSecretBytes(): Buffer {
+  const configured = process.env.PLATFORM_JWT_SIGNING_SECRET?.trim();
+  if (configured && /^[0-9a-f]{64}$/i.test(configured)) return Buffer.from(configured, 'hex');
+  if (configured && Buffer.byteLength(configured) >= 32) return Buffer.from(configured, 'utf8');
+  if (process.env.NODE_ENV === 'production') throw new Error('PLATFORM_JWT_SIGNING_SECRET must be configured as a 32-byte secret.');
+  return sessionSecretBytes();
+}
+
 export function voiceTokenSigningKeyHex(tenantId: string): string {
-  return Buffer.from(hkdfSync('sha256', sessionSecretBytes(), Buffer.from(`dentdesk-voice:${tenantId}`, 'utf8'), Buffer.from('dentdesk-voice-session-v1'), 32)).toString('hex');
+  return Buffer.from(hkdfSync('sha256', platformJwtSecretBytes(), Buffer.from(`dentdesk-voice:${tenantId}`, 'utf8'), Buffer.from('dentdesk-voice-bridge-v1'), 32)).toString('hex');
 }
 
 export function requestIsSecure(origin?: string | null): boolean {
-  return Boolean(origin?.startsWith('https://') || process.env.APP_PUBLIC_URL?.startsWith('https://') || process.env.RENDER_EXTERNAL_URL?.startsWith('https://'));
+  return Boolean(origin?.startsWith('https://') || process.env.APP_PUBLIC_URL?.startsWith('https://') || process.env.VERCEL_URL || process.env.RENDER_EXTERNAL_URL?.startsWith('https://'));
 }
 
 export function cookieOptions(name = SESSION_COOKIE, secure = requestIsSecure()): CookieOptions {
@@ -40,11 +48,11 @@ export function cookieOptions(name = SESSION_COOKIE, secure = requestIsSecure())
 }
 
 export function assertServerConfig(): void {
-  const missing = ['SUPABASE_URL', 'SUPABASE_SECRET_KEY', 'DASHBOARD_ADMIN_PASSCODE']
+  const missing = ['DASHBOARD_ADMIN_PASSCODE']
     .filter((name) => !process.env[name]?.trim());
   if (missing.length) throw new Error(`Missing server configuration: ${missing.join(', ')}`);
   const passcode = process.env.DASHBOARD_ADMIN_PASSCODE ?? '';
   if (passcode.length < 8 || passcode.length > 128) throw new Error('DASHBOARD_ADMIN_PASSCODE must be between 8 and 128 characters.');
-  // Validate the stable signing key in production; development receives one ephemeral process key.
   sessionSecretBytes();
+  platformJwtSecretBytes();
 }
