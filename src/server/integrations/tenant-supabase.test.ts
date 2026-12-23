@@ -25,7 +25,7 @@ afterEach(() => {
 });
 
 function configure() {
-  process.env.PLATFORM_SUPABASE_URL = 'https://platformproject1234567890.supabase.co';
+  process.env.PLATFORM_SUPABASE_URL = 'https://platformproject12345.supabase.co';
   process.env.PLATFORM_SUPABASE_SECRET_KEY = 'sb_secret_platform-test-key';
   process.env.TENANT_CREDENTIAL_ENCRYPTION_KEY = 'a'.repeat(64);
   console.error = () => undefined;
@@ -73,7 +73,7 @@ test('verifies sb_secret keys as apikey and stores only an encrypted platform en
       });
     }
     assert.equal(headers.get('apikey'), platformKey);
-    assert.match(url, /platformproject1234567890\.supabase\.co\/rest\/v1\/(tenant_integrations|platform_audit_events)/);
+    assert.match(url, /platformproject12345\.supabase\.co\/rest\/v1\/(tenant_integrations|platform_audit_events)/);
     assert.equal(body.includes(tenantKey), false);
     if (url.includes('/tenant_integrations')) {
       assert.equal(method, 'POST');
