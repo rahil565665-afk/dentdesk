@@ -74,6 +74,20 @@ Keep `DASHBOARD_ADMIN_PASSCODE`, signing secrets, Render API keys, control-plane
 
 The Vite client listens on `http://localhost:3000`; the Express API listens on port `3001`. Use `pnpm build` for the production client build.
 
+## Vercel hosted dashboard configuration
+
+For each hosted deployment, configure these project environment variables in Vercel. Set them for both **Production** and **Preview** when those environments are used:
+
+- `DASHBOARD_ADMIN_PASSCODE` — 8–128 characters; the dashboard administrator passcode.
+- `DASHBOARD_SESSION_SECRET` — at least 32 random bytes (64 hexadecimal characters recommended); signs dashboard sessions.
+- `PLATFORM_JWT_SIGNING_SECRET` — a separate 32-byte signing secret (64 hexadecimal characters recommended); signs tenant-scoped platform/agent tokens.
+- `APP_PUBLIC_URL` — the exact HTTPS dashboard origin used by the deployment.
+- `CONTROL_PLANE_API_URL`, `CONTROL_PLANE_SERVICE_TOKEN`, and `TENANT_CREDENTIAL_ENCRYPTION_KEY` — the private control-plane endpoint, service token, and tenant-credential encryption key.
+
+Keep all passcodes, tokens, signing keys and encryption keys as Vercel Secret environment variables. Use distinct production values and a production control-plane deployment/database for a real production rollout; do not expose secrets through `VITE_*` variables or commit them to source control.
+
+**After changing an environment variable, create a new deployment in the affected environment.** Existing deployments retain the environment values they were created with. Prefer a new Git-triggered deployment from the production branch when refreshing Production configuration, and confirm that the new deployment is assigned to the production domain.
+
 ## Cloudflare control plane
 
 See [control-plane/README.md](control-plane/README.md). It uses a D1 binding named `DB` and a Worker secret named `SERVICE_TOKEN`. All `/v1/*` requests require the server-to-server token. Browser clients and Render voice agents must never receive this token.
