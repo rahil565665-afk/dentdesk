@@ -1,17 +1,29 @@
 import type { Company, IntegrationStatus, SessionUser } from './types.js';
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(path, {
-    credentials: 'same-origin',
-    ...init,
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...(init.headers ?? {}) },
-  });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const message = body && typeof body.error === 'string' ? body.error : `Request failed (${response.status}).`;
-    throw new Error(message);
+async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 25_000): Promise<T> {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(path, {
+      credentials: 'same-origin',
+      ...init,
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...(init.headers ?? {}) },
+      signal: controller.signal,
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const message = body && typeof body.error === 'string' ? body.error : `Request failed (${response.status}).`;
+      throw new Error(message);
+    }
+    return body as T;
+  } catch (cause) {
+    if (controller.signal.aborted) {
+      throw new Error(`This request timed out after ${Math.ceil(timeoutMs / 1000)} seconds. Please try again.`);
+    }
+    throw cause;
+  } finally {
+    window.clearTimeout(timeoutId);
   }
-  return body as T;
 }
 
 export interface NewTenantInput {
@@ -42,11 +54,11 @@ export interface UsageSummary {
 }
 
 export const api = {
-  getSession: async () => request<{ authenticated: boolean; user: SessionUser | null }>('/api/session'),
-  login: async (passcode: string) => request<{ ok: boolean }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ passcode }) }),
+  getSession: async () => request<{ authenticated: boolean; user: SessionUser | null }>('/api/session', {}, 20_000),
+  login: async (passcode: string) => request<{ ok: boolean }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ passcode }) }, 20_000),
   logout: async () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   tenants: async () => (await request<{ tenants: Company[] }>('/api/tenants')).tenants,
-  createTenant: async (input: NewTenantInput) => (await request<{ tenant: Company }>('/api/tenants', { method: 'POST', body: JSON.stringify(input) })).tenant,
+  createTenant: async (input: NewTenantInput) => (await request<{ tenant: Company }>('/api/tenants', { method: 'POST', body: JSON.stringify(input) }, 55_000)).tenant,
   updateTenant: async (id: string, changes: Record<string, unknown>) => (await request<{ tenant: Company }>(`/api/tenants/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(changes) })).tenant,
   supabaseStatus: async (id: string) => (await request<{ supabase: { configured: boolean; projectRef?: string; schemaVersion?: number; lastVerifiedAt?: string } }>(`/api/tenants/${encodeURIComponent(id)}/supabase`)).supabase,
   connectSupabase: async (id: string, url: string, secretKey: string) => request<{ ok: boolean; supabase: { configured: boolean; projectRef: string; schemaVersion: number }; message: string }>(`/api/tenants/${encodeURIComponent(id)}/supabase`, { method: 'PUT', body: JSON.stringify({ url, secretKey }) }),
