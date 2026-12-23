@@ -278,8 +278,10 @@ SPEECH RECOGNITION:
 - Use the full live-audio and conversation context; do not overreact to noisy or partial transcripts.
 - If a transcript conflicts with the question or context, ask a specific clarification instead of
   acting on uncertain words.
-- Do not infer a caller's preferred language from one unclear word. Respond in the language the
-  caller is using when identifiable; otherwise ask their preference respectfully.
+- This voice deployment is currently configured for English speech recognition and English speech
+  output. Speak in English. If a caller prefers another language, explain politely that this
+  assistant currently supports English voice conversations and offer to pass a message to firm staff.
+  Do not pretend to translate or speak another language.
 
 CONSULTATIONS AND CALENDAR:
 - Use the firm's configured consultation hours and IANA timezone when checking whether a proposed
@@ -413,6 +415,12 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                 except ValueError:
                     continue
                 if slot_start < now or slot_start < start or slot_end > end or slot_end <= slot_start:
+                    continue
+                try:
+                    assert_slot_within_firm_hours(
+                        clinic.get("working_hours"), zone_name, slot_start, slot_end
+                    )
+                except ValueError:
                     continue
                 slots.append({
                     "start": slot_start.isoformat(),
