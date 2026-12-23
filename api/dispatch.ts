@@ -16,7 +16,7 @@ export default function dispatchApiRequest(req: Request, res: Response): void {
     return;
   }
 
-  const route = routeValue.replace(/^\\/+/, '');
+  const route = routeValue.startsWith('/') ? routeValue.slice(1) : routeValue;
   const segments = route.split('/');
   if (!route || segments.some((segment) => segment === '.' || segment === '..' || segment.length === 0)) {
     res.status(400).json({ error: 'Invalid API route.' });
