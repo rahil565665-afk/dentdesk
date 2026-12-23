@@ -110,12 +110,8 @@ export function App() {
   }
 
   async function signOut() {
-    let logoutError = '';
     try {
       await api.logout();
-    } catch (cause) {
-      logoutError = cause instanceof Error ? cause.message : 'The server could not confirm sign-out.';
-    } finally {
       tenantRequestRef.current += 1;
       setUser(null);
       setTenants([]);
@@ -124,7 +120,8 @@ export function App() {
       setTenantsLoadFailed(false);
       setPasscode('');
       setAuthStatus('');
-      if (logoutError) setError(`Signed out locally, but the server did not confirm sign-out: ${logoutError}`);
+    } catch (cause) {
+      setError(cause instanceof Error ? `Could not sign out: ${cause.message}` : 'Could not sign out. Please try again.');
     }
   }
 
