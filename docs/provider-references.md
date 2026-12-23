@@ -1,40 +1,35 @@
-# Provider integration references
+# Provider references
 
-These official provider references inform the server adapters. Confirm the current versions and field requirements before changing an API integration.
+These are the upstream provider references used by the CounselDesk voice agent. Confirm model availability, quotas, regional support and account permissions in the provider consoles before production use.
 
-## Gemini Live API
+## Gemini
 
-- Overview and WebSocket architecture: https://ai.google.dev/gemini-api/docs/live-api
-- Ephemeral tokens for client-to-server connections: https://ai.google.dev/gemini-api/docs/live-api/ephemeral-tokens
-- Tool use / function-call response: https://ai.google.dev/gemini-api/docs/live-api/tools
-- Audio formats and real-time input: https://ai.google.dev/gemini-api/docs/live-api/capabilities
+- Live API: https://ai.google.dev/gemini-api/docs/live-api
+- Audio and transcription capabilities: https://ai.google.dev/gemini-api/docs/live-api/capabilities
+- Function calling: https://ai.google.dev/gemini-api/docs/live-api/tools
 
-The current application keeps the Gemini credential server-side and streams browser audio through the Pipecat agent. Gemini Live native audio is the default. Cartesia mode requires Gemini text output; model modality support must be verified for the selected model. Provider credentials being configured is not proof of a successful live session.
+Gemini is always used for conversation reasoning. In **Gemini voice mode**, Pipecat's `GeminiSTTService` performs speech recognition and `GeminiTTSService` generates speech output. The Gemini API key is required for every firm because it powers the conversation model.
 
 ## Cartesia
 
-- TTS WebSocket: https://docs.cartesia.ai/api-reference/tts/websocket
-- TTS bytes REST API: https://docs.cartesia.ai/api-reference/tts/bytes
-- Short-lived access tokens: https://docs.cartesia.ai/api-reference/auth/access-token
+- Speech-to-text (Ink): https://docs.cartesia.ai/use-the-api/stt/overview
+- Turn-based streaming STT: https://docs.cartesia.ai/use-the-api/stt/turns
+- Text-to-speech (Sonic): https://docs.cartesia.ai/use-the-api/tts/overview
+- Streaming TTS WebSocket: https://docs.cartesia.ai/api-reference/tts/websocket
 
-Cartesia is optional streaming TTS. It requires a Cartesia API key and voice ID, is called from the clinic agent, and is not exposed directly to browser code. The user's actual voice/output should be verified after the agent is deployed.
+In **Cartesia voice mode**, Pipecat's `CartesiaTurnsSTTService` uses Ink for streaming speech recognition and turn detection, while `CartesiaTTSService` uses Sonic for speech output. This mode requires a Cartesia API key and a firm voice ID. Cartesia Ink's current turn-based model is English-only; confirm language support before enabling it for multilingual firms. Gemini still handles the conversation model.
 
-## Cal.com API v2
+## Cal.com
 
-- API v2 authentication and key guidance: https://cal.com/docs/api-reference/v2/introduction
-- Availability slots and numeric ID or slug + username/team selectors: https://cal.com/docs/api-reference/v2/slots/get-available-time-slots-for-an-event-type
-- Create booking with numeric ID or slug + username/team: https://cal.com/docs/api-reference/v2/bookings/create-a-booking
-- Get booking and attendee fields by UID: https://cal.com/docs/api-reference/v2/bookings/get-a-booking
-- Reschedule booking: https://cal.com/docs/api-reference/v2/bookings/reschedule-a-booking
-- Cancel booking: https://cal.com/docs/api-reference/v2/bookings/cancel-a-booking
+- API documentation: https://cal.com/docs
+- API reference: https://cal.com/docs/api-reference
 
-The implementation supports availability lookup, booking, rescheduling and cancellation. It accepts a numeric event type ID or an event slug paired with exactly one owner username or team slug. Booking changes require browser approval. Reschedule/cancel compare the supplied attendee email to the existing Cal.com booking; this is only a basic match, not a clinic-approved identity-verification procedure. Live provider behavior remains unverified until a deployed end-to-end test.
+Cal.com is optional. When configured, CounselDesk reads availability and performs booking mutations only after the user approves the exact action in the browser.
 
-## Supabase
+## Pipecat
 
-- API keys: https://supabase.com/docs/guides/getting-started/api-keys
-- Row Level Security: https://supabase.com/docs/guides/database/postgres/row-level-security
+- Framework documentation: https://docs.pipecat.ai/
+- Cartesia service package: https://github.com/pipecat-ai/pipecat/tree/main/src/pipecat/services/cartesia
+- Gemini service package: https://github.com/pipecat-ai/pipecat/tree/main/src/pipecat/services/google
 
-The dashboard server holds the Supabase secret key and enforces tenant scope before database operations. The initial migration enables RLS and revokes direct browser-role access to application tables. Clinic agents do not receive the Supabase secret key; a tenant-scoped signed bridge carries settings and call/appointment metadata.
-
-See [the Twilio configuration boundary](twilio-transport.md). The current application has no phone transport.
+CounselDesk pins Pipecat to a reviewed release in `agent/requirements.txt`. Keep its optional extras aligned with the services imported by `agent/main.py`. Deepgram is not part of the current voice pipeline and is not required.
