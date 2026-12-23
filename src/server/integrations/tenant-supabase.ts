@@ -6,13 +6,48 @@ type Envelope = { ciphertext: string; nonce: string; authTag: string; keyVersion
 type StoredIntegration = { ciphertext: string; nonce: string; auth_tag: string; key_version: number; masked_project_ref: string; schema_version: number; status: string; updated_at?: string; last_verified_at?: string };
 
 function controlPlane(): { url: string; token: string } {
-  const url = process.env.CONTROL_PLANE_API_URL?.trim().replace(/\/$/, '');
+  const rawUrl = process.env.CONTROL_PLANE_API_URL?.trim();
   const token = process.env.CONTROL_PLANE_SERVICE_TOKEN?.trim();
-  if (!url || !token) throw new HttpError(503, 'The secure integration control plane is not configured.');
+  if (!rawUrl || !token) {
+    throw new HttpError(503, 'The secure integration control plane is not configured. Set CONTROL_PLANE_API_URL and CONTROL_PLANE_SERVICE_TOKEN in the dashboard environment.');
+  }
+
   let parsed: URL;
-  try { parsed = new URL(url); } catch { throw new HttpError(503, 'The integration control-plane URL is invalid.'); }
-  if (parsed.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(parsed.hostname)) throw new HttpError(503, 'The integration control plane must use HTTPS.');
+  try { parsed = new URL(rawUrl); } catch {
+    throw new HttpError(503, 'CONTROL_PLANE_API_URL is not a valid URL.');
+  }
+  if (parsed.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(parsed.hostname)) {
+    throw new HttpError(503, 'The integration control plane must use HTTPS.');
+  }
+  if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) {
+    throw new HttpError(503, 'CONTROL_PLANE_API_URL must contain only the control-plane origin, without credentials, paths, query parameters or fragments.');
+  }
   return { url: parsed.origin, token };
+}
+
+function safeControlPlanePath(path: string): string {
+  return path.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, ':id');
+}
+
+function controlPlaneFailure(status: number, path: string, remoteError: unknown): HttpError {
+  const message = typeof remoteError === 'string' ? remoteError : '';
+  if (status === 401) {
+    return new HttpError(503, 'The control-plane Worker rejected its service token. CONTROL_PLANE_SERVICE_TOKEN in Vercel must exactly match SERVICE_TOKEN on the Cloudflare Worker.');
+  }
+  if (status === 403) {
+    return new HttpError(503, 'The control-plane Worker denied this service request. Check the Cloudflare Worker authorization and SERVICE_TOKEN configuration.');
+  }
+  if (status === 404) {
+    if (message === 'Tenant not found') return new HttpError(404, 'This firm workspace record does not exist in the control-plane database.');
+    return new HttpError(503, `The control-plane endpoint returned HTTP 404 for ${safeControlPlanePath(path)}. Verify CONTROL_PLANE_API_URL and confirm that the dentdesk-control-plane Worker is deployed at that address.`);
+  }
+  if (status === 429) {
+    return new HttpError(503, 'The control-plane Worker is rate-limiting requests. Check its Cloudflare rate-limit rules and retry.');
+  }
+  if (status >= 500) {
+    return new HttpError(503, 'The control-plane Worker failed while accessing its D1 database. Verify the DB binding and apply control-plane/migrations/0001_initial.sql to the configured database.');
+  }
+  return new HttpError(502, `The control-plane Worker rejected the request with HTTP ${status}. Check the request route and control-plane configuration.`);
 }
 
 function encryptionKey(): Buffer {
@@ -23,6 +58,8 @@ function encryptionKey(): Buffer {
 
 async function cp(path: string, init: RequestInit = {}): Promise<any> {
   const { url, token } = controlPlane();
+  const method = (init.method ?? 'GET').toUpperCase();
+  const safePath = safeControlPlanePath(path);
   let response: Response;
   try {
     response = await fetch(`${url}${path}`, {
@@ -30,9 +67,17 @@ async function cp(path: string, init: RequestInit = {}): Promise<any> {
       signal: AbortSignal.timeout(8000),
       headers: { authorization: `Bearer ${token}`, accept: 'application/json', ...(init.body ? { 'content-type': 'application/json' } : {}), ...init.headers },
     });
-  } catch { throw new HttpError(503, 'The integration control plane is temporarily unavailable.'); }
+  } catch (error) {
+    const errorName = error instanceof Error ? error.name : 'UnknownError';
+    console.error('[control-plane] request could not reach Worker', { method, path: safePath, errorName });
+    throw new HttpError(503, 'The control-plane Worker could not be reached. Verify CONTROL_PLANE_API_URL, the Cloudflare workers.dev hostname, and that the Worker is deployed.');
+  }
+
   const data = await response.json().catch(() => ({})) as Record<string, unknown>;
-  if (!response.ok) throw new HttpError(response.status === 404 ? 404 : 502, 'The integration control plane rejected the request.');
+  if (!response.ok) {
+    console.error('[control-plane] Worker rejected request', { method, path: safePath, status: response.status });
+    throw controlPlaneFailure(response.status, path, data.error);
+  }
   return data;
 }
 
