@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, timezone
 
-from voice_logic import assert_slot_within_firm_hours, slot_rows
+from agent.voice_logic import assert_slot_within_firm_hours, slot_rows
 
 
 class SlotRowsTests(unittest.TestCase):
@@ -58,8 +58,8 @@ class FirmHoursTests(unittest.TestCase):
             assert_slot_within_firm_hours(self.hours, "America/New_York", start, end)
 
     def test_rejects_cross_local_day_slot(self):
-        start = datetime(2026, 12, 28, 21, 30, tzinfo=timezone.utc)
-        end = datetime(2026, 12, 29, 2, 0, tzinfo=timezone.utc)
+        start = datetime(2026, 12, 29, 4, 30, tzinfo=timezone.utc)
+        end = datetime(2026, 12, 29, 5, 30, tzinfo=timezone.utc)
         with self.assertRaisesRegex(ValueError, "outside the firm's configured hours"):
             assert_slot_within_firm_hours(self.hours, "America/New_York", start, end)
 
