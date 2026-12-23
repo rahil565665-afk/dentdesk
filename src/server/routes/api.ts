@@ -352,7 +352,12 @@ apiRouter.patch('/tenants/:tenantId', asyncRoute(async (req, res) => {
     is_active: z.boolean().optional(),
     receptionist_config: receptionistConfigSchema.optional(),
   }).strict();
-  res.json({ tenant: await updateCompany(id, parseBody(schema, req.body)) });
+  const changes = parseBody(schema, req.body);
+  const current = await getCompany(id);
+  if (changes.receptionist_config?.voice_output_mode === 'cartesia' && !configuredStatus(current, 'cartesia').configured) {
+    throw new HttpError(409, 'Configure a Cartesia API key and voice ID in Provider Connections before switching this firm to Cartesia mode.');
+  }
+  res.json({ tenant: await updateCompany(id, changes) });
 }));
 
 apiRouter.get('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
