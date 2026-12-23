@@ -116,7 +116,7 @@ class CalComClient:
             if response.status_code == 404:
                 raise CalComError("The requested Cal.com record was not found")
             if response.status_code == 409:
-                raise CalComError("The requested appointment slot is no longer available")
+                raise CalComError("The requested consultation slot is no longer available")
             if response.status_code == 429:
                 raise CalComError("Cal.com rate limit reached; try again shortly")
             raise CalComError("Cal.com could not complete the scheduling request")
