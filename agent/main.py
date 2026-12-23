@@ -142,6 +142,99 @@ def _aware_iso(value: Any, label: str) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
+def _slot_rows(provider_data: Any) -> list[dict[str, Any]]:
+    """Normalize Cal.com's documented date->slots payload and legacy wrapped payloads."""
+    if not isinstance(provider_data, dict):
+        raise CalComError("Cal.com returned an unsupported availability response")
+    raw_slots = provider_data.get("slots", provider_data)
+    if not isinstance(raw_slots, dict):
+        raise CalComError("Cal.com returned an unsupported availability response")
+    rows: list[dict[str, Any]] = []
+    for day_slots in raw_slots.values():
+        if not isinstance(day_slots, list):
+            continue
+        rows.extend(item for item in day_slots if isinstance(item, dict))
+    return rows
+
+
+def _assert_slot_within_firm_hours(
+    clinic: dict[str, Any],
+    slot_start: datetime,
+    slot_end: datetime,
+) -> str:
+    zone_name = clinic.get("timezone") or "America/New_York"
+    try:
+        zone = ZoneInfo(zone_name)
+    except ZoneInfoNotFoundError as exc:
+        raise ValueError("Configured firm timezone is not a valid IANA timezone") from exc
+
+    local_start = slot_start.astimezone(zone)
+    local_end = slot_end.astimezone(zone)
+    day_keys = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+    day_hours = (clinic.get("working_hours") or {}).get(day_keys[local_start.weekday()], {})
+    if not isinstance(day_hours, dict) or day_hours.get("enabled") is not True:
+        raise ValueError("The requested day is outside the firm's consultation hours")
+    try:
+        opening_time = datetime.strptime(str(day_hours.get("start")), "%H:%M").time()
+        closing_time = datetime.strptime(str(day_hours.get("end")), "%H:%M").time()
+        opening = datetime.combine(local_start.date(), opening_time, tzinfo=zone)
+        closing = datetime.combine(local_start.date(), closing_time, tzinfo=zone)
+    except ValueError as exc:
+        raise ValueError("The firm's consultation hours are not configured correctly") from exc
+
+    if (
+        slot_end <= slot_start
+        or local_end.date() != local_start.date()
+        or local_start < opening
+        or local_end > closing
+    ):
+        raise ValueError("The requested consultation slot is outside the firm's configured hours")
+    return zone_name
+
+
+async def _find_live_slot_end(
+    calendar: CalComClient,
+    clinic: dict[str, Any],
+    requested_start: datetime,
+    *,
+    booking_uid_to_reschedule: str | None = None,
+) -> datetime:
+    """Re-check the exact requested time against Cal.com's current availability."""
+    zone_name = clinic.get("timezone") or "America/New_York"
+    try:
+        zone = ZoneInfo(zone_name)
+    except ZoneInfoNotFoundError as exc:
+        raise ValueError("Configured firm timezone is not a valid IANA timezone") from exc
+
+    local_start = requested_start.astimezone(zone)
+    day_start = datetime.combine(local_start.date(), datetime.min.time(), tzinfo=zone)
+    next_day_start = datetime.combine(local_start.date() + timedelta(days=1), datetime.min.time(), tzinfo=zone)
+    provider_data = await calendar.available_slots(
+        day_start,
+        next_day_start,
+        zone_name,
+        booking_uid_to_reschedule=booking_uid_to_reschedule,
+    )
+    matching_end: datetime | None = None
+    for item in _slot_rows(provider_data):
+        raw_start, raw_end = item.get("start"), item.get("end")
+        if not isinstance(raw_start, str) or not isinstance(raw_end, str):
+            continue
+        try:
+            slot_start = _aware_iso(raw_start, "calendar slot start")
+            slot_end = _aware_iso(raw_end, "calendar slot end")
+        except ValueError:
+            continue
+        if slot_start == requested_start.astimezone(timezone.utc):
+            matching_end = slot_end
+            break
+
+    if matching_end is None:
+        raise ValueError("That exact time is no longer available in the firm's live calendar. Check availability again before asking for approval.")
+    _assert_slot_within_firm_hours(clinic, requested_start, matching_end)
+    return matching_end
+
+
 def _legal_intake_prompt_context(config: dict[str, Any]) -> str:
     tenant = config["tenant_id"][:128]
     firm = config.get("firm_name") or config.get("business_name") or "the law firm"
@@ -346,38 +439,29 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             try:
                 ZoneInfo(zone_name)
             except ZoneInfoNotFoundError as exc:
-                raise ValueError("Configured business timezone is not a valid IANA timezone") from exc
+                raise ValueError("Configured firm timezone is not a valid IANA timezone") from exc
 
-            # Working hours alone do not prove that a slot is free. Ask Cal.com,
-            # which accounts for the event schedule and any connected busy calendars.
+            # Cal.com returns data as a date-keyed map of slots; accepting both
+            # that documented shape and a wrapped {slots: ...} shape avoids
+            # silently treating real availability as an unsupported response.
             provider_data = await require_cal().available_slots(start, end, zone_name)
-            raw_slots = provider_data.get("slots") if isinstance(provider_data, dict) else None
-            if not isinstance(raw_slots, dict):
-                raise CalComError("Cal.com returned an unsupported availability response")
-
             slots: list[dict[str, str]] = []
-            for day_slots in raw_slots.values():
-                if not isinstance(day_slots, list):
+            for item in _slot_rows(provider_data):
+                raw_start, raw_end = item.get("start"), item.get("end")
+                if not isinstance(raw_start, str) or not isinstance(raw_end, str):
                     continue
-                for item in day_slots:
-                    if not isinstance(item, dict):
-                        continue
-                    raw_start = item.get("start")
-                    raw_end = item.get("end")
-                    if not isinstance(raw_start, str) or not isinstance(raw_end, str):
-                        continue
-                    try:
-                        slot_start = _aware_iso(raw_start, "calendar slot start")
-                        slot_end = _aware_iso(raw_end, "calendar slot end")
-                    except ValueError:
-                        continue
-                    if slot_start < now or slot_start < start or slot_end > end or slot_end <= slot_start:
-                        continue
-                    slots.append({
-                        "start": slot_start.isoformat(),
-                        "end": slot_end.isoformat(),
-                        "timeZone": zone_name,
-                    })
+                try:
+                    slot_start = _aware_iso(raw_start, "calendar slot start")
+                    slot_end = _aware_iso(raw_end, "calendar slot end")
+                except ValueError:
+                    continue
+                if slot_start < now or slot_start < start or slot_end > end or slot_end <= slot_start:
+                    continue
+                slots.append({
+                    "start": slot_start.isoformat(),
+                    "end": slot_end.isoformat(),
+                    "timeZone": zone_name,
+                })
 
             slots.sort(key=lambda slot: slot["start"])
             await params.result_callback({
@@ -394,34 +478,31 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             name = _clean_text(params.arguments.get("prospective_client_name"), "prospective_client_name", max_len=120)
             email = _clean_email(params.arguments.get("prospective_client_email"))
             start = _aware_iso(params.arguments.get("start"), "start")
-            zone_name = clinic.get("timezone") or "America/New_York"
-            try:
-                ZoneInfo(zone_name)
-            except ZoneInfoNotFoundError as exc:
-                raise ValueError("time_zone must be a valid IANA timezone") from exc
             if start <= datetime.now(timezone.utc):
                 raise ValueError("Consultation start must be in the future")
-            day_keys = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-            local_start = start.astimezone(ZoneInfo(zone_name))
-            day_hours = (clinic.get("working_hours") or {}).get(day_keys[local_start.weekday()], {})
-            if not isinstance(day_hours, dict) or day_hours.get("enabled") is not True:
-                raise ValueError("The requested day is outside the firm consultation hours")
-            try:
-                opening = datetime.combine(local_start.date(), datetime.strptime(str(day_hours.get("start")), "%H:%M").time(), tzinfo=ZoneInfo(zone_name))
-                closing = datetime.combine(local_start.date(), datetime.strptime(str(day_hours.get("end")), "%H:%M").time(), tzinfo=ZoneInfo(zone_name))
-            except ValueError as exc:
-                raise ValueError("The firm consultation hours are not configured correctly") from exc
-            if local_start < opening or local_start + timedelta(minutes=60) > closing:
-                raise ValueError("The requested consultation time is outside the firm consultation hours")
+
             booking_client = require_cal()
+            slot_end = await _find_live_slot_end(booking_client, clinic, start)
+            zone_name = clinic.get("timezone") or "America/New_York"
             approved = await gate.request(
                 worker.rtvi,
                 "book_initial_consultation",
-                {"prospectiveClientName": name, "prospectiveClientEmail": email, "start": start.isoformat(), "timeZone": zone_name},
+                {
+                    "prospectiveClientName": name,
+                    "prospectiveClientEmail": email,
+                    "start": start.isoformat(),
+                    "end": slot_end.isoformat(),
+                    "timeZone": zone_name,
+                },
             )
             if not approved:
                 await params.result_callback({"ok": False, "message": "Booking was not approved in the browser."})
                 return
+
+            # Availability can change while the approval dialog is open. Recheck
+            # immediately before the provider mutation; Cal.com also performs its
+            # own conflict validation when creating the booking.
+            slot_end = await _find_live_slot_end(booking_client, clinic, start)
             result = await booking_client.create_booking(name=name, email=email, start=start, time_zone=zone_name)
             booking_uid = result.get("uid")
             starts_at = result.get("start")
@@ -430,14 +511,14 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                 try:
                     parsed_start = _aware_iso(starts_at, "Cal.com booking start")
                     raw_end = result.get("end")
-                    parsed_end = _aware_iso(raw_end, "Cal.com booking end") if isinstance(raw_end, str) else None
+                    parsed_end = _aware_iso(raw_end, "Cal.com booking end") if isinstance(raw_end, str) else slot_end
                     event_type = result.get("eventType")
                     appointment_type = event_type.get("title", "initial_consultation") if isinstance(event_type, dict) else "initial_consultation"
                     logged = await record_appointment({
                         "bookingUid": _clean_booking_uid(booking_uid),
                         "status": _booking_status(result.get("status")),
                         "startsAt": parsed_start.isoformat(),
-                        "endsAt": parsed_end.isoformat() if parsed_end else None,
+                        "endsAt": parsed_end.isoformat(),
                         "appointmentType": _clean_text(appointment_type, "appointment_type", max_len=160),
                         "attendeeName": name,
                         "attendeeEmail": email,
@@ -447,6 +528,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                     logged = False
             await worker.rtvi.send_server_message({
                 "type": "repair.booking.result",
+                "operation": "book",
                 "calendarBooked": True,
                 "dashboardSaved": logged,
             })
@@ -455,7 +537,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                 "booking": result,
                 "calendarBooked": True,
                 "dashboardSaved": logged,
-                "dashboardNote": None if logged else "The calendar provider confirmed the consultation, but the dashboard could not save its firm record. Tell the caller the consultation booking exists but staff must verify the dashboard record; do not claim that both systems were updated.",
+                "dashboardNote": None if logged else "The calendar provider confirmed the consultation, but saving its firm record failed. Firm staff must verify it; do not claim that both systems were updated.",
             })
         except (ValueError, CalComError) as exc:
             await params.result_callback({"ok": False, "message": str(exc)})
@@ -467,49 +549,66 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             start = _aware_iso(params.arguments.get("new_start"), "new_start")
             if start <= datetime.now(timezone.utc):
                 raise ValueError("New consultation time must be in the future")
-            zone_name = clinic.get("timezone") or "America/New_York"
-            zone = ZoneInfo(zone_name)
-            day_keys = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-            local_start = start.astimezone(zone)
-            day_hours = (clinic.get("working_hours") or {}).get(day_keys[local_start.weekday()], {})
-            if not isinstance(day_hours, dict) or day_hours.get("enabled") is not True:
-                raise ValueError("The requested day is outside the business working hours")
-            try:
-                opening = datetime.combine(local_start.date(), datetime.strptime(str(day_hours.get("start")), "%H:%M").time(), tzinfo=zone)
-                closing = datetime.combine(local_start.date(), datetime.strptime(str(day_hours.get("end")), "%H:%M").time(), tzinfo=zone)
-            except ValueError as exc:
-                raise ValueError("The business working hours are not configured correctly") from exc
-            if local_start < opening or local_start + timedelta(minutes=60) > closing:
-                raise ValueError("The requested time is outside the business working hours")
-            await require_cal().require_attendee_identity(uid, email)
+
+            calendar = require_cal()
+            await calendar.require_attendee_identity(uid, email)
+            slot_end = await _find_live_slot_end(
+                calendar,
+                clinic,
+                start,
+                booking_uid_to_reschedule=uid,
+            )
             approved = await gate.request(
                 worker.rtvi,
                 "reschedule_consultation",
-                {"bookingUid": uid, "prospectiveClientEmail": email, "newStart": start.isoformat()},
+                {
+                    "bookingUid": uid,
+                    "prospectiveClientEmail": email,
+                    "newStart": start.isoformat(),
+                    "newEnd": slot_end.isoformat(),
+                },
             )
             if not approved:
                 await params.result_callback({"ok": False, "message": "Reschedule was not approved in the browser."})
                 return
-            await require_cal().require_attendee_identity(uid, email)
-            result = await require_cal().reschedule_booking(uid, email=email, new_start=start)
+
+            # Re-check identity and availability after user approval to prevent
+            # acting on a stale dialog or a booking that has changed meanwhile.
+            await calendar.require_attendee_identity(uid, email)
+            slot_end = await _find_live_slot_end(
+                calendar,
+                clinic,
+                start,
+                booking_uid_to_reschedule=uid,
+            )
+            result = await calendar.reschedule_booking(uid, email=email, new_start=start)
             new_uid = result.get("uid")
             new_start_value = result.get("start")
             logged = False
             if isinstance(new_start_value, str):
                 try:
                     parsed_start = _aware_iso(new_start_value, "Cal.com rescheduled start")
+                    parsed_uid = _clean_booking_uid(new_uid) if isinstance(new_uid, str) else None
                     logged = await record_reschedule({
                         "oldBookingUid": uid,
-                        "newBookingUid": _clean_booking_uid(new_uid) if isinstance(new_uid, str) else None,
+                        "newBookingUid": parsed_uid,
                         "startsAt": parsed_start.isoformat(),
                         "callId": call_log_id,
                     })
                 except ValueError:
                     logged = False
+            await worker.rtvi.send_server_message({
+                "type": "repair.booking.result",
+                "operation": "reschedule",
+                "calendarBooked": True,
+                "dashboardSaved": logged,
+            })
             await params.result_callback({
                 "ok": True,
                 "booking": result,
-                "dashboardNote": None if logged else "The reschedule succeeded in Cal.com, but its dashboard metadata could not be saved.",
+                "calendarBooked": True,
+                "dashboardSaved": logged,
+                "dashboardNote": None if logged else "The reschedule succeeded in Cal.com, but saving its firm record failed. Firm staff must verify it.",
             })
         except (ValueError, CalComError) as exc:
             await params.result_callback({"ok": False, "message": str(exc)})
@@ -519,7 +618,8 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             uid = _clean_booking_uid(params.arguments.get("booking_uid"))
             email = _clean_email(params.arguments.get("prospective_client_email"))
             reason = _clean_text(params.arguments.get("reason", "Prospective client requested consultation cancellation"), "reason", max_len=250)
-            await require_cal().require_attendee_identity(uid, email)
+            calendar = require_cal()
+            await calendar.require_attendee_identity(uid, email)
             approved = await gate.request(
                 worker.rtvi,
                 "cancel_consultation",
@@ -528,13 +628,21 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             if not approved:
                 await params.result_callback({"ok": False, "message": "Cancellation was not approved in the browser."})
                 return
-            await require_cal().require_attendee_identity(uid, email)
-            result = await require_cal().cancel_booking(uid, reason=reason)
+            await calendar.require_attendee_identity(uid, email)
+            result = await calendar.cancel_booking(uid, reason=reason)
             logged = await update_appointment(uid, "cancelled")
+            await worker.rtvi.send_server_message({
+                "type": "repair.booking.result",
+                "operation": "cancel",
+                "calendarBooked": True,
+                "dashboardSaved": logged,
+            })
             await params.result_callback({
                 "ok": True,
                 "booking": result,
-                "dashboardNote": None if logged else "The cancellation succeeded in Cal.com; no matching dashboard consultation record was updated.",
+                "calendarBooked": True,
+                "dashboardSaved": logged,
+                "dashboardNote": None if logged else "The cancellation succeeded in Cal.com, but no matching dashboard consultation record was updated.",
             })
         except (ValueError, CalComError) as exc:
             await params.result_callback({"ok": False, "message": str(exc)})
@@ -630,7 +738,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
         stt = GeminiSTTService(
             api_key=gemini_key,
             settings=GeminiSTTService.Settings(
-                model=os.getenv("GEMINI_STT_MODEL", "gemini-3.5-transcribe-live"),
+                model=os.getenv("GEMINI_STT_MODEL", "gemini-transcribe-live-1"),
                 adaptation_phrases=[
                     "CounselDesk", "law firm", "attorney", "lawyer", "legal matter", "court date",
                     "filing deadline", "jurisdiction", "consultation", "conflict check",
