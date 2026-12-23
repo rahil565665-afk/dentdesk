@@ -622,7 +622,6 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                     "practice area", "opposing party", "case intake",
                 ],
             ),
-            should_interrupt=False,
             watchdog_min_timeout=1.0,
         )
         logging.getLogger("voice.stt").info("Cartesia Ink speech recognition selected")
