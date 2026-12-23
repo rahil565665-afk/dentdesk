@@ -132,23 +132,41 @@ export async function listControlPlaneTenants(): Promise<Record<string, unknown>
 }
 
 export async function connectTenantSupabase(tenantId: string, rawUrl: string, rawKey: string): Promise<{ connected: boolean; projectRef: string; schemaVersion: number }> {
-  if (!rawKey || rawKey.length > 4096 || /[\r\n]/.test(rawKey)) throw new HttpError(400, 'Enter a valid Supabase secret key.');
+  const secretKey = rawKey.trim();
+  if (!secretKey || secretKey.length > 4096 || /[\r\n]/.test(secretKey)) throw new HttpError(400, 'Enter a valid Supabase secret key.');
   const { url, projectRef } = validateSupabaseUrl(rawUrl);
-  const response = await fetch(`${url}/rest/v1/dentdesk_schema_version?select=version&limit=1`, {
-    headers: { apikey: rawKey, authorization: `Bearer ${rawKey}`, accept: 'application/json' },
-    signal: AbortSignal.timeout(8000),
-    redirect: 'error',
-  }).catch(() => null);
-  if (!response || !response.ok) throw new HttpError(400, 'Could not verify this Supabase project. Apply the DentDesk database migration first, then check the URL and secret key.');
+  let response: Response;
+  try {
+    response = await fetch(`${url}/rest/v1/dentdesk_schema_version?select=version&limit=1`, {
+      // Supabase's current sb_secret_* keys are API keys, not JWTs. Send them
+      // in the apikey header only; do not place them in Authorization: Bearer.
+      // Legacy service_role JWT keys also work as the apikey value.
+      headers: { apikey: secretKey, accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
+      redirect: 'error',
+    });
+  } catch {
+    throw new HttpError(503, 'Could not reach this Supabase project. Check the project URL and network access, then retry.');
+  }
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
+      throw new HttpError(400, 'Supabase rejected this key. Use the project secret key (sb_secret_*) or legacy service_role key, not the publishable/anon key.');
+    }
+    if (response.status === 404) {
+      throw new HttpError(400, 'The DentDesk schema-version endpoint was not found. Apply the current firm database migration, then retry.');
+    }
+    throw new HttpError(502, `Supabase project verification failed with HTTP ${response.status}. Check the project URL, key and migration.`);
+  }
   const rows: unknown = await response.json().catch(() => null);
   const row = Array.isArray(rows) ? rows[0] as Record<string, unknown> | undefined : undefined;
   const version = Number(row?.version);
   if (!Number.isInteger(version) || version < 1) throw new HttpError(400, 'The DentDesk schema version table is missing or invalid. Apply the current migration.');
-  const envelope = encrypt(JSON.stringify({ url, secretKey: rawKey }));
+  const envelope = encrypt(JSON.stringify({ url, secretKey }));
   await cp(`/v1/tenants/${encodeURIComponent(tenantId)}/integrations/supabase`, {
     method: 'PUT',
     body: JSON.stringify({ ...envelope, maskedProjectRef: `${projectRef.slice(0, 5)}…${projectRef.slice(-4)}`, schemaVersion: version }),
   });
+  clients.delete(tenantId);
   return { connected: true, projectRef: `${projectRef.slice(0, 5)}…${projectRef.slice(-4)}`, schemaVersion: version };
 }
 
