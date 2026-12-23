@@ -451,7 +451,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                 "booking": result,
                 "calendarBooked": True,
                 "dashboardSaved": logged,
-                "dashboardNote": None if logged else "The calendar provider confirmed the appointment, but the dashboard could not save its Supabase record. Tell the caller the calendar booking exists but staff must verify the dashboard record; do not claim that both systems were updated.",
+                "dashboardNote": None if logged else "The calendar provider confirmed the consultation, but the dashboard could not save its firm record. Tell the caller the calendar booking exists but staff must verify the dashboard record; do not claim that both systems were updated.",
             })
         except (ValueError, CalComError) as exc:
             await params.result_callback({"ok": False, "message": str(exc)})
@@ -575,7 +575,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             properties={
                 "prospective_client_name": {"type": "string"},
                 "prospective_client_email": {"type": "string"},
-                "start": {"type": "string", "description": "ISO-8601 appointment datetime with timezone."},
+                "start": {"type": "string", "description": "ISO-8601 consultation datetime with timezone."},
                 "time_zone": {"type": "string", "description": "IANA timezone."},
             }, required=["prospective_client_name", "prospective_client_email", "start", "time_zone"], handler=create_booking,
         ),
