@@ -1,6 +1,6 @@
 """Tenant-scoped data bridge for independently deployed Pipecat agents.
 
-Clinic containers never receive the central Supabase secret key. Each uses a
+Firm agent containers never receive the central Supabase secret key. Each uses a
 short-lived HS256 token signed with its own tenant-specific key to call only the
 matching dashboard bridge endpoints.
 """
@@ -67,7 +67,7 @@ async def _bridge_request(method: str, path: str, payload: dict[str, Any] | None
     except httpx.RequestError:
         raise TenantConfigError("The dashboard data bridge could not be reached") from None
     if response.status_code < 200 or response.status_code >= 300:
-        raise TenantConfigError("The dashboard rejected the tenant-scoped data request")
+        raise TenantConfigError("The dashboard rejected the firm-scoped data request")
     if not response.content:
         return None
     try:
@@ -157,7 +157,7 @@ async def load_company_config(tenant_id: str) -> dict[str, Any]:
     """Fetch one clinic's non-secret receptionist config through the signed bridge."""
     configured_id, _, _ = _bridge_settings()
     if configured_id != tenant_id:
-        raise TenantConfigError("This agent cannot read another clinic's configuration")
+        raise TenantConfigError("This firm agent cannot read another firm's configuration")
     row = await _bridge_request("GET", "/api/agent/clinic-config")
     if not isinstance(row, dict):
         raise TenantConfigError("The dashboard returned invalid clinic configuration")
@@ -196,7 +196,7 @@ async def record_appointment(payload: dict[str, Any]) -> bool:
         await _bridge_request("POST", "/api/agent/appointments", payload)
         return True
     except Exception as exc:
-        # Keep patient data, provider responses and credentials out of logs.
+        # Keep prospective-client data, provider responses and credentials out of logs.
         logging.getLogger("voice.supabase").error(
             "Appointment persistence failed (%s)", type(exc).__name__
         )
@@ -204,7 +204,7 @@ async def record_appointment(payload: dict[str, Any]) -> bool:
 
 
 async def update_appointment(booking_uid: str, status: str) -> bool:
-    """Update a known booking state for this agent's clinic only."""
+    """Update a known booking state for this agent's firm only."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{6,128}", booking_uid):
         return False
     try:
