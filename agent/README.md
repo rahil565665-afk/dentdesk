@@ -1,50 +1,85 @@
-# LeakDesk Water Leak Repair Pipecat agent
+# CounselDesk Legal Intake Pipecat Agent
 
-An open-source Python/Pipecat FastAPI service. It serves `/health` and a bearer-token-authorized `/ws` endpoint using Pipecat's protobuf WebSocket transport and the maintained `@pipecat-ai/websocket-transport` browser client. It does not use Pipecat Cloud.
+The Python/FastAPI service runs one firm's legal-intake assistant. Each Render service is pinned to one `TENANT_ID`, one tenant-derived voice signing secret, and the dashboard's exact HTTPS origin. It streams browser microphone audio through Pipecat and uses Deepgram Flux for incoming speech, Gemini for conversation reasoning and native speech output, and optional Cartesia streaming TTS.
 
-## Local setup
+This is a preliminary administrative intake assistant, not an attorney, paralegal, legal-advice service or law firm. It must not provide legal advice, predict outcomes, assess the merits of a matter, calculate deadlines, imply privilege, or claim the firm has accepted representation. Authorized firm staff must complete conflict checks and the firm's written engagement process. Callers should provide only basic contact details, conflict-check names and a high-level matter summary. Do not invite confidential or highly sensitive details before the firm has approved the enquiry.
 
-Use Python 3.11 or newer. From this directory, install pinned dependencies and provide local-only service configuration in the shell or an untracked `.env` file:
+## Runtime bindings
 
-```bash
-python -m venv .venv
+- `TENANT_ID` — one firm UUID, fixed to this Render service.
+- `VOICE_TOKEN_SIGNING_SECRET` — tenant-specific 64-hex HMAC key.
+- `DASHBOARD_ORIGIN` — exact HTTPS origin of the CounselDesk dashboard.
+- `GEMINI_API_KEY` and `DEEPGRAM_API_KEY` — required voice providers.
+- `CARTESIA_API_KEY` — optional, only when Cartesia output is selected.
+- `CALCOM_API_KEY` — optional consultation calendar integration.
+- `PORT` — supplied by Render; defaults to `10000`.
+
+The agent does **not** receive any Supabase URL, Supabase secret key, D1 binding, Render API key or control-plane service token.
+
+## Local execution
+
+```sh
+cd agent
+python3 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
-set -a; . ./.env; set +a
+set -a
+. ./.env
+set +a
 python main.py
 ```
 
-`PORT` defaults to `10000`. Uvicorn access logging is disabled because the WebSocket URL carries a short-lived bearer token. `/health` returns `{"status":"ok"}` without provider checks or user data. Never commit `.env` or real keys.
+`/health` is an unauthenticated liveness endpoint. The `/ws` WebSocket requires a short-lived signed voice token and the exact configured dashboard `Origin`. The service disables access logging because a WebSocket URL can contain authentication material. Never log bearer tokens, provider secrets, caller transcripts or matter details.
 
-## Tenant isolation and data bridge
+## Firm configuration and tenant isolation
 
-Every Render agent service is pinned to one UUID `TENANT_ID`, one per-tenant `VOICE_TOKEN_SIGNING_SECRET`, and the configured `DASHBOARD_ORIGIN`. The browser receives a short-lived HS256 JWT from the dashboard and connects using `client.connect({ wsUrl, token })`. The service verifies expiry, purpose, tenant ID, output mode, and the exact browser `Origin` before accepting audio. The signing key is not exposed to the browser.
+Each Render agent is pinned to one `TENANT_ID` and uses a short-lived, tenant-scoped signed bridge JWT to fetch only that firm's non-secret configuration and write allowed call/consultation metadata. The dashboard checks token purpose, signature, tenant scope and expiry. Supabase credentials are stored encrypted in the D1 control plane and never sent to this agent.
 
-Clinic containers do **not** receive the central Supabase secret key. For clinic settings and call/appointment metadata they make outbound HTTPS requests to the dashboard using a tenant-specific, 60-second bridge JWT. The dashboard verifies that the token belongs to the fixed tenant assigned to that service, then queries or updates only that tenant's records. Audio, transcripts, caller identity, and conversation history are not written to Supabase. The agent records metadata-only call lifecycle events and appointment lifecycle records on a best-effort basis.
+The dashboard configuration contains:
 
-The dashboard stores business text, opening greeting, structured FAQs, Cal.com selector, Cartesia voice ID, time zone, and selected output mode in `companies.receptionist_config`. The repair receptionist uses the tenant's configured IANA timezone and dashboard working hours as the primary availability source. Cal.com is an optional external booking integration, not the source of available time slots. FAQ and knowledge text is treated as data in the system context; this starter does not ingest files or create embeddings.
+- Firm name, practice areas, and jurisdictions the firm says it serves.
+- Firm-approved phone greeting, intake guidance and structured FAQs.
+- Firm IANA timezone and weekly consultation hours.
+- Optional Cal.com event selector, Cartesia voice ID and speech-output mode.
 
-## Voice modes
+The agent normalizes the firm name, timezone, practice areas, jurisdictions and approved intake text before constructing its prompt. The prompt treats business-provided text and FAQs as data rather than privileged instructions.
 
-- Incoming caller speech is transcribed by **Deepgram Flux** (`flux-general-en`), with domain keyterms, a conservative end-of-turn confidence threshold (`0.8`), and a 5-second hard turn timeout. Flux provides speech recognition and model-native turn detection; Gemini is no longer used to transcribe incoming audio. Flux's direct pipeline interruption is disabled so a start-of-turn event (including speaker echo) cannot cancel an in-flight Gemini/TTS response; Flux still supplies start/end-of-turn signals to the user-turn aggregator. Safe connection/turn diagnostics log event types and transcript length only, never transcript contents or caller data.
-- The conversation model remains Gemini through `GoogleLLMService` (`GEMINI_TEXT_MODEL`, default `gemini-2.5-flash`). The default `native` output mode uses Gemini TTS (`GEMINI_TTS_MODEL`, default `gemini-3.8-flash-lite-tts`; voice defaults to `Kore`). Cartesia output mode continues to use Cartesia TTS. In both modes, Deepgram is the sole incoming speech recognizer.
-- A clinic may select `cartesia` mode in the dashboard. The signed per-session token carries that choice; the service uses the same Gemini text LLM followed by Cartesia streaming TTS with the clinic's configured voice ID.
-- Only one active browser session is accepted per agent process in this evaluation demo. Load testing and horizontal scaling have not been completed.
+## Legal intake and safeguards
 
-## Cal.com actions
+The system prompt directs the assistant to:
 
-`CALCOM_API_KEY` and a valid event selector are required for scheduling tools. Use a numeric event type ID, or an event slug plus exactly one username or team slug. Availability is read-only. Booking, rescheduling, and cancellation pause until the browser user approves the exact action. Rescheduling/cancellation also require the supplied attendee email to match the existing booking; this is a basic check, not a substitute for a clinic-approved identity-verification policy. If the event selector is incomplete or verification fails, the assistant must not claim or perform an appointment change.
+1. Identify whether the caller is making a new enquiry or contacting the firm about an existing matter.
+2. Collect the prospective client's name and the names of opposing parties, entities and other key people needed for a firm conflict check before inviting a matter narrative.
+3. Request only a high-level, non-confidential summary until the firm's conflict-screening and engagement process is complete.
+4. Capture the practice area, jurisdiction, urgency, exact caller-stated deadline and consultation preference without interpreting the law or calculating a deadline.
+5. Escalate imminent deadlines, conflict questions, requests for legal advice and matters outside approved firm intake information to a human intake coordinator.
+6. Avoid claiming the enquiry is privileged, that representation has been accepted, or that a consultation is booked before the calendar confirms it.
 
-The `request_human_transfer` tool sends a visible browser escalation event and writes a metadata flag to the call log. There is no Twilio SDK, webhook, media stream, or telephone call in this demo. The dashboard only provides fields to store Twilio credentials for future work and keeps `TWILIO_ENABLED=false`.
+Do not use the assistant to collect sensitive case documents, detailed allegations, admissions, medical details, account numbers, government ID numbers or children's identifying information before the firm has approved its intake process. The firm must provide and review its own appropriate notice, consent, retention and conflict-check policies. The assistant does not itself perform a legal conflict check.
 
-## Render Free
+The browser transcript is session-only. This starter records call and consultation metadata; it does not persist raw audio or a full transcript. A staff handoff in the browser demo is an event only and does not place a telephone call.
 
-Render Free services may sleep after inactivity. The dashboard only probes an agent's health after a user explicitly presses **Start voice test**, then performs a bounded wake-up wait before connecting. There is no idle-pinger or scheduled uptime job. An active WebSocket can still disconnect during a service restart or cold start; the browser must show a disconnected state and allow the user to retry.
+## Consultation calendar
 
-## Required environment
+`CALCOM_API_KEY` and a valid event selector are required to enable external calendar actions. Use either a numeric event type ID, or an event slug plus exactly one firm username or team slug. Availability is read-only until the user approves a specific booking action in the browser.
 
-Required for the deployed agent: `TENANT_ID`, `VOICE_TOKEN_SIGNING_SECRET`, `DASHBOARD_ORIGIN`, `GEMINI_API_KEY`, and `DEEPGRAM_API_KEY`. `GEMINI_TEXT_MODEL`, `GEMINI_TTS_MODEL`, and `GEMINI_TTS_VOICE` are optional overrides. `CALCOM_API_KEY` is needed when appointment actions are enabled. `CARTESIA_API_KEY` is needed only when Cartesia output is selected. `PORT` is supplied by Render and honored. No Supabase URL or Supabase secret key is required in an agent service.
+- The agent checks proposed times against the firm's configured weekly consultation hours and timezone.
+- When Cal.com is configured, the assistant offers only slots returned by the connected calendar.
+- Booking, rescheduling and cancellation require explicit approval of the exact action in the browser.
+- Rescheduling and cancellation also require the supplied attendee email to match the existing booking.
+- A calendar booking is only a consultation slot. It is not acceptance of representation.
+- Without Cal.com, the assistant may collect a preferred callback window but must not claim to have booked a consultation.
+
+## Voice pipeline
+
+- Incoming speech recognition: Deepgram Flux (`flux-general-en`) with domain keyterms and conservative turn detection.
+- Conversation reasoning: Gemini through `GoogleLLMService`.
+- Default speech output: Gemini TTS.
+- Optional speech output: Cartesia TTS, using the configured firm voice ID.
+- Browser transport: Pipecat protobuf WebSocket transport with origin and short-lived token validation.
+
+Only one active browser session is accepted per agent process in this evaluation demo. Load testing and horizontal scaling are not complete. Render Free services may sleep after inactivity; the dashboard only wakes an agent after a user explicitly starts a browser voice test.
 
 ## References
 
@@ -52,5 +87,4 @@ Required for the deployed agent: `TENANT_ID`, `VOICE_TOKEN_SIGNING_SECRET`, `DAS
 - [Pipecat JavaScript WebSocket transport](https://docs.pipecat.ai/api-reference/client/js/transports/websocket)
 - [Pipecat Gemini Live](https://docs.pipecat.ai/api-reference/server/services/s2s/gemini-live)
 - [Pipecat Cartesia TTS](https://docs.pipecat.ai/api-reference/server/services/tts/cartesia)
-- [Pipecat RTVI custom messaging](https://docs.pipecat.ai/client/guides/custom-messaging)
 - [Cal.com API v2](https://cal.com/docs/api-reference/v2/introduction)
