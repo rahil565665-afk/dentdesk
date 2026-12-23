@@ -451,7 +451,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                 "booking": result,
                 "calendarBooked": True,
                 "dashboardSaved": logged,
-                "dashboardNote": None if logged else "The calendar provider confirmed the consultation, but the dashboard could not save its firm record. Tell the caller the calendar booking exists but staff must verify the dashboard record; do not claim that both systems were updated.",
+                "dashboardNote": None if logged else "The calendar provider confirmed the consultation, but the dashboard could not save its firm record. Tell the caller the consultation booking exists but staff must verify the dashboard record; do not claim that both systems were updated.",
             })
         except (ValueError, CalComError) as exc:
             await params.result_callback({"ok": False, "message": str(exc)})
@@ -566,7 +566,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             properties={
                 "start": {"type": "string", "description": "ISO-8601 datetime with timezone."},
                 "end": {"type": "string", "description": "ISO-8601 datetime with timezone, no more than 14 days after start."},
-                "time_zone": {"type": "string", "description": "IANA timezone, such as America/Los_Angeles."},
+                "time_zone": {"type": "string", "description": "IANA timezone, such as America/New_York."},
             }, required=["start", "end", "time_zone"], handler=check_availability,
         ),
         FunctionSchema(
