@@ -160,7 +160,7 @@ async def load_company_config(tenant_id: str) -> dict[str, Any]:
         raise TenantConfigError("This firm agent cannot read another firm's configuration")
     row = await _bridge_request("GET", "/api/agent/clinic-config")
     if not isinstance(row, dict):
-        raise TenantConfigError("The dashboard returned invalid clinic configuration")
+        raise TenantConfigError("The dashboard returned invalid firm configuration")
     return normalize_company_row(row, tenant_id)
 
 
