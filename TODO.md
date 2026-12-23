@@ -33,6 +33,6 @@
 - [x] Vercel deployment and explicit API routing configuration.
 - [ ] Configure Production-scoped Vercel secrets, separate production platform Supabase project, and independent production encryption/JWT/service-token secrets before production use.
 - [ ] Configure protected Render/Gemini/Cartesia credentials and test actual firm provisioning.
-- [ ] Test failure/retry handling for Render, D1, Supabase and Cal.com outages.
+- [ ] Test failure/retry handling for Render, platform Supabase, firm Supabase and Cal.com outages.
 - [ ] Run load and recovery testing before multi-firm production traffic.
 - [ ] Have the firm's counsel review jurisdiction-specific professional, privacy, retention and security obligations. CounselDesk is not a compliance certification.
