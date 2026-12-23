@@ -320,7 +320,7 @@ function Integrations({ tenant }: { tenant: Company }) {
     const [nextStatuses, nextSupabase] = await Promise.all([api.integrations(tenant.id), api.supabaseStatus(tenant.id)]);
     setStatuses(nextStatuses); setSupabaseStatus(nextSupabase);
   }
-  useEffect(() => { void refresh().catch(() => setNotice('Could not load integration statuses.')); }, [tenant.id]);
+  useEffect(() => { void refresh().catch((cause) => setNotice(cause instanceof Error ? cause.message : 'Could not load integration statuses.')); }, [tenant.id]);
   const providerInfo: Record<string, { title: string; description: string }> = {
     gemini: { title: 'Gemini', description: 'Conversation reasoning and, when selected, Gemini speech recognition and speech output.' },
     cartesia: { title: 'Cartesia voice', description: 'Cartesia Ink speech recognition and Cartesia Sonic speech output.' },
@@ -365,7 +365,7 @@ function Integrations({ tenant }: { tenant: Company }) {
       if (provider === 'twilio') next.phoneNumber = '';
       setFields(next); await refresh();
       setNotice(provider === 'twilio' ? 'Credentials saved server-side only. Twilio remains disconnected.' : 'Saved securely. Secret values are not shown again.');
-    } catch { setNotice('Could not save provider configuration. Check the fields and try again.'); }
+    } catch (cause) { setNotice(cause instanceof Error ? cause.message : 'Could not save provider configuration. Check the fields and try again.'); }
     finally { setSaving(false); }
   }
   async function disconnectSupabase() {
@@ -662,7 +662,7 @@ function CreateFirmModal({ onClose, onCreate, onUpdate, onOpenFirm }: {
           <div className="eyebrow">REQUIRED FIRM DATABASE</div>
           <div className="privacy-note"><ShieldCheck size={16} /><span>Each firm must use its own Supabase project. Before continuing, run the <a href="https://github.com/rahil565665-afk/dentdesk/blob/main/supabase/tenant-migrations/0001_dentdesk_operational_schema.sql" target="_blank" rel="noreferrer">CounselDesk firm database migration</a> in that project’s SQL Editor.</span></div>
           <label className="form-field"><span>Supabase project URL</span><input required type="url" value={supabaseUrl} onChange={(event) => setSupabaseUrl(event.target.value)} placeholder="https://your-project-ref.supabase.co" /></label>
-          {secretField('Supabase secret key (service role)', supabaseSecretKey, setSupabaseSecretKey, true)}
+          {secretField('Supabase secret key (backend-only)', supabaseSecretKey, setSupabaseSecretKey, true)}
           <div className="eyebrow">VOICE PROVIDERS</div>
           <div className="privacy-note"><ShieldCheck size={16} /><span>Gemini always handles conversation reasoning. Cartesia mode uses Cartesia Ink for speech recognition and Cartesia Sonic for speech output. Gemini mode uses Gemini for both recognition and output. No Deepgram key is required.</span></div>
           <label className="form-field"><span>Voice provider</span><select value={voiceOutputMode} onChange={(event) => setVoiceOutputMode(event.target.value as 'native' | 'cartesia')}><option value="cartesia">Cartesia Ink + Sonic (recommended)</option><option value="native">Gemini speech recognition + speech output</option></select></label>
