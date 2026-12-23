@@ -735,7 +735,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         except Exception:
             # Never serialize provider exception text; it can contain request or account data.
             if voice_mode == "cartesia":
-                reason = "Cartesia mode requires a Gemini Live model that supports TEXT output"
+                reason = "Cartesia speech services could not be started; verify the Cartesia key, voice ID, and account access"
             else:
                 reason = "Voice session could not be started"
             try:
