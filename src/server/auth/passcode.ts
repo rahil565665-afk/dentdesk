@@ -81,7 +81,7 @@ function recordFailedLogin(req: Request): void {
 export async function login(req: Request, res: Response): Promise<void> {
   assertTrustedOrigin(req);
   checkLoginRate(req);
-  const expected = process.env.DASHBOARD_ADMIN_PASSCODE;
+  const expected = process.env.DASHBOARD_ADMIN_PASSCODE?.trim();
   if (!expected || expected.length < 8) throw new HttpError(503, 'Dashboard passcode authentication is not configured.');
   const candidate = typeof req.body?.passcode === 'string' ? req.body.passcode.slice(0, 128) : '';
   if (!passcodesMatch(candidate, expected)) {
