@@ -10,7 +10,7 @@ The application supports preliminary enquiry intake, firm-approved information a
 
 The CounselDesk dashboard manages one independent Python/Pipecat voice assistant service per law firm. The dashboard uses the Render API to create, inspect, redeploy, and remove each firm's Render service. Each service runs the shared agent source with a firm-specific tenant ID, provider environment, signing key and firm settings. Provider secrets are submitted to the dashboard server and stored only in the appropriate protected provider environment or encrypted firm integration store.
 
-The dashboard stores platform firm metadata in a private Cloudflare D1 control plane. Each firm's Supabase project stores tenant-scoped operational records such as call and consultation metadata. Supabase credentials are encrypted with AES-256-GCM before they are sent to the control plane. The browser and Python voice agent never receive a firm's Supabase secret key. The agent requests only its own firm's non-secret configuration and writes allowed metadata through a short-lived tenant-scoped signed bridge.
+The dashboard stores firm metadata and encrypted integration envelopes in a dedicated platform-owned Supabase project. Each firm's separate Supabase project stores its own call and consultation records. Firm database keys are encrypted with AES-256-GCM before being stored in the platform database. The browser and Python voice agent never receive a firm's Supabase secret key. The agent requests only its own firm's non-secret configuration and writes allowed metadata through a short-lived tenant-scoped signed bridge.
 
 The assistant's configurable context includes the firm's greeting, practice areas, jurisdictions served, approved intake guidance, structured FAQs, IANA timezone, consultation hours, Cal.com selector, Cartesia voice ID and speech-output mode. It can collect preliminary contact details, opposing-party names for a conflict check, urgency and exact caller-stated deadlines, then route the enquiry to the firm. It does not calculate legal deadlines, advise callers how to respond to legal matters, or confirm that a firm has accepted a matter.
 
@@ -45,7 +45,7 @@ Do not test this application with live confidential matter details until the law
 - **Cartesia:** Ink speech recognition and Sonic speech output in Cartesia voice mode.
 - **Cal.com:** optional external consultation calendar. Booking mutations require browser approval.
 - **Supabase:** one dedicated project per firm. Apply the firm schema migration in that firm's project.
-- **Cloudflare D1/Worker:** private platform control plane for firm metadata and encrypted integration envelopes.
+- **Platform Supabase:** dedicated platform-owned database for firm metadata, encrypted integration envelopes and redacted audit events. It is separate from each firm's operational database.
 - **Render:** one Python/Pipecat web service per firm.
 - **Twilio:** credential fields may be retained for future work, but `TWILIO_ENABLED=false`. The app does not call Twilio, configure webhooks, provision phone numbers or transfer telephone calls.
 
@@ -53,17 +53,17 @@ Do not test this application with live confidential matter details until the law
 
 - Node.js 22+ and pnpm 11.25.0 for the dashboard.
 - Python 3.11+ for the voice agent.
-- A Cloudflare account with the D1 control-plane database and Worker deployed.
-- A separate Supabase project for each firm and permission to apply the schema migration.
+- A dedicated platform Supabase project for firm metadata and encrypted integration envelopes.
+- A separate Supabase project for each firm and permission to apply the operational schema migration.
 - A Render account/API key and permission for Render to clone the private GitHub repository.
 - A Gemini API key for conversation reasoning. Cartesia mode additionally requires a Cartesia API key and voice ID; Gemini mode uses Gemini for speech recognition and speech output. Cal.com is optional.
 
-Keep `DASHBOARD_ADMIN_PASSCODE`, signing secrets, Render API keys, control-plane service tokens, encryption keys, Gemini/Cartesia keys, and firm Supabase keys out of source control. Never put a secret in a browser-exposed `NEXT_PUBLIC_*` or `VITE_*` variable.
+Keep `DASHBOARD_ADMIN_PASSCODE`, signing secrets, Render API keys, platform Supabase secret keys, encryption keys, Gemini/Cartesia keys, and firm Supabase keys out of source control. Never put a secret in a browser-exposed `NEXT_PUBLIC_*` or `VITE_*` variable.
 
 ## Local dashboard setup
 
 1. Copy `.env.example` to an untracked `.env`.
-2. Set `DASHBOARD_ADMIN_PASSCODE`, `DASHBOARD_SESSION_SECRET`, `PLATFORM_JWT_SIGNING_SECRET`, `CONTROL_PLANE_API_URL`, `CONTROL_PLANE_SERVICE_TOKEN`, and `TENANT_CREDENTIAL_ENCRYPTION_KEY`. Use separate high-entropy 32-byte keys encoded as 64 hexadecimal characters for the signing and encryption secrets.
+2. Set `DASHBOARD_ADMIN_PASSCODE`, `DASHBOARD_SESSION_SECRET`, `PLATFORM_JWT_SIGNING_SECRET`, `PLATFORM_SUPABASE_URL`, `PLATFORM_SUPABASE_SECRET_KEY`, and `TENANT_CREDENTIAL_ENCRYPTION_KEY`. Use a dedicated platform Supabase project; do not point this setting at a firm's operational database. Use separate high-entropy 32-byte keys encoded as 64 hexadecimal characters for signing and encryption.
 3. Set `APP_PUBLIC_URL=http://localhost:3000`. Configure Render and provider credentials only when testing provisioning.
 4. Install and run:
 
@@ -82,17 +82,26 @@ For each hosted deployment, configure these project environment variables in Ver
 - `DASHBOARD_SESSION_SECRET` — at least 32 random bytes (64 hexadecimal characters recommended); signs dashboard sessions.
 - `PLATFORM_JWT_SIGNING_SECRET` — a separate 32-byte signing secret (64 hexadecimal characters recommended); signs tenant-scoped platform/agent tokens.
 - `APP_PUBLIC_URL` — the exact HTTPS dashboard origin used by the deployment.
-- `CONTROL_PLANE_API_URL`, `CONTROL_PLANE_SERVICE_TOKEN`, and `TENANT_CREDENTIAL_ENCRYPTION_KEY` — the private control-plane endpoint, service token, and tenant-credential encryption key.
+- `PLATFORM_SUPABASE_URL` and `PLATFORM_SUPABASE_SECRET_KEY` — the dedicated platform metadata database and its backend-only secret key.
+- `TENANT_CREDENTIAL_ENCRYPTION_KEY` — 32-byte AES-256-GCM key (64 hex characters) used to encrypt each firm's Supabase credential.
 
-Keep all passcodes, tokens, signing keys and encryption keys as Vercel Secret environment variables. Use distinct production values and a production control-plane deployment/database for a real production rollout; do not expose secrets through `VITE_*` variables or commit them to source control.
+Keep all passcodes, tokens, signing keys and encryption keys as Vercel Secret environment variables. Use a dedicated production platform Supabase project, separate from Preview and every firm's operational database. Do not expose secrets through `VITE_*` variables or commit them to source control.
 
 **After changing an environment variable, create a new deployment in the affected environment.** Existing deployments retain the environment values they were created with. Prefer a new Git-triggered deployment from the production branch when refreshing Production configuration, and confirm that the new deployment is assigned to the production domain.
 
-## Cloudflare control plane
+## Platform Supabase setup
 
-See [control-plane/README.md](control-plane/README.md). It uses a D1 binding named `DB` and a Worker secret named `SERVICE_TOKEN`. All `/v1/*` requests require the server-to-server token. Browser clients and Render voice agents must never receive this token.
+The dashboard requires one dedicated platform Supabase project. It stores only firm metadata, Render service identifiers, role membership, encrypted firm database credentials and redacted audit events. It must not store call transcripts, caller records, appointment details or other firm operational data.
 
-The control-plane database migration is `control-plane/migrations/0001_initial.sql`. Apply it to the intended D1 database before using the dashboard. For production, use a separate production D1 database/Worker and separate production service, encryption and signing secrets. Do not share preview control-plane data or secrets with production.
+Apply the platform migrations in order using the platform project's SQL Editor:
+
+1. `supabase/migrations/202610260001_initial_schema.sql`
+2. `supabase/migrations/202610270002_render_agents.sql`
+3. `supabase/migrations/202612230003_platform_integrations.sql`
+
+Then configure `PLATFORM_SUPABASE_URL` and `PLATFORM_SUPABASE_SECRET_KEY` as protected Vercel environment variables. The platform key must be a backend-only Supabase secret key (or legacy `service_role` key). The dashboard verifies the platform database on `/api/health`; a green health response includes a successful database query.
+
+The old Cloudflare Worker/D1 control plane is no longer used by the application. Do not configure a Worker URL, D1 binding or Worker service token. If an older deployment has data in D1, export and migrate its firm metadata before retiring that database; the current connected Cloudflare account did not expose the previous Worker or D1 database for an automated data transfer.
 
 ## Firm Supabase setup
 
@@ -102,7 +111,7 @@ For each firm, create or select a dedicated Supabase project. In that project's 
 supabase/tenant-migrations/0001_dentdesk_operational_schema.sql
 ```
 
-Then enter the HTTPS Supabase project URL and a service-role/secret key in the firm's onboarding form. The dashboard verifies the schema and encrypts the connection credentials before storing their envelope in the control plane. The key is never sent to the browser bundle or the Python voice agent.
+Then enter the HTTPS Supabase project URL and a service-role/secret key in the firm's onboarding form. The dashboard verifies the schema and encrypts the connection credentials before storing their envelope in the platform database. The key is never sent to the browser bundle or the Python voice agent.
 
 The migration creates firm-scoped operational tables for call logs, conversation-message schema support, consultation metadata and schema versioning. The current voice agent writes metadata-only call and consultation lifecycle records; it does not persist the full transcript. Apply the migration to a fresh, dedicated firm project, and review existing data and policies before applying it to a project that already contains records.
 
@@ -135,9 +144,9 @@ Set `TENANT_ID`, `GEMINI_API_KEY`, `DASHBOARD_ORIGIN`, and `VOICE_TOKEN_SIGNING_
 ## Project structure
 
 - `src/client/` — CounselDesk dashboard, passcode sign-in, firm setup, integrations, call activity and browser voice tester.
-- `src/server/` — API, authentication, Render provisioning, D1 control-plane access, encrypted firm integrations and tenant-scoped agent bridge.
+- `src/server/` — API, authentication, Render provisioning, D1 platform database access, encrypted firm integrations and tenant-scoped agent bridge.
 - `agent/` — Python/FastAPI Pipecat legal-intake agent, Gemini, Cartesia and Cal.com adapter.
-- `control-plane/` — Cloudflare Worker and D1 migration for firm metadata and encrypted integration envelopes.
+- `src/server/integrations/platform-supabase.ts` — central platform Supabase repository.
 - `supabase/tenant-migrations/` — firm-owned Supabase operational schema.
 
 ## Current limitations
