@@ -58,9 +58,9 @@ class CalComClient:
         username = str(username).strip() if username else None
         team_slug = str(team_slug).strip() if team_slug else None
         if bool(event_type_id) == bool(slug):
-            raise CalComError("Configure exactly one Cal.com event type ID or slug in the clinic settings")
+            raise CalComError("Configure exactly one Cal.com event type ID or slug in the firm settings")
         if slug and bool(username) == bool(team_slug):
-            raise CalComError("A slug event type requires exactly one clinic username or team slug")
+            raise CalComError("A slug event type requires exactly one firm username or team slug")
         key = os.getenv("CALCOM_API_KEY", "").strip()
         if not key:
             raise CalComError("Cal.com scheduling is not configured")
@@ -177,7 +177,7 @@ class CalComClient:
             raise CalComError("The Cal.com booking identity is ambiguous")
         return data
 
-    async def require_attendee_identity(self, booking_uid: str, patient_email: str) -> None:
+    async def require_attendee_identity(self, booking_uid: str, attendee_email: str) -> None:
         booking = await self._get_booking(booking_uid)
         attendees = booking.get("attendees")
         if not isinstance(attendees, list) or not attendees:
@@ -185,11 +185,11 @@ class CalComClient:
         matching = False
         for attendee in attendees:
             if isinstance(attendee, dict) and isinstance(attendee.get("email"), str):
-                if attendee["email"].strip().lower() == patient_email:
+                if attendee["email"].strip().lower() == attendee_email:
                     matching = True
                     break
         if not matching:
-            raise CalComError("Patient identity does not match this booking; mutation denied")
+            raise CalComError("Attendee identity does not match this consultation; change denied")
         if booking.get("status") not in {"accepted", "pending"}:
             raise CalComError("This booking cannot be changed in its current status")
 
@@ -199,7 +199,7 @@ class CalComClient:
         body = {
             "start": new_start.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
             "rescheduledBy": email,
-            "reschedulingReason": "Patient requested rescheduling through the dental receptionist",
+            "reschedulingReason": "Prospective client requested rescheduling through the legal intake assistant",
         }
         payload = await self._request(
             "POST", f"/bookings/{booking_uid}/reschedule", version="2026-02-25", json_body=body
