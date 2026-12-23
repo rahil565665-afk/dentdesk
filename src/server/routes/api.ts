@@ -187,6 +187,9 @@ const createTenantSchema = z.object({
   slug: z.string().trim().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80),
   timezone: z.string().trim().min(1).max(80).refine((value) => { try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true; } catch { return false; } }, 'Use a valid IANA time zone.'),
   receptionist_config: z.object({
+    firm_name: z.string().trim().min(1).max(160),
+    practice_areas: z.array(z.string().trim().min(1).max(120)).max(30),
+    jurisdictions: z.array(z.string().trim().min(1).max(120)).max(30),
     greeting: z.string().trim().min(1).max(800),
     knowledge_base: z.string().trim().min(1).max(16000),
     voice_output_mode: z.enum(['native', 'cartesia']).optional(),
@@ -228,7 +231,10 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   await assertRenderReady();
   const origin = dashboardOrigin();
   const receptionistConfig: Record<string, unknown> = {
+    firm_name: input.name,
     clinic_name: input.name,
+    practice_areas: input.receptionist_config.practice_areas,
+    jurisdictions: input.receptionist_config.jurisdictions,
     greeting: input.receptionist_config.greeting,
     knowledge_base: input.receptionist_config.knowledge_base,
     voice_output_mode: input.receptionist_config.voice_output_mode ?? 'native',
@@ -246,7 +252,7 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   const company = await createCompany({
     slug: input.slug,
     name: input.name,
-    businessType: 'water_leak_repair',
+    businessType: 'law_firm',
     timezone: input.timezone,
     receptionistConfig,
   });
@@ -298,7 +304,10 @@ apiRouter.get('/tenants/:tenantId', asyncRoute(async (req, res) => {
 }));
 
 const receptionistConfigSchema = z.object({
+  firm_name: z.string().trim().max(160).optional(),
   clinic_name: z.string().trim().max(120).optional(),
+  practice_areas: z.array(z.string().trim().min(1).max(120)).max(30).optional(),
+  jurisdictions: z.array(z.string().trim().min(1).max(120)).max(30).optional(),
   greeting: z.string().trim().min(1).max(800).optional(),
   knowledge_base: z.string().trim().max(16000).optional(),
   voice_output_mode: z.enum(['native', 'cartesia']).optional(),
@@ -319,7 +328,7 @@ apiRouter.patch('/tenants/:tenantId', asyncRoute(async (req, res) => {
   await requireTenantRole(req, id, ['owner', 'manager']);
   const schema = z.object({
     name: z.string().trim().min(1).max(160).optional(),
-    business_type: z.literal('water_leak_repair').optional(),
+    business_type: z.enum(['law_firm', 'water_leak_repair']).optional(),
     timezone: z.string().trim().min(1).max(80).refine((value) => { try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true; } catch { return false; } }, 'Use a valid IANA time zone.').optional(),
     is_active: z.boolean().optional(),
     receptionist_config: receptionistConfigSchema.optional(),
