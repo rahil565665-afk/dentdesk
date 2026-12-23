@@ -1,5 +1,5 @@
--- Run this migration in each clinic's own Supabase SQL Editor.
--- Patient, transcript, call, and appointment data remains in this project.
+-- Run this migration in each law firm's own Supabase SQL Editor.
+-- Prospective-client contact, call and consultation metadata remains within this firm's project. Avoid storing confidential matter narratives here.
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 CREATE TABLE IF NOT EXISTS public.dentdesk_schema_version (
@@ -59,6 +59,6 @@ ALTER TABLE public.receptionist_appointments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.dentdesk_schema_version ENABLE ROW LEVEL SECURITY;
 
 -- The elevated server key bypasses RLS. No anon/authenticated policy is added:
--- the browser must never access patient data directly.
+-- the browser must never access prospective-client data directly.
 REVOKE ALL ON public.call_logs, public.conversation_messages, public.receptionist_appointments, public.dentdesk_schema_version FROM anon, authenticated;
 GRANT ALL ON public.call_logs, public.conversation_messages, public.receptionist_appointments, public.dentdesk_schema_version TO service_role;

@@ -46,7 +46,7 @@ function dashboardOrigin(): string {
     if (url.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(url.hostname)) throw new Error('origin');
     return url.origin;
   } catch {
-    throw new HttpError(503, 'Set the dashboard HTTPS origin before deploying a clinic agent.');
+    throw new HttpError(503, 'Set the dashboard HTTPS origin before deploying a firm intake assistant.');
   }
 }
 
@@ -96,9 +96,9 @@ const agentAppointmentSchema = z.object({
 apiRouter.get('/agent/clinic-config', asyncRoute(async (req, res) => {
   const id = await assertAgentBridge(req);
   const company = await getCompany(id);
-  if (!company.is_active) throw new HttpError(403, 'This clinic agent is inactive.');
+  if (!company.is_active) throw new HttpError(403, "This firm's intake assistant is inactive.");
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ id: company.id, name: company.name, business_type: company.business_type, timezone: company.timezone, receptionist_config: { ...company.receptionist_config, clinic_name: company.name } });
+  res.json({ id: company.id, name: company.name, firm_name: company.name, business_type: company.business_type, timezone: company.timezone, receptionist_config: { ...company.receptionist_config, firm_name: company.name, clinic_name: company.name } });
 }));
 
 apiRouter.post('/agent/call-logs', asyncRoute(async (req, res) => {
@@ -162,9 +162,9 @@ apiRouter.post('/agent/appointments/reschedule', asyncRoute(async (req, res) => 
 apiRouter.get('/health', (_req, res) => {
   try {
     assertServerConfig();
-    res.json({ ok: true, service: 'dentdesk-dashboard', configurationReady: true });
+    res.json({ ok: true, service: 'counseldesk-dashboard', configurationReady: true });
   } catch {
-    res.status(503).json({ ok: false, service: 'dentdesk-dashboard', configurationReady: false });
+    res.status(503).json({ ok: false, service: 'counseldesk-dashboard', configurationReady: false });
   }
 });
 
@@ -187,6 +187,9 @@ const createTenantSchema = z.object({
   slug: z.string().trim().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80),
   timezone: z.string().trim().min(1).max(80).refine((value) => { try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true; } catch { return false; } }, 'Use a valid IANA time zone.'),
   receptionist_config: z.object({
+    firm_name: z.string().trim().min(1).max(160),
+    practice_areas: z.array(z.string().trim().min(1).max(120)).max(30),
+    jurisdictions: z.array(z.string().trim().min(1).max(120)).max(30),
     greeting: z.string().trim().min(1).max(800),
     knowledge_base: z.string().trim().min(1).max(16000),
     voice_output_mode: z.enum(['native', 'cartesia']).optional(),
@@ -228,7 +231,10 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   await assertRenderReady();
   const origin = dashboardOrigin();
   const receptionistConfig: Record<string, unknown> = {
+    firm_name: input.name,
     clinic_name: input.name,
+    practice_areas: input.receptionist_config.practice_areas,
+    jurisdictions: input.receptionist_config.jurisdictions,
     greeting: input.receptionist_config.greeting,
     knowledge_base: input.receptionist_config.knowledge_base,
     voice_output_mode: input.receptionist_config.voice_output_mode ?? 'native',
@@ -246,7 +252,7 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   const company = await createCompany({
     slug: input.slug,
     name: input.name,
-    businessType: 'water_leak_repair',
+    businessType: 'law_firm',
     timezone: input.timezone,
     receptionistConfig,
   });
@@ -258,7 +264,7 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
     gemini: { configured: true, updatedAt, note: 'Render environment variable present' },
     cartesia: { configured: Boolean(cartesiaApiKey && cartesiaVoiceId), updatedAt, note: cartesiaApiKey && cartesiaVoiceId ? 'Render environment variable and voice ID present' : 'Optional; enter an API key and voice ID to enable Cartesia output' },
     calcom: { configured: Boolean(calcomApiKey) && (hasEventId || (hasEventSlug && Boolean(integration.calcomUsername || integration.calcomTeamSlug))), updatedAt, note: calcomApiKey && (hasEventId || hasEventSlug) ? 'Render environment variable and event selector present' : 'Optional; configure an API key and event selector to enable scheduling' },
-    supabase: { configured: true, updatedAt, note: 'Clinic-owned Supabase project verified and encrypted in the control plane' },
+    supabase: { configured: true, updatedAt, note: 'Firm-owned Supabase project verified and encrypted in the control plane' },
     twilio: { configured: false, note: 'Not connected' },
   };
   try {
@@ -298,7 +304,10 @@ apiRouter.get('/tenants/:tenantId', asyncRoute(async (req, res) => {
 }));
 
 const receptionistConfigSchema = z.object({
+  firm_name: z.string().trim().max(160).optional(),
   clinic_name: z.string().trim().max(120).optional(),
+  practice_areas: z.array(z.string().trim().min(1).max(120)).max(30).optional(),
+  jurisdictions: z.array(z.string().trim().min(1).max(120)).max(30).optional(),
   greeting: z.string().trim().min(1).max(800).optional(),
   knowledge_base: z.string().trim().max(16000).optional(),
   voice_output_mode: z.enum(['native', 'cartesia']).optional(),
@@ -319,7 +328,7 @@ apiRouter.patch('/tenants/:tenantId', asyncRoute(async (req, res) => {
   await requireTenantRole(req, id, ['owner', 'manager']);
   const schema = z.object({
     name: z.string().trim().min(1).max(160).optional(),
-    business_type: z.literal('water_leak_repair').optional(),
+    business_type: z.enum(['law_firm', 'water_leak_repair']).optional(),
     timezone: z.string().trim().min(1).max(80).refine((value) => { try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true; } catch { return false; } }, 'Use a valid IANA time zone.').optional(),
     is_active: z.boolean().optional(),
     receptionist_config: receptionistConfigSchema.optional(),
@@ -353,7 +362,7 @@ apiRouter.delete('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
   const id = tenantId(req);
   await requireTenantRole(req, id, ['owner']);
   await disconnectTenantSupabase(id);
-  res.json({ ok: true, message: 'Clinic Supabase connection disconnected.' });
+  res.json({ ok: true, message: 'Firm Supabase connection disconnected.' });
 }));
 
 apiRouter.get('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => {
@@ -366,7 +375,7 @@ apiRouter.get('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
     cartesia: configuredStatus(company, 'cartesia'),
     calcom: configuredStatus(company, 'calcom'),
     twilio: configuredStatus(company, 'twilio'),
-    supabase: { configured: tenantSupabase.configured, updatedAt: tenantSupabase.lastVerifiedAt, note: tenantSupabase.configured ? `Clinic project ${tenantSupabase.projectRef} · schema v${tenantSupabase.schemaVersion}` : 'Connect this clinic’s own Supabase project.' },
+    supabase: { configured: tenantSupabase.configured, updatedAt: tenantSupabase.lastVerifiedAt, note: tenantSupabase.configured ? `Firm project ${tenantSupabase.projectRef} · schema v${tenantSupabase.schemaVersion}` : 'Connect this firm’s own Supabase project.' },
   };
   res.json({ integrations });
 }));
@@ -389,7 +398,7 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
   await requireTenantRole(req, id, ['owner', 'manager']);
   const input = parseBody(integrationUpdateSchema, req.body);
   const company = await getCompany(id);
-  if (!company.render_service_id) throw new HttpError(409, 'Deploy this clinic agent before updating its service integrations.');
+  if (!company.render_service_id) throw new HttpError(409, "Deploy this firm's intake assistant before updating its integrations.");
   const existingStatus = configuredStatus(company, input.provider);
   const updatedAt = new Date().toISOString();
   let secretChanged = false;
@@ -411,7 +420,7 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
       config.cartesia = { ...cartesia, voice_id: input.voiceId };
     }
     if (!input.apiKey && !input.voiceId) throw new HttpError(400, 'Enter a Cartesia API key or voice ID.');
-    nextStatus = { configured: Boolean(existingStatus.configured || input.apiKey) && Boolean((nestedRecord(config.cartesia)).voice_id), updatedAt, note: 'Credentials stay server-side; voice ID is clinic configuration' };
+    nextStatus = { configured: Boolean(existingStatus.configured || input.apiKey) && Boolean((nestedRecord(config.cartesia)).voice_id), updatedAt, note: 'Credentials stay server-side; voice ID is firm configuration' };
   } else if (input.provider === 'calcom') {
     if (input.apiKey) {
       await setRenderEnvironmentVariable(company.render_service_id, 'CALCOM_API_KEY', input.apiKey);
@@ -437,7 +446,7 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
     nextStatus = {
       configured: Boolean(existingStatus.configured || input.apiKey) && Boolean(resolved.event_type_id || (resolved.event_type_slug && (resolved.username || resolved.team_slug))),
       updatedAt,
-      note: 'Credentials stored server-side; event selector is clinic configuration',
+      note: 'Credentials stored server-side; event selector is firm configuration',
     };
   } else {
     const accountSid = input.accountSid?.trim() ?? '';
@@ -506,7 +515,7 @@ apiRouter.post('/tenants/:tenantId/redeploy', asyncRoute(async (req, res) => {
   const id = tenantId(req);
   await requirePlatformAdmin(req);
   const company = await getCompany(id);
-  if (!company.render_service_id) throw new HttpError(409, 'This clinic has no Render agent to redeploy.');
+  if (!company.render_service_id) throw new HttpError(409, 'This firm has no intake assistant to redeploy.');
   const deepgramApiKey = process.env.DEEPGRAM_API_KEY?.trim();
   if (!deepgramApiKey) throw new HttpError(503, 'Configure DEEPGRAM_API_KEY as a protected dashboard-server secret before redeploying this voice agent.');
   await setRenderEnvironmentVariable(company.render_service_id, 'DEEPGRAM_API_KEY', deepgramApiKey);
@@ -523,7 +532,7 @@ apiRouter.delete('/tenants/:tenantId/agent', asyncRoute(async (req, res) => {
   const id = tenantId(req);
   await requirePlatformAdmin(req);
   const company = await getCompany(id);
-  if (!company.render_service_id) throw new HttpError(409, 'This clinic has no Render agent service to remove.');
+  if (!company.render_service_id) throw new HttpError(409, 'This firm has no intake assistant service to remove.');
   await deleteRenderService(company.render_service_id);
   await updateDeployment(id, {
     render_service_id: null,
@@ -541,7 +550,7 @@ apiRouter.delete('/tenants/:tenantId/agent', asyncRoute(async (req, res) => {
     });
   }
   const updatedCompany = await getCompany(id);
-  res.json({ ok: true, tenant: updatedCompany, message: 'Render service deleted; clinic call and appointment history was preserved.' });
+  res.json({ ok: true, tenant: updatedCompany, message: "Render service deleted; the firm's call and consultation history was preserved." });
 }));
 
 apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => {
@@ -549,8 +558,8 @@ apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => 
   const id = tenantId(req);
   await requireTenantRole(req, id);
   const company = await getCompany(id);
-  if (!company.is_active) throw new HttpError(409, 'This clinic is inactive.');
-  if (!company.render_service_url) throw new HttpError(409, 'This clinic has no deployed voice agent.');
+  if (!company.is_active) throw new HttpError(409, 'This firm is inactive.');
+  if (!company.render_service_url) throw new HttpError(409, 'This firm has no deployed intake assistant.');
   const receptionist = company.receptionist_config ?? {};
   const voiceOutputMode = receptionist.voice_output_mode === 'cartesia' ? 'cartesia' : 'native';
   if (voiceOutputMode === 'cartesia' && !configuredStatus(company, 'cartesia').configured) {

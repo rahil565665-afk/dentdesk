@@ -1,124 +1,132 @@
-# LeakDesk Water Leak Repair Receptionist Console
+# CounselDesk — Legal Intake Assistant
 
-A passcode-protected management dashboard for creating and managing one independent open-source Pipecat water-leak repair receptionist per service business. The browser tester streams microphone audio in real time over a Pipecat WebSocket; Gemini Live native speech is the default, with a longer end-of-speech window to reduce premature replies. Cartesia streaming TTS is an optional clinic setting. The dashboard's structured weekly working-hours schedule is the primary source of repair-visit availability. Cal.com is an optional secondary external booking integration. Each receptionist defaults to Pacific Time (`America/Los_Angeles`) but can use its own IANA timezone, including daylight-saving rules. This is a non-production demo, not a healthcare-compliance certification.
+CounselDesk is a passcode-protected, multi-firm dashboard for configuring and testing a dedicated AI voice-intake assistant for each law firm. It is built with React, Express, Python/FastAPI, and Pipecat. The browser tester streams microphone audio over an authenticated WebSocket; Deepgram handles incoming speech recognition, Gemini handles conversation reasoning and native speech, and Cartesia is an optional voice-output provider.
+
+The application supports preliminary enquiry intake, firm-approved information and FAQs, practice-area and jurisdiction context, consultation scheduling, call activity, integration configuration, and a browser voice-test lab. Each firm receives an independent Render-hosted agent and its own Supabase project. Cal.com is an optional external consultation-calendar integration. Every firm has its own IANA timezone and weekly consultation hours.
+
+**Important legal boundary:** CounselDesk is an intake and scheduling assistant, not a legal adviser or a law firm. It must not provide legal advice, assess legal claims, promise representation, or imply that an attorney-client relationship exists. A firm's authorized staff must complete conflict screening and the firm's written engagement process before accepting representation. Callers should provide only basic contact details, the names required for conflict checks, and a high-level matter description. They must not be encouraged to share confidential or highly sensitive information before the firm's screening and engagement process. This demo is not legal-practice compliance certification and must be reviewed by the law firm before use with real enquiries.
 
 ## What the application does
 
-The dashboard uses the Render API to create, inspect, redeploy, and remove a separate Python/Pipecat Free Web Service for each clinic. Each service runs the same agent source with its own tenant ID, provider environment, and clinic-specific settings. A clinic's provider keys are sent from the dashboard server to that clinic's Render environment. The browser never receives saved key values, and Supabase stores only configuration and integration-status metadata—not provider secrets.
+The CounselDesk dashboard manages one independent Python/Pipecat voice assistant service per law firm. The dashboard uses the Render API to create, inspect, redeploy, and remove each firm's Render service. Each service runs the shared agent source with a firm-specific tenant ID, provider environment, signing key and firm settings. Provider secrets are submitted to the dashboard server and stored only in the appropriate protected provider environment or encrypted firm integration store.
 
-Receptionist settings include an opening greeting, reference/knowledge text, structured FAQs, a per-business IANA time zone, structured weekly working hours, optional Cal.com selector, Cartesia voice ID, and speech-output mode. The schedule is configured in the dashboard during creation and remains editable in Business setup. This starter does not parse uploaded documents or implement embeddings/vector search. The dashboard shows integration state, service/deploy status, recent browser calls, and app-level usage such as call duration, bookings, and escalations; it does not report provider billing.
+The dashboard stores platform firm metadata in a private Cloudflare D1 control plane. Each firm's Supabase project stores tenant-scoped operational records such as call and consultation metadata. Supabase credentials are encrypted with AES-256-GCM before they are sent to the control plane. The browser and Python voice agent never receive a firm's Supabase secret key. The agent requests only its own firm's non-secret configuration and writes allowed metadata through a short-lived tenant-scoped signed bridge.
 
-Twilio fields accept Account SID, Auth Token, and an E.164 phone number. Values may be saved to the clinic Render environment, but `TWILIO_ENABLED` remains `false`: the app makes no Twilio API calls, creates no phone webhook, provisions no number, and does not route phone calls. A browser-test handoff is a logged escalation event, not a phone transfer.
+The assistant's configurable context includes the firm's greeting, practice areas, jurisdictions served, approved intake guidance, structured FAQs, IANA timezone, consultation hours, Cal.com selector, Cartesia voice ID and speech-output mode. It can collect preliminary contact details, opposing-party names for a conflict check, urgency and exact caller-stated deadlines, then route the enquiry to the firm. It does not calculate legal deadlines, advise callers how to respond to legal matters, or confirm that a firm has accepted a matter.
 
-## Render Free behavior and limits
+Call audio is streamed live to the configured speech/AI providers. Raw audio and the full conversation transcript are not stored persistently by this starter. The live transcript is displayed in the browser session only. The dashboard records metadata-only call events and consultation lifecycle data. Review retention, notice, consent, data residency, access controls and professional-conduct requirements with the firm's counsel before use.
 
-Render Free services can sleep after inactivity, and the first request may wait for a cold start. The voice tester runs a visible, bounded `/health` wake-up only after the user presses **Start browser test**. There is no background uptime pinger or scheduled keepalive. A 25-second application heartbeat runs only while the browser call is connected; a Render restart can still disconnect the call. The dashboard itself can also have a cold start if hosted on Render Free.
+## Legal intake safeguards
 
-Pipecat is the open-source Python framework; it does not require Pipecat Cloud or a Pipecat API key. Gemini, Cartesia, Cal.com, Supabase and Render each have separate credentials and usage policies. Render Free is suitable only for this evaluation demo. The browser WebSocket transport is not load-tested production telephony/WebRTC and the initial agent process permits one active browser session at a time.
+- The assistant must clearly remain an administrative intake assistant and must not provide legal advice, legal opinions, strategy, predictions or interpretations of law.
+- Before asking for a matter narrative, it asks for the prospective client's name and the names of opposing parties, related entities and other key people required for conflict screening.
+- It requests only a high-level, non-confidential summary before conflict screening. It should pause callers who begin sharing sensitive details and explain that the firm's staff must complete its screening and engagement process.
+- It does not claim the call is privileged, confidential, or sufficient to create an attorney-client relationship.
+- It captures exact dates and urgency as stated by callers, but does not calculate deadlines or promise the firm can meet them. Imminent deadlines are escalated to human staff.
+- Consultation bookings, reschedules and cancellations require the browser user to approve the exact calendar action. A successful booking does not mean the firm has accepted representation.
+- Human escalation in this browser demo is a visible handoff event only; it does not place a telephone call.
+
+Do not test this application with live confidential matter details until the law firm has approved the intake script, privacy notice, conflict-check workflow, data handling and required professional safeguards.
+
+## Voice and consultation behavior
+
+- Deepgram Flux handles incoming speech recognition and end-of-turn detection.
+- Gemini handles the conversation and the default native speech-output mode.
+- Cartesia streaming TTS is optional and requires a configured Cartesia API key and voice ID.
+- The firm's weekly hours and IANA timezone are used as scheduling constraints. When Cal.com is configured, availability comes from the connected event type/calendar; only returned slots may be offered. Without a calendar connection, the assistant may collect a preferred callback window but must not claim a consultation is booked.
+- Cal.com needs a numeric event type ID, or an event slug plus exactly one firm username or team slug.
+- Existing consultation changes require an attendee-email match and browser approval of the exact change.
+- The browser voice tester permits one active session per agent process in this evaluation demo. It is not production-grade telephone, WebRTC, call recording or load-tested infrastructure.
+
+## Integrations
+
+- **Gemini:** conversation reasoning and native speech output.
+- **Deepgram:** incoming speech recognition. Configure `DEEPGRAM_API_KEY` as a protected dashboard-server secret; it is copied into each firm agent at creation.
+- **Cartesia:** optional streaming text-to-speech.
+- **Cal.com:** optional external consultation calendar. Booking mutations require browser approval.
+- **Supabase:** one dedicated project per firm. Apply the firm schema migration in that firm's project.
+- **Cloudflare D1/Worker:** private platform control plane for firm metadata and encrypted integration envelopes.
+- **Render:** one Python/Pipecat web service per firm.
+- **Twilio:** credential fields may be retained for future work, but `TWILIO_ENABLED=false`. The app does not call Twilio, configure webhooks, provision phone numbers or transfer telephone calls.
 
 ## Prerequisites
 
-- Node.js 22+ and pnpm 11.25.0 for the dashboard; Python 3.11+ for the agent.
-- A Supabase project and permission to apply its schema migrations.
-- A Render account/API key and a private Git repository that Render can access. The repository must contain both the dashboard and `agent/` directory.
-- A Gemini API key and a Deepgram API key for voice conversation. Configure `DEEPGRAM_API_KEY` as a protected secret in the dashboard server environment; provisioning copies it into each clinic's isolated agent service. Cartesia API key and voice ID are needed to use Cartesia mode. Cal.com API key and an event selector are optional and are required only to finalize bookings through an external Cal.com calendar.
+- Node.js 22+ and pnpm 11.25.0 for the dashboard.
+- Python 3.11+ for the voice agent.
+- A Cloudflare account with the D1 control-plane database and Worker deployed.
+- A separate Supabase project for each firm and permission to apply the schema migration.
+- A Render account/API key and permission for Render to clone the private GitHub repository.
+- Gemini and Deepgram API keys. Cartesia and Cal.com are optional.
 
-The Render API key can create services and set their environment variables. Keep it in protected server configuration only. Do not place it in browser code, Supabase, `.env.example`, or source control. The project does not need a separate generated “copy key”: the dashboard uses the Render API key server-side to provision each service.
+Keep `DASHBOARD_ADMIN_PASSCODE`, signing secrets, Render API keys, control-plane service tokens, encryption keys, Gemini/Deepgram keys, and firm Supabase keys out of source control. Never put a secret in a browser-exposed `NEXT_PUBLIC_*` or `VITE_*` variable.
 
 ## Local dashboard setup
 
-1. Copy `.env.example` to an untracked `.env`. Set local values for `DASHBOARD_ADMIN_PASSCODE`, `DASHBOARD_SESSION_SECRET`, `APP_PUBLIC_URL`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, and any optional Render/provider defaults. For the stable session secret use 64 hexadecimal characters generated from 32 cryptographically random bytes. Do not commit `.env`.
-2. Install dependencies and run the development dashboard:
+1. Copy `.env.example` to an untracked `.env`.
+2. Set `DASHBOARD_ADMIN_PASSCODE`, `DASHBOARD_SESSION_SECRET`, `PLATFORM_JWT_SIGNING_SECRET`, `CONTROL_PLANE_API_URL`, `CONTROL_PLANE_SERVICE_TOKEN`, and `TENANT_CREDENTIAL_ENCRYPTION_KEY`. Use separate high-entropy 32-byte keys encoded as 64 hexadecimal characters for the signing and encryption secrets.
+3. Set `APP_PUBLIC_URL=http://localhost:3000`. Configure Render and provider credentials only when testing provisioning.
+4. Install and run:
 
    ```bash
    pnpm install --frozen-lockfile
    pnpm dev
    ```
 
-   The Vite client listens on `http://localhost:3000`; the Express API listens on port `3001`. Use `pnpm build` for the production client build. The local browser API requests use same-origin relative paths.
+The Vite client listens on `http://localhost:3000`; the Express API listens on port `3001`. Use `pnpm build` for the production client build.
 
-## Deploy the dashboard to Render
+## Cloudflare control plane
 
-The source for this project is in a **private** GitHub repository. Render must be authorized to read it; do not make the repository public. Set `RENDER_REPO_URL` to `https://github.com/owner/repository` without a trailing `.git` suffix and set the branch separately. Create a Node Web Service from the repository root with the Free plan for this demo and these commands:
+See [control-plane/README.md](control-plane/README.md). It uses a D1 binding named `DB` and a Worker secret named `SERVICE_TOKEN`. All `/v1/*` requests require the server-to-server token. Browser clients and Render voice agents must never receive this token.
 
-This is a one-time account connection: sign in to Render, open [Account Security](https://dashboard.render.com/u/settings#account-security), choose **Add credential** under **Git Deployment Credentials**, and connect GitHub. When asked which repositories Render can access, select only `rahil565665-afk/dentdesk` if that option is available. A Render API key can manage Render resources, but it does not grant Render permission to clone a private GitHub repository.
+The control-plane database migration is `control-plane/migrations/0001_initial.sql`. Apply it to the intended D1 database before using the dashboard. For production, use a separate production D1 database/Worker and separate production service, encryption and signing secrets. Do not share preview control-plane data or secrets with production.
+
+## Firm Supabase setup
+
+For each firm, create or select a dedicated Supabase project. In that project's SQL Editor, run:
 
 ```text
-Build: corepack enable && pnpm install --frozen-lockfile --prod=false && pnpm build && pnpm prune --prod
-Start: pnpm start
+supabase/tenant-migrations/0001_dentdesk_operational_schema.sql
 ```
 
-Set the protected dashboard service environment variables from `.env.example`. At minimum the hosted dashboard needs `DASHBOARD_ADMIN_PASSCODE`, a stable 64-hex `DASHBOARD_SESSION_SECRET`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `RENDER_API_KEY`, and `DEEPGRAM_API_KEY`. Set `APP_PUBLIC_URL` to the exact public HTTPS origin once Render assigns it. To enable clinic service creation, also set `RENDER_REPO_URL` to the private repository URL, `RENDER_BRANCH`, and an allowed `RENDER_REGION`; optionally specify `RENDER_OWNER_ID` if the Render key can access more than one workspace. Provider defaults in the dashboard environment are optional—the clinic GUI can receive each clinic's keys directly.
+Then enter the HTTPS Supabase project URL and a service-role/secret key in the firm's onboarding form. The dashboard verifies the schema and encrypts the connection credentials before storing their envelope in the control plane. The key is never sent to the browser bundle or the Python voice agent.
 
-The Render API returned HTTP 402 saying payment information is required before it can create the dashboard service. No service was created. The account owner must review Render's billing page and add payment details if they choose to proceed; keep the selected service plan set to Free and review any billing terms before confirming. Do not send payment details in chat.
+The migration creates firm-scoped operational tables for call logs, conversation-message schema support, consultation metadata and schema versioning. The current voice agent writes metadata-only call and consultation lifecycle records; it does not persist the full transcript. Apply the migration to a fresh, dedicated firm project, and review existing data and policies before applying it to a project that already contains records.
 
-The management server must retain its Render API key, Supabase secret and passcode outside source control. Never store them in a SQL migration, seed file, browser bundle, build argument, or public repository. The Dashboard starts without the external service setup, but Render provisioning requires a reachable private repository and valid Render workspace configuration.
+## Render provisioning
+
+The dashboard needs these protected server-side variables to create firm agents:
+
+- `RENDER_API_KEY`
+- `RENDER_REPO_URL` pointing to the private CounselDesk repository
+- `RENDER_BRANCH` (normally `main`)
+- `RENDER_REGION`
+- `DEEPGRAM_API_KEY`
+
+You may also configure `RENDER_OWNER_ID` when the Render API key can access more than one workspace. Gemini may be provided in the firm's onboarding form or as a protected server default. Cartesia and Cal.com keys may be supplied per firm. Render must be authorized to clone the private repository through its Git provider integration; a Render API key alone does not grant GitHub repository access.
+
+Render Free services may sleep after inactivity. The dashboard wakes an agent only when a user explicitly starts a browser voice test. There is no background keepalive. A Render restart can disconnect an active WebSocket session.
 
 ## Run the Pipecat agent locally
 
-From `agent/`, create an isolated environment and install the pinned packages:
+From `agent/`:
 
 ```bash
-cd agent
 python3 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
 ```
 
-Fill local-only values for `TENANT_ID`, `GEMINI_API_KEY`, `DEEPGRAM_API_KEY`, `DASHBOARD_ORIGIN`, and `VOICE_TOKEN_SIGNING_SECRET`. For a local agent authorized by the local dashboard, derive the 64-hex per-tenant signing secret from the same 64-hex `DASHBOARD_SESSION_SECRET` and tenant UUID:
-
-The Python service does not load `.env` files automatically. Load the dashboard's root `.env` (for the shared session secret) and then `agent/.env` into your shell before deriving the signing key and starting the agent:
-
-```bash
-set -a
-. ../.env
-. ./.env
-set +a
-```
-
-```bash
-export TENANT_ID=00000000-0000-4000-8000-000000000001
-export VOICE_TOKEN_SIGNING_SECRET="$(node --input-type=module -e "import {hkdfSync} from 'node:crypto'; const tenant=process.env.TENANT_ID; console.log(Buffer.from(hkdfSync('sha256', Buffer.from(process.env.DASHBOARD_SESSION_SECRET, 'hex'), Buffer.from('dentdesk-voice:'+tenant), Buffer.from('dentdesk-voice-session-v1'), 32)).toString('hex'))")"
-```
-
-Set `CARTESIA_API_KEY` if the receptionist selects Cartesia mode. Set `CALCOM_API_KEY` plus a valid event selector only if external Cal.com booking is desired; availability itself is calculated from the dashboard's weekly working hours. The service honors Render's `PORT` and defaults to `10000`. Its `/health` route is an unauthenticated liveness check; `/ws` requires the dashboard's short-lived tenant-scoped voice token and the exact configured dashboard origin. Never commit `.env` or signing keys.
-
-## Supabase migrations
-
-Review and apply these files in order to the intended Supabase project:
-
-1. `supabase/migrations/202610260001_initial_schema.sql`
-2. `supabase/migrations/202610270002_render_agents.sql`
-
-The configured Supabase project already contains an older, empty `public.appointments` table linked to a `clients` table. These migrations leave both legacy tables untouched; the receptionist application writes bookings to the separate `public.receptionist_appointments` table.
-
-They are not automatically applied by the application. Back up and inspect the target project before running schema changes if it already contains data. The dashboard uses the Supabase secret key server-side and checks tenant ownership. Clinic agents do not receive the Supabase key; each uses a short-lived signed dashboard bridge to fetch only its assigned clinic's configuration and write call/appointment lifecycle metadata.
-
-The agent does not store raw audio, caller transcripts, caller identity, or full conversation history. The live transcript is displayed in the browser session only. Appointment records may include attendee name and email, and call logs include session metadata. Audio is streamed to the configured voice/AI provider and appointment actions are sent to Cal.com. Establish consent, retention and privacy controls before any real use; do not test with real patient data.
-
-## Voice and appointment behavior
-
-- **Gemini Live native speech** is the default real-time mode.
-- **Cartesia streaming TTS** uses a configured voice ID and Gemini Live text output. Support varies by Gemini model; if the selected model cannot provide text output, the voice session reports an error instead of silently switching modes.
-- Availability is generated from the weekly working hours saved in the dashboard, using that receptionist's configured IANA timezone. Repair slots are 60 minutes and begin every 30 minutes within enabled business hours. Booking, rescheduling and cancellation require browser approval of the exact proposed change. Rescheduling/cancellation also require the supplied attendee email to match the existing Cal.com booking. This is a basic match only, not a clinic-approved identity-verification procedure.
-- Human escalation creates a browser event and call-log flag only. No telephone transfer occurs.
-- Cal.com is an optional external booking adapter. It needs either a numeric event type ID or an event slug plus exactly one owner username or team slug. Without Cal.com, the receptionist can still calculate and offer times from dashboard working hours, but cannot finalize an external calendar booking.
+Set `TENANT_ID`, `GEMINI_API_KEY`, `DEEPGRAM_API_KEY`, `DASHBOARD_ORIGIN`, and `VOICE_TOKEN_SIGNING_SECRET`. The agent does not need a Supabase URL or Supabase secret key. The dashboard gives it a short-lived, tenant-scoped signed bridge token.
 
 ## Project structure
 
-- `src/client/` — passcode sign-in, clinic console, settings, integration forms, call activity, and live voice tester.
-- `src/server/` — dashboard API, session protection, Render provisioning, Supabase repositories, and tenant-scoped agent bridge.
-- `agent/` — isolated Python Pipecat service, Gemini Live tools, optional Cartesia mode, Cal.com adapter, and signed dashboard bridge client.
-- `supabase/migrations/` — initial schema and additive Render service metadata migration.
-- `docs/` — provider research and architecture constraints.
+- `src/client/` — CounselDesk dashboard, passcode sign-in, firm setup, integrations, call activity and browser voice tester.
+- `src/server/` — API, authentication, Render provisioning, D1 control-plane access, encrypted firm integrations and tenant-scoped agent bridge.
+- `agent/` — Python/FastAPI Pipecat legal-intake agent, Gemini, Deepgram, optional Cartesia and Cal.com adapter.
+- `control-plane/` — Cloudflare Worker and D1 migration for firm metadata and encrypted integration envelopes.
+- `supabase/tenant-migrations/` — firm-owned Supabase operational schema.
 
-## References
+## Current limitations
 
-- [Pipecat FastAPI WebSocket server transport](https://docs.pipecat.ai/api-reference/server/services/transport/websocket-server)
-- [Pipecat JavaScript WebSocket transport](https://docs.pipecat.ai/api-reference/client/js/transports/websocket)
-- [Pipecat Gemini Live](https://docs.pipecat.ai/api-reference/server/services/s2s/gemini-live)
-- [Pipecat Cartesia TTS](https://docs.pipecat.ai/api-reference/server/services/tts/cartesia)
-- [Render Free services](https://render.com/docs/free)
-- [Render API: create service](https://api-docs.render.com/reference/create-service)
-- [Cal.com API v2](https://cal.com/docs/api-reference/v2/introduction)
+CounselDesk is an evaluation starter, not a law-practice management system, case-management platform, secure document portal, conflict-check engine, legal research tool or compliance certification. It does not automatically validate a firm's authority to practise in a jurisdiction. It does not persist full voice transcripts or raw audio. Phone transfer/telephony is not implemented. Only one active browser voice session per agent process is supported. Test end-to-end access, isolation, retention and recovery before any real-world use.

@@ -1,6 +1,6 @@
 """Tenant-scoped data bridge for independently deployed Pipecat agents.
 
-Clinic containers never receive the central Supabase secret key. Each uses a
+Firm agent containers never receive the central Supabase secret key. Each uses a
 short-lived HS256 token signed with its own tenant-specific key to call only the
 matching dashboard bridge endpoints.
 """
@@ -67,7 +67,7 @@ async def _bridge_request(method: str, path: str, payload: dict[str, Any] | None
     except httpx.RequestError:
         raise TenantConfigError("The dashboard data bridge could not be reached") from None
     if response.status_code < 200 or response.status_code >= 300:
-        raise TenantConfigError("The dashboard rejected the tenant-scoped data request")
+        raise TenantConfigError("The dashboard rejected the firm-scoped data request")
     if not response.content:
         return None
     try:
@@ -121,12 +121,29 @@ def normalize_company_row(row: dict[str, Any], tenant_id: str) -> dict[str, Any]
             answer = text(item.get("answer"), 2000)
             if question and answer:
                 faqs.append({"question": question, "answer": answer})
+    def text_list(value: Any, *, max_items: int = 30, max_len: int = 120) -> list[str]:
+        if not isinstance(value, list):
+            return []
+        result: list[str] = []
+        seen: set[str] = set()
+        for item in value[:max_items]:
+            cleaned = text(item, max_len)
+            if cleaned and cleaned.casefold() not in seen:
+                result.append(cleaned)
+                seen.add(cleaned.casefold())
+        return result
+
+    firm_name = text(raw.get("firm_name"), 160) or text(row.get("name"), 160)
+
     return {
         "tenant_id": tenant_id,
+        "firm_name": firm_name,
         "clinic_name": text(raw.get("clinic_name"), 120),
         "business_name": text(row.get("name"), 160),
-        "business_type": text(row.get("business_type"), 80),
-        "timezone": text(row.get("timezone"), 80) or "America/Los_Angeles",
+        "business_type": "law_firm" if text(row.get("business_type"), 80) in {"law_firm", "water_leak_repair"} else text(row.get("business_type"), 80),
+        "practice_areas": text_list(raw.get("practice_areas")),
+        "jurisdictions": text_list(raw.get("jurisdictions")),
+        "timezone": text(row.get("timezone"), 80) or "America/New_York",
         "working_hours": working_hours,
         "greeting": text(raw.get("greeting"), 500),
         "knowledge": text(raw.get("knowledge_base"), 8000),
@@ -140,10 +157,10 @@ async def load_company_config(tenant_id: str) -> dict[str, Any]:
     """Fetch one clinic's non-secret receptionist config through the signed bridge."""
     configured_id, _, _ = _bridge_settings()
     if configured_id != tenant_id:
-        raise TenantConfigError("This agent cannot read another clinic's configuration")
+        raise TenantConfigError("This firm agent cannot read another firm's configuration")
     row = await _bridge_request("GET", "/api/agent/clinic-config")
     if not isinstance(row, dict):
-        raise TenantConfigError("The dashboard returned invalid clinic configuration")
+        raise TenantConfigError("The dashboard returned invalid firm configuration")
     return normalize_company_row(row, tenant_id)
 
 
@@ -179,7 +196,7 @@ async def record_appointment(payload: dict[str, Any]) -> bool:
         await _bridge_request("POST", "/api/agent/appointments", payload)
         return True
     except Exception as exc:
-        # Keep patient data, provider responses and credentials out of logs.
+        # Keep prospective-client data, provider responses and credentials out of logs.
         logging.getLogger("voice.supabase").error(
             "Appointment persistence failed (%s)", type(exc).__name__
         )
@@ -187,7 +204,7 @@ async def record_appointment(payload: dict[str, Any]) -> bool:
 
 
 async def update_appointment(booking_uid: str, status: str) -> bool:
-    """Update a known booking state for this agent's clinic only."""
+    """Update a known booking state for this agent's firm only."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{6,128}", booking_uid):
         return False
     try:
