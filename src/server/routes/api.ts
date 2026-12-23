@@ -31,7 +31,7 @@ import {
   triggerRenderDeploy,
 } from '../integrations/render.js';
 import { assertServerConfig, voiceTokenSigningKeyHex } from '../config.js';
-import { connectTenantSupabase, disconnectTenantSupabase, getTenantSupabaseStatus } from '../integrations/tenant-supabase.js';
+import { connectTenantSupabase, disconnectTenantSupabase, getTenantSupabaseStatus, syncTenantMetadata } from '../integrations/tenant-supabase.js';
 
 export const apiRouter = Router();
 
@@ -253,7 +253,6 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
       team_slug: integration.calcomTeamSlug || null,
     },
   };
-  await assertRenderReady();
   const existing = await getCompanyBySlug(input.slug);
   if (existing?.render_service_id) {
     throw new HttpError(409, 'A receptionist already exists for this firm slug. Open the existing firm workspace instead of creating a duplicate.');
