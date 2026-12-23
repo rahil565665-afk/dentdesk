@@ -20,7 +20,9 @@ export default function dispatchApiRequest(req: Request, res: Response): void {
   // /api/tenants. That rewrite can arrive as "tenants/" (or with a leading
   // slash), so trim only the outer separators while still rejecting empty
   // internal segments and path traversal.
-  const route = routeValue.replace(/^\\/+|\\/+$/g, '');
+  let route = routeValue;
+  while (route.startsWith('/')) route = route.slice(1);
+  while (route.endsWith('/')) route = route.slice(0, -1);
   const segments = route.split('/');
   if (
     !route ||
