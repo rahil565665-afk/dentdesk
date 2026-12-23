@@ -23,7 +23,8 @@ from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
 from pipecat.serializers.protobuf import ProtobufFrameSerializer
-from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
+from pipecat.services.cartesia.turns.stt import CartesiaTurnsSTTService
+from pipecat.services.google.gemini_live.stt import GeminiSTTService
 from pipecat.services.google.llm import GoogleLLMService
 from pipecat.services.google.tts import GeminiTTSService
 from pipecat.services.llm_service import FunctionCallParams
@@ -304,18 +305,21 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
     """Build and run one Pipecat pipeline on an already authorized socket."""
     tenant_id = os.getenv("TENANT_ID", "").strip()
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
-    deepgram_key = os.getenv("DEEPGRAM_API_KEY", "").strip()
+    cartesia_key = os.getenv("CARTESIA_API_KEY", "").strip()
     try:
         clinic = await load_company_config(tenant_id)
     except TenantConfigError:
         await websocket.close(code=1011, reason="Firm configuration is unavailable")
         return False
-    if not gemini_key or not deepgram_key:
-        await websocket.close(code=1011, reason="Voice service is not configured; GEMINI_API_KEY and DEEPGRAM_API_KEY are required")
+    if not gemini_key:
+        await websocket.close(code=1011, reason="Voice service is not configured; add a Gemini API key in firm integrations")
         return False
 
     if mode not in {"native", "cartesia"}:
-        await websocket.close(code=1011, reason="Unsupported voice output mode")
+        await websocket.close(code=1011, reason="Unsupported speech provider")
+        return False
+    if mode == "cartesia" and (not cartesia_key or not clinic.get("cartesia_voice_id")):
+        await websocket.close(code=1011, reason="Cartesia speech requires an API key and a configured voice ID")
         return False
 
     gate = ApprovalGate()
@@ -607,53 +611,34 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
     tools = ToolsSchema(standard_tools=schemas)
     system_instruction = _legal_intake_prompt_context(clinic)
 
-    # Deepgram Flux handles incoming speech recognition and end-of-turn detection.
-    stt = DeepgramFluxSTTService(
-        api_key=deepgram_key,
-        settings=DeepgramFluxSTTService.Settings(
-            model="flux-general-en",
-            eot_threshold=0.8,
-            # Let Flux own turn boundaries, but don't let its low-latency start-of-turn
-            # interrupt cancel an in-flight LLM/TTS response (notably on speaker echo).
-            # The longer timeout also tolerates natural pauses inside caller sentences.
-            eot_timeout_ms=9000,
-            keyterm=[
-                "CounselDesk", "law firm", "attorney", "lawyer", "legal matter", "court date",
-                "filing deadline", "jurisdiction", "consultation", "conflict check",
-                "practice area", "opposing party", "case intake",
-            ],
-        ),
-        should_interrupt=False,
-        watchdog_min_timeout=1.0,
-    )
-
-    # Safe diagnostics: never log transcript text, caller audio, credentials, or PII.
-    @stt.event_handler("on_connected")
-    async def on_deepgram_connected(*_args: Any) -> None:
-        logging.getLogger("voice.stt").info("Deepgram Flux stream connected")
-
-    @stt.event_handler("on_disconnected")
-    async def on_deepgram_disconnected(*_args: Any) -> None:
-        logging.getLogger("voice.stt").warning("Deepgram Flux stream disconnected")
-
-    @stt.event_handler("on_connection_error")
-    async def on_deepgram_connection_error(*args: Any) -> None:
-        error = args[-1] if args else None
-        logging.getLogger("voice.stt").error(
-            "Deepgram Flux connection error (%s)",
-            type(error).__name__ if error is not None else "unknown",
+    if mode == "cartesia":
+        # Cartesia Ink handles transcription and server-side turn detection.
+        stt = CartesiaTurnsSTTService(
+            api_key=cartesia_key,
+            settings=CartesiaTurnsSTTService.Settings(
+                keyterm=[
+                    "CounselDesk", "law firm", "attorney", "lawyer", "legal matter", "court date",
+                    "filing deadline", "jurisdiction", "consultation", "conflict check",
+                    "practice area", "opposing party", "case intake",
+                ],
+            ),
+            watchdog_min_timeout=1.0,
         )
-
-    @stt.event_handler("on_start_of_turn")
-    async def on_deepgram_start_of_turn(*_args: Any) -> None:
-        logging.getLogger("voice.stt").debug("Deepgram detected caller speech")
-
-    @stt.event_handler("on_end_of_turn")
-    async def on_deepgram_end_of_turn(_service: Any, transcript: str) -> None:
-        logging.getLogger("voice.stt").info(
-            "Deepgram finalized caller turn (%d characters)",
-            len(transcript or ""),
+        logging.getLogger("voice.stt").info("Cartesia Ink speech recognition selected")
+    else:
+        # Gemini transcription uses the same Google AI key as conversation and speech output.
+        stt = GeminiSTTService(
+            api_key=gemini_key,
+            settings=GeminiSTTService.Settings(
+                model=os.getenv("GEMINI_STT_MODEL", "gemini-3.5-transcribe-live"),
+                adaptation_phrases=[
+                    "CounselDesk", "law firm", "attorney", "lawyer", "legal matter", "court date",
+                    "filing deadline", "jurisdiction", "consultation", "conflict check",
+                    "practice area", "opposing party", "case intake",
+                ],
+            ),
         )
+        logging.getLogger("voice.stt").info("Gemini speech recognition selected")
 
     llm = GoogleLLMService(
         api_key=gemini_key,
@@ -674,11 +659,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             ),
         )
     else:
-        cartesia_key = os.getenv("CARTESIA_API_KEY", "").strip()
         voice_id = clinic.get("cartesia_voice_id", "").strip()
-        if not cartesia_key or not voice_id:
-            await websocket.close(code=1011, reason="Cartesia mode requires CARTESIA_API_KEY and CARTESIA_VOICE_ID")
-            return False
         from pipecat.services.cartesia.tts import CartesiaTTSService
 
         tts = CartesiaTTSService(
@@ -753,7 +734,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         except Exception:
             # Never serialize provider exception text; it can contain request or account data.
             if voice_mode == "cartesia":
-                reason = "Cartesia mode requires a Gemini Live model that supports TEXT output"
+                reason = "Cartesia speech services could not be started; verify the Cartesia key, voice ID, and account access"
             else:
                 reason = "Voice session could not be started"
             try:

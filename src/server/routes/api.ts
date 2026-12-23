@@ -8,6 +8,7 @@ import {
   createCompany,
   createCallLog,
   getCompany,
+  getCompanyBySlug,
   getUsageSummary,
   listCompanies,
   listRecentCalls,
@@ -214,14 +215,17 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   const input = parseBody(createTenantSchema, req.body);
   const integration = input.integrations;
   const geminiApiKey = integration.geminiApiKey || process.env.GEMINI_API_KEY?.trim() || '';
-  const deepgramApiKey = process.env.DEEPGRAM_API_KEY?.trim() || '';
   const cartesiaApiKey = integration.cartesiaApiKey || process.env.CARTESIA_API_KEY?.trim() || '';
   const cartesiaVoiceId = integration.cartesiaVoiceId || process.env.CARTESIA_VOICE_ID?.trim() || '';
   const calcomApiKey = integration.calcomApiKey || process.env.CALCOM_API_KEY?.trim() || '';
+  const voiceOutputMode = input.receptionist_config.voice_output_mode ?? 'cartesia';
   const supabaseUrl = integration.supabaseUrl;
   const supabaseSecretKey = integration.supabaseSecretKey;
-  if (!geminiApiKey || !deepgramApiKey) {
-    throw new HttpError(400, 'Gemini and Deepgram API keys are required. Enter Gemini in the form and configure DEEPGRAM_API_KEY as a protected dashboard-server secret.');
+  if (!geminiApiKey) {
+    throw new HttpError(400, 'A Gemini API key is required for conversation reasoning. Enter it for this firm or configure GEMINI_API_KEY as a protected dashboard-server default.');
+  }
+  if (voiceOutputMode === 'cartesia' && (!cartesiaApiKey || !cartesiaVoiceId)) {
+    throw new HttpError(400, 'Cartesia mode requires both a Cartesia API key and a Cartesia voice ID. Enter both for this firm or configure protected CARTESIA_API_KEY and CARTESIA_VOICE_ID server defaults.');
   }
   const hasEventId = integration.calcomEventTypeId !== null;
   const hasEventSlug = Boolean(integration.calcomEventTypeSlug);
@@ -237,7 +241,7 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
     jurisdictions: input.receptionist_config.jurisdictions,
     greeting: input.receptionist_config.greeting,
     knowledge_base: input.receptionist_config.knowledge_base,
-    voice_output_mode: input.receptionist_config.voice_output_mode ?? 'native',
+    voice_output_mode: voiceOutputMode,
     working_hours: input.receptionist_config.working_hours ?? {},
     faqs: [],
     transfer_enabled: true,
@@ -249,32 +253,45 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
       team_slug: integration.calcomTeamSlug || null,
     },
   };
-  const company = await createCompany({
-    slug: input.slug,
-    name: input.name,
-    businessType: 'law_firm',
-    timezone: input.timezone,
-    receptionistConfig,
-  });
-  await syncTenantMetadata(company);
-  await connectTenantSupabase(company.id, supabaseUrl, supabaseSecretKey);
-  await updateDeployment(company.id, { render_deployment_status: 'creating' });
+  const existing = await getCompanyBySlug(input.slug);
+  if (existing?.render_service_id) {
+    throw new HttpError(409, 'A receptionist already exists for this firm slug. Open the existing firm workspace instead of creating a duplicate.');
+  }
+  const company = existing
+    ? await updateCompany(existing.id, {
+        name: input.name,
+        business_type: 'law_firm',
+        timezone: input.timezone,
+        is_active: true,
+        receptionist_config: receptionistConfig,
+        render_deployment_status: 'creating',
+      })
+    : await createCompany({
+        slug: input.slug,
+        name: input.name,
+        businessType: 'law_firm',
+        timezone: input.timezone,
+        receptionistConfig,
+      });
   const updatedAt = new Date().toISOString();
   const integrationStatus = {
-    gemini: { configured: true, updatedAt, note: 'Render environment variable present' },
-    cartesia: { configured: Boolean(cartesiaApiKey && cartesiaVoiceId), updatedAt, note: cartesiaApiKey && cartesiaVoiceId ? 'Render environment variable and voice ID present' : 'Optional; enter an API key and voice ID to enable Cartesia output' },
+    gemini: { configured: true, updatedAt, note: 'Gemini conversation and reasoning key is present in the Render service environment' },
+    cartesia: { configured: Boolean(cartesiaApiKey && cartesiaVoiceId), updatedAt, note: cartesiaApiKey && cartesiaVoiceId ? 'Cartesia Ink speech recognition and Sonic speech output are configured' : 'Not configured; select Gemini speech mode or add a Cartesia key and voice ID' },
     calcom: { configured: Boolean(calcomApiKey) && (hasEventId || (hasEventSlug && Boolean(integration.calcomUsername || integration.calcomTeamSlug))), updatedAt, note: calcomApiKey && (hasEventId || hasEventSlug) ? 'Render environment variable and event selector present' : 'Optional; configure an API key and event selector to enable scheduling' },
-    supabase: { configured: true, updatedAt, note: 'Firm-owned Supabase project verified and encrypted in the control plane' },
+    supabase: { configured: false, updatedAt, note: 'Verifying firm-owned Supabase project' },
     twilio: { configured: false, note: 'Not connected' },
   };
+  let createdServiceId: string | null = null;
   try {
+    await updateDeployment(company.id, { render_deployment_status: 'creating' });
+    await connectTenantSupabase(company.id, supabaseUrl, supabaseSecretKey);
+    integrationStatus.supabase = { configured: true, updatedAt, note: 'Firm-owned Supabase project verified and encrypted in the control plane' };
     const created = await createRenderAgentService({
       tenantSlug: input.slug,
       tenantId: company.id,
       envVars: {
         TENANT_ID: company.id,
         GEMINI_API_KEY: geminiApiKey,
-        DEEPGRAM_API_KEY: deepgramApiKey,
         CARTESIA_API_KEY: cartesiaApiKey,
         CALCOM_API_KEY: calcomApiKey,
         VOICE_TOKEN_SIGNING_SECRET: voiceTokenSigningKeyHex(company.id),
@@ -282,6 +299,7 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
         TWILIO_ENABLED: 'false',
       },
     });
+    createdServiceId = created.service.id;
     const tenant = await updateCompany(company.id, {
       render_service_id: created.service.id,
       render_service_url: created.service.url,
@@ -292,6 +310,7 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
     });
     res.status(201).json({ tenant });
   } catch (error) {
+    if (createdServiceId) await deleteRenderService(createdServiceId).catch(() => {});
     await updateDeployment(company.id, { render_deployment_status: 'failed' }).catch(() => {});
     throw error;
   }
@@ -333,7 +352,12 @@ apiRouter.patch('/tenants/:tenantId', asyncRoute(async (req, res) => {
     is_active: z.boolean().optional(),
     receptionist_config: receptionistConfigSchema.optional(),
   }).strict();
-  res.json({ tenant: await updateCompany(id, parseBody(schema, req.body)) });
+  const changes = parseBody(schema, req.body);
+  const current = await getCompany(id);
+  if (changes.receptionist_config?.voice_output_mode === 'cartesia' && !configuredStatus(current, 'cartesia').configured) {
+    throw new HttpError(409, 'Configure a Cartesia API key and voice ID in Provider Connections before switching this firm to Cartesia mode.');
+  }
+  res.json({ tenant: await updateCompany(id, changes) });
 }));
 
 apiRouter.get('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
@@ -516,9 +540,6 @@ apiRouter.post('/tenants/:tenantId/redeploy', asyncRoute(async (req, res) => {
   await requirePlatformAdmin(req);
   const company = await getCompany(id);
   if (!company.render_service_id) throw new HttpError(409, 'This firm has no intake assistant to redeploy.');
-  const deepgramApiKey = process.env.DEEPGRAM_API_KEY?.trim();
-  if (!deepgramApiKey) throw new HttpError(503, 'Configure DEEPGRAM_API_KEY as a protected dashboard-server secret before redeploying this voice agent.');
-  await setRenderEnvironmentVariable(company.render_service_id, 'DEEPGRAM_API_KEY', deepgramApiKey);
   const result = await triggerRenderDeploy(company.render_service_id);
   await updateDeployment(id, {
     render_deployment_status: 'building',

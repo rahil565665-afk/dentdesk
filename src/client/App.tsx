@@ -133,8 +133,7 @@ export function App() {
     const created = await api.createTenant(input);
     setTenants((current) => [created, ...current]);
     setActiveId(created.id);
-    setShowCreate(false);
-    setPage('firm');
+    return created;
   }
 
   const pageTitle: Record<Page, string> = { overview: 'Firm overview', voice: 'Voice test lab', firm: 'Firm intake setup', integrations: 'Provider connections', calls: 'Call activity' };
@@ -178,7 +177,12 @@ export function App() {
         {active && page === 'calls' && <CallActivity tenant={active} />}
       </div>
     </main>
-    {showCreate && <CreateFirmModal onClose={() => setShowCreate(false)} onCreate={createTenant} />}
+    {showCreate && <CreateFirmModal
+      onClose={() => setShowCreate(false)}
+      onCreate={createTenant}
+      onUpdate={(next) => setTenants((items) => items.map((item) => item.id === next.id ? next : item))}
+      onOpenFirm={() => { setShowCreate(false); setPage('firm'); }}
+    />}
   </div>;
 }
 
@@ -284,17 +288,22 @@ function FirmSetup({ tenant, onUpdate }: { tenant: Company; onUpdate: (next: Com
   const [workingHours, setWorkingHours] = useState(config?.working_hours || DEFAULT_WORKING_HOURS);
   const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
-  useEffect(() => { const nextConfig = tenant.receptionist_config as typeof config; setGreeting(nextConfig?.greeting || 'Thank you for calling. How can I help you today?'); setVoiceOutputMode(nextConfig?.voice_output_mode === 'cartesia' ? 'cartesia' : 'native'); setKnowledgeBase(nextConfig?.knowledge_base || ''); setPracticeAreas((nextConfig?.practice_areas ?? []).join(', ')); setJurisdictions((nextConfig?.jurisdictions ?? []).join(', ')); setTimezone(tenant.timezone || 'America/New_York'); setWorkingHours(nextConfig?.working_hours || DEFAULT_WORKING_HOURS); setFaqs((nextConfig?.faqs ?? []).map((faq) => `${faq.question}\n${faq.answer}`).join('\n\n')); }, [tenant.id]);
+  useEffect(() => { const nextConfig = tenant.receptionist_config as typeof config; setGreeting(nextConfig?.greeting || 'Thank you for calling. How can I help you today?'); setVoiceOutputMode(nextConfig?.voice_output_mode === 'cartesia' ? 'cartesia' : 'native'); setKnowledgeBase(nextConfig?.knowledge_base || ''); setPracticeAreas((nextConfig?.practice_areas ?? []).join(', ')); setJurisdictions((nextConfig?.jurisdictions ?? []).join(', ')); setTimezone(tenant.timezone || 'America/New_York'); setWorkingHours(nextConfig?.working_hours || DEFAULT_WORKING_HOURS); setFaqs((nextConfig?.faqs ?? []).map((faq) => `${faq.question}\n${faq.answer}`).join('\n\n')); }, [tenant.id, tenant.name, tenant.timezone, tenant.receptionist_config]);
   async function save() {
     setSaving(true); setNotice('');
     try {
       const entries = faqs.split(/\n\s*\n/).map((block) => block.split('\n').map((line) => line.trim()).filter(Boolean)).filter((lines) => lines.length >= 2).map((lines) => ({ question: lines[0], answer: lines.slice(1).join(' ') }));
       const next = await api.updateTenant(tenant.id, { timezone, receptionist_config: { ...tenant.receptionist_config, firm_name: tenant.name, practice_areas: practiceAreas.split(',').map((item) => item.trim()).filter(Boolean), jurisdictions: jurisdictions.split(',').map((item) => item.trim()).filter(Boolean), greeting, knowledge_base: knowledgeBase, voice_output_mode: voiceOutputMode, faqs: entries, working_hours: workingHours, transfer_enabled: true } });
-      onUpdate(next); setNotice('Reception settings saved.');
-    } catch { setNotice('Could not save reception settings.'); }
+      onUpdate(next);
+      setNotice(voiceOutputMode !== (tenant.receptionist_config.voice_output_mode ?? 'native')
+        ? 'Settings saved. The speech provider change will apply to new calls.'
+        : 'Reception settings saved.');
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : 'Could not save reception settings.');
+    }
     finally { setSaving(false); }
   }
-  return <div className="settings-layout"><section className="panel settings-main"><div className="panel-head"><div><div className="eyebrow">CLIENT INTAKE EXPERIENCE</div><h2>Intake instructions</h2></div><span className="mini-badge">{tenant.business_type === 'law_firm' || tenant.business_type === 'water_leak_repair' ? 'Law Firm' : tenant.business_type.replaceAll('_', ' ')}</span></div><label className="field-label">Phone greeting<span>What callers hear when the assistant answers.</span></label><textarea className="textarea greeting-input" value={greeting} maxLength={800} onChange={(event) => setGreeting(event.target.value)} /><label className="field-label">Speech output<span>Gemini Live is the recommended real-time mode. Cartesia streaming TTS uses the firm voice ID and requires a Gemini Live model that supports text output.</span></label><select className="select-field" value={voiceOutputMode} onChange={(event) => setVoiceOutputMode(event.target.value as 'native' | 'cartesia')}><option value="native">Gemini Live native speech (recommended)</option><option value="cartesia">Cartesia streaming TTS</option></select><label className="field-label">Practice areas<span>Comma-separated practice areas the firm handles, for example commercial litigation, family law, or estate planning.</span></label><input className="input-field" value={practiceAreas} onChange={(event) => setPracticeAreas(event.target.value)} placeholder="Commercial litigation, family law, estate planning" /><label className="field-label">Jurisdictions served<span>List only the courts, states, provinces or countries where the firm is authorized to practise.</span></label><input className="input-field" value={jurisdictions} onChange={(event) => setJurisdictions(event.target.value)} placeholder="New York, New Jersey, US federal courts" /><label className="field-label">Firm-approved intake guidance<span>Policies, consultation fees, office locations, conflict-screening steps, and information the assistant may safely share. Do not include client-confidential information.</span></label><textarea className="textarea faq-input" value={knowledgeBase} onChange={(event) => setKnowledgeBase(event.target.value)} placeholder="Add firm-approved information the intake assistant may share without giving legal advice." /><div className="field-label">Weekly consultation hours <span>These dashboard hours control which consultation times the receptionist can offer.</span></div><WorkingHoursEditor value={workingHours} onChange={setWorkingHours} /><label className="field-label">Frequently asked questions<span>Separate each entry with a blank line. Put the question first, then the answer.</span></label><textarea className="textarea faq-input" placeholder={'Do you offer an initial consultation?\nWe recommend booking ahead so we can find a time that works for you.\n\nWhat jurisdictions does the firm serve?\nA member of the firm can confirm whether your matter falls within its practice areas.'} value={faqs} onChange={(event) => setFaqs(event.target.value)} /><div className="settings-footer">{notice && <span className="inline-notice">{notice}</span>}<button className="button primary" onClick={() => void save()} disabled={saving}>{saving ? 'Saving…' : 'Save firm intake setup'}</button></div></section><aside className="panel settings-aside"><div className="eyebrow">FIRM PROFILE</div><h2>{tenant.name}</h2><label className="field-label">Firm time zone (IANA)<span>Enter the firm's local IANA time zone. New firms default to Eastern Time and can be changed here.</span></label><input className="input-field" value={timezone} onChange={(event) => setTimezone(event.target.value.trim())} placeholder="America/New_York" /><div className="privacy-note"><ShieldCheck size={16} /><span>Changes apply to the active firm. Only authorized firm administrators can edit this setup.</span></div></aside></div>;
+  return <div className="settings-layout"><section className="panel settings-main"><div className="panel-head"><div><div className="eyebrow">CLIENT INTAKE EXPERIENCE</div><h2>Intake instructions</h2></div><span className="mini-badge">{tenant.business_type === 'law_firm' || tenant.business_type === 'water_leak_repair' ? 'Law Firm' : tenant.business_type.replaceAll('_', ' ')}</span></div><label className="field-label">Phone greeting<span>What callers hear when the assistant answers.</span></label><textarea className="textarea greeting-input" value={greeting} maxLength={800} onChange={(event) => setGreeting(event.target.value)} /><label className="field-label">Voice provider<span>Gemini mode uses Gemini for speech recognition and speech output. Cartesia mode uses Cartesia Ink for recognition and Cartesia for speech output; Gemini still powers conversation reasoning.</span></label><select className="select-field" value={voiceOutputMode} onChange={(event) => setVoiceOutputMode(event.target.value as 'native' | 'cartesia')}><option value="cartesia">Cartesia Ink + Sonic (recommended)</option><option value="native">Gemini speech recognition + speech output</option></select><label className="field-label">Practice areas<span>Comma-separated practice areas the firm handles, for example commercial litigation, family law, or estate planning.</span></label><input className="input-field" value={practiceAreas} onChange={(event) => setPracticeAreas(event.target.value)} placeholder="Commercial litigation, family law, estate planning" /><label className="field-label">Jurisdictions served<span>List only the courts, states, provinces or countries where the firm is authorized to practise.</span></label><input className="input-field" value={jurisdictions} onChange={(event) => setJurisdictions(event.target.value)} placeholder="New York, New Jersey, US federal courts" /><label className="field-label">Firm-approved intake guidance<span>Policies, consultation fees, office locations, conflict-screening steps, and information the assistant may safely share. Do not include client-confidential information.</span></label><textarea className="textarea faq-input" value={knowledgeBase} onChange={(event) => setKnowledgeBase(event.target.value)} placeholder="Add firm-approved information the intake assistant may share without giving legal advice." /><div className="field-label">Weekly consultation hours <span>These dashboard hours control which consultation times the receptionist can offer.</span></div><WorkingHoursEditor value={workingHours} onChange={setWorkingHours} /><label className="field-label">Frequently asked questions<span>Separate each entry with a blank line. Put the question first, then the answer.</span></label><textarea className="textarea faq-input" placeholder={'Do you offer an initial consultation?\nWe recommend booking ahead so we can find a time that works for you.\n\nWhat jurisdictions does the firm serve?\nA member of the firm can confirm whether your matter falls within its practice areas.'} value={faqs} onChange={(event) => setFaqs(event.target.value)} /><div className="settings-footer">{notice && <span className="inline-notice">{notice}</span>}<button className="button primary" onClick={() => void save()} disabled={saving}>{saving ? 'Saving…' : 'Save firm intake setup'}</button></div></section><aside className="panel settings-aside"><div className="eyebrow">FIRM PROFILE</div><h2>{tenant.name}</h2><label className="field-label">Firm time zone (IANA)<span>Enter the firm's local IANA time zone. New firms default to Eastern Time and can be changed here.</span></label><input className="input-field" value={timezone} onChange={(event) => setTimezone(event.target.value.trim())} placeholder="America/New_York" /><div className="privacy-note"><ShieldCheck size={16} /><span>Changes apply to the active firm. Only authorized firm administrators can edit this setup.</span></div></aside></div>;
 }
 
 const emptyProviderFields = () => ({ geminiApiKey: '', cartesiaApiKey: '', cartesiaVoiceId: '', calcomApiKey: '', calcomEventTypeId: '', calcomEventTypeSlug: '', calcomUsername: '', calcomTeamSlug: '', accountSid: '', authToken: '', phoneNumber: '', supabaseUrl: '', supabaseSecretKey: '' });
@@ -313,8 +322,8 @@ function Integrations({ tenant }: { tenant: Company }) {
   }
   useEffect(() => { void refresh().catch(() => setNotice('Could not load integration statuses.')); }, [tenant.id]);
   const providerInfo: Record<string, { title: string; description: string }> = {
-    gemini: { title: 'Gemini Live', description: 'Realtime conversation, speech understanding, and intake-assistant tool selection.' },
-    cartesia: { title: 'Cartesia voice', description: 'Streaming speech synthesis and the firm’s selected intake-assistant voice.' },
+    gemini: { title: 'Gemini', description: 'Conversation reasoning and, when selected, Gemini speech recognition and speech output.' },
+    cartesia: { title: 'Cartesia voice', description: 'Cartesia Ink speech recognition and Cartesia Sonic speech output.' },
     calcom: { title: 'Cal.com (optional)', description: 'Secondary external booking connection. Dashboard working hours remain the availability source of truth.' },
     twilio: { title: 'Twilio credentials', description: 'Optional credential storage only. Phone transport remains disconnected.' },
   };
@@ -407,7 +416,37 @@ function WorkingHoursEditor({ value, onChange }: { value: Record<string, { enabl
     return <div className="working-hours-row" key={day.key}><label className="working-hours-day"><input type="checkbox" checked={hours.enabled} onChange={(event) => onChange({ ...value, [day.key]: { ...hours, enabled: event.target.checked } })} /><span>{day.label}</span></label><input aria-label={day.label + ' opening time'} type="time" value={hours.start} disabled={!hours.enabled} onChange={(event) => onChange({ ...value, [day.key]: { ...hours, start: event.target.value } })} /><span>to</span><input aria-label={day.label + ' closing time'} type="time" value={hours.end} disabled={!hours.enabled} onChange={(event) => onChange({ ...value, [day.key]: { ...hours, end: event.target.value } })} /></div>;
   })}</div>;
 }
-function CreateFirmModal({ onClose, onCreate }: { onClose: () => void; onCreate: (input: { name: string; slug: string; timezone: string; receptionist_config: { firm_name: string; practice_areas: string[]; jurisdictions: string[]; greeting: string; knowledge_base: string; voice_output_mode: 'native' | 'cartesia'; working_hours: Record<string, { enabled: boolean; start: string; end: string }> }; integrations: { geminiApiKey: string; cartesiaApiKey: string; cartesiaVoiceId: string; calcomApiKey: string; calcomEventTypeId: number | null; calcomEventTypeSlug: string; calcomUsername: string; calcomTeamSlug: string; supabaseUrl: string; supabaseSecretKey: string } }) => Promise<void> }) {
+function CreateFirmModal({ onClose, onCreate, onUpdate, onOpenFirm }: {
+  onClose: () => void;
+  onCreate: (input: {
+    name: string;
+    slug: string;
+    timezone: string;
+    receptionist_config: {
+      firm_name: string;
+      practice_areas: string[];
+      jurisdictions: string[];
+      greeting: string;
+      knowledge_base: string;
+      voice_output_mode: 'native' | 'cartesia';
+      working_hours: Record<string, { enabled: boolean; start: string; end: string }>;
+    };
+    integrations: {
+      geminiApiKey: string;
+      cartesiaApiKey: string;
+      cartesiaVoiceId: string;
+      calcomApiKey: string;
+      calcomEventTypeId: number | null;
+      calcomEventTypeSlug: string;
+      calcomUsername: string;
+      calcomTeamSlug: string;
+      supabaseUrl: string;
+      supabaseSecretKey: string;
+    };
+  }) => Promise<Company>;
+  onUpdate: (tenant: Company) => void;
+  onOpenFirm: () => void;
+}) {
   const [name, setName] = useState('Northstar Legal Group');
   const [slug, setSlug] = useState('northstar-legal-group');
   const [timezone, setTimezone] = useState('America/New_York');
@@ -416,6 +455,7 @@ function CreateFirmModal({ onClose, onCreate }: { onClose: () => void; onCreate:
   const [workingHours, setWorkingHours] = useState(DEFAULT_WORKING_HOURS);
   const [greeting, setGreeting] = useState('Thank you for calling Northstar Legal Group. Are you calling about a new legal matter or an existing matter?');
   const [knowledgeBase, setKnowledgeBase] = useState('Add firm-approved information only: practice-area descriptions, jurisdictions where the firm is authorized to practise, office locations, consultation fees, conflict-screening steps, intake policies, and approved next steps. Do not include confidential client details. The assistant must not provide legal advice or promise representation.');
+  const [voiceOutputMode, setVoiceOutputMode] = useState<'native' | 'cartesia'>('cartesia');
   const [geminiApiKey, setGeminiApiKey] = useState('');
   const [cartesiaApiKey, setCartesiaApiKey] = useState('');
   const [cartesiaVoiceId, setCartesiaVoiceId] = useState('');
@@ -428,24 +468,94 @@ function CreateFirmModal({ onClose, onCreate }: { onClose: () => void; onCreate:
   const [supabaseSecretKey, setSupabaseSecretKey] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [createdTenant, setCreatedTenant] = useState<Company | null>(null);
+  const [buildState, setBuildState] = useState<'idle' | 'building' | 'live' | 'failed' | 'timeout'>('idle');
+  const [buildStatus, setBuildStatus] = useState('');
+  const mountedRef = React.useRef(true);
+  const closeRequestRef = React.useRef<() => void>(() => undefined);
+
+  function requestClose() {
+    if (saving) return;
+    const message = createdTenant
+      ? buildState === 'building' || buildState === 'timeout'
+        ? 'This receptionist has been saved. Closing this window will not cancel its Render build; it will continue in the background. Close the build window?'
+        : 'This receptionist has been saved in your firm workspaces. Close this window?'
+      : 'Discard this unfinished receptionist setup? Your entered details will be lost.';
+    if (window.confirm(message)) onClose();
+  }
+  closeRequestRef.current = requestClose;
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
+    mountedRef.current = true;
     document.body.style.overflow = 'hidden';
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !saving) onClose();
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeRequestRef.current();
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => {
+      mountedRef.current = false;
       document.body.style.overflow = previousOverflow;
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [onClose, saving]);
+  }, []);
 
-  function changeName(value: string) { setName(value); setSlug(value.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')); }
+  function changeName(value: string) {
+    setName(value);
+    setSlug(value.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''));
+  }
+
+  async function refreshBuildStatus(tenant: Company): Promise<boolean> {
+    try {
+      const data = await api.deploymentStatus(tenant.id);
+      const currentTenant = isRecord(data.tenant) ? data.tenant as unknown as Company : null;
+      if (currentTenant && mountedRef.current) {
+        setCreatedTenant(currentTenant);
+        onUpdate(currentTenant);
+      }
+      const status = typeof data.status === 'string' ? data.status.toLowerCase() : '';
+      if (status === 'live' || currentTenant?.render_deployment_status === 'live') {
+        if (mountedRef.current) {
+          setBuildState('live');
+          setBuildStatus('The receptionist is deployed and its Render service reports live.');
+        }
+        return true;
+      }
+      if (['build_failed', 'update_failed', 'failed', 'error'].includes(status) || currentTenant?.render_deployment_status === 'failed') {
+        if (mountedRef.current) {
+          setBuildState('failed');
+          setBuildStatus(typeof data.message === 'string' ? data.message : 'Render could not complete the receptionist build. Open the firm workspace to review and retry deployment.');
+        }
+        return true;
+      }
+      if (mountedRef.current) {
+        setBuildStatus(typeof data.message === 'string' ? data.message : 'Render deployment status: ' + (status || 'checking') + '.');
+      }
+      return false;
+    } catch (cause) {
+      if (mountedRef.current) setBuildStatus(cause instanceof Error ? 'Could not refresh build status: ' + cause.message : 'Could not refresh build status.');
+      return false;
+    }
+  }
+
+  async function monitorBuild(tenant: Company) {
+    const deadline = Date.now() + 10 * 60 * 1000;
+    while (mountedRef.current && Date.now() < deadline) {
+      if (await refreshBuildStatus(tenant)) return;
+      await new Promise((resolve) => window.setTimeout(resolve, 5000));
+    }
+    if (mountedRef.current) {
+      setBuildState('timeout');
+      setBuildStatus('The build is taking longer than expected. The receptionist is saved and Render may still be building it. Refresh the status or open the firm workspace to retry later.');
+    }
+  }
+
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (saving) return;
+    if (saving || createdTenant) return;
     setSaving(true);
     setError('');
 
@@ -478,25 +588,115 @@ function CreateFirmModal({ onClose, onCreate }: { onClose: () => void; onCreate:
       return hours?.enabled && hours.start >= hours.end;
     });
     if (invalidHoursDay) {
-      setError(`Closing time must be after opening time on ${invalidHoursDay.label}.`);
+      setError('Closing time must be after opening time on ' + invalidHoursDay.label + '.');
       setSaving(false);
       return;
     }
 
+    let created: Company | null = null;
     try {
-      await onCreate({
+      created = await onCreate({
         name: name.trim(),
         slug: slug.trim(),
         timezone: timezone.trim(),
-        receptionist_config: { firm_name: name.trim(), practice_areas: practiceAreas.split(',').map((item) => item.trim()).filter(Boolean), jurisdictions: jurisdictions.split(',').map((item) => item.trim()).filter(Boolean), greeting, knowledge_base: knowledgeBase, voice_output_mode: 'native', working_hours: workingHours },
-        integrations: { geminiApiKey, cartesiaApiKey, cartesiaVoiceId, calcomApiKey, calcomEventTypeId: eventTypeId, calcomEventTypeSlug: calcomEventTypeSlug.trim(), calcomUsername: calcomUsername.trim(), calcomTeamSlug: calcomTeamSlug.trim(), supabaseUrl: supabaseUrl.trim(), supabaseSecretKey },
+        receptionist_config: {
+          firm_name: name.trim(),
+          practice_areas: practiceAreas.split(',').map((item) => item.trim()).filter(Boolean),
+          jurisdictions: jurisdictions.split(',').map((item) => item.trim()).filter(Boolean),
+          greeting,
+          knowledge_base: knowledgeBase,
+          voice_output_mode: voiceOutputMode,
+          working_hours: workingHours,
+        },
+        integrations: {
+          geminiApiKey,
+          cartesiaApiKey,
+          cartesiaVoiceId,
+          calcomApiKey,
+          calcomEventTypeId: eventTypeId,
+          calcomEventTypeSlug: calcomEventTypeSlug.trim(),
+          calcomUsername: calcomUsername.trim(),
+          calcomTeamSlug: calcomTeamSlug.trim(),
+          supabaseUrl: supabaseUrl.trim(),
+          supabaseSecretKey,
+        },
       });
+      if (mountedRef.current) {
+        setCreatedTenant(created);
+        setBuildState('building');
+        setBuildStatus('The firm record and Render service have been created. Waiting for the first deployment to finish…');
+      }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not create the firm intake assistant. Check the details and try again.');
+      if (mountedRef.current) setError(cause instanceof Error ? cause.message : 'Could not create the firm intake assistant. Check the details and try again.');
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
+    if (created) await monitorBuild(created);
   }
+
   const secretField = (label: string, value: string, change: (value: string) => void, required = false) => <label className="form-field"><span>{label}</span><input type="password" autoComplete="new-password" value={value} onChange={(event) => change(event.target.value)} placeholder={required ? 'Required for this firm' : 'Leave blank to use a protected server default'} required={required} /></label>;
-  return <div className="modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget && !saving) onClose(); }}><section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="create-tenant-title" aria-busy={saving} onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><div className="eyebrow">NEW LAW FIRM</div><h2 id="create-tenant-title">Add law firm</h2></div><button type="button" className="icon-button" onClick={onClose} disabled={saving} aria-label="Close"><X size={18} /></button></div><p>Creates a separate voice service and binds it to this firm’s own Supabase project. The firm's database key is verified server-side, encrypted, and never sent to the voice agent.</p>{error && <div className="alert error">{error}</div>}<form onSubmit={(event) => void submit(event)}><label className="form-field"><span>Firm name</span><input required maxLength={160} value={name} onChange={(event) => changeName(event.target.value)} placeholder="e.g. Northstar Legal Group" /></label><label className="form-field"><span>Firm slug</span><input required value={slug} onChange={(event) => setSlug(event.target.value)} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" placeholder="northstar-legal-group" /></label><label className="form-field"><span>Firm time zone (IANA)</span><input required value={timezone} onChange={(event) => setTimezone(event.target.value.trim())} placeholder="America/New_York" /><small>Choose the firm's local IANA time zone. New firms default to Eastern Time; change it to match the firm's office.</small></label><label className="form-field"><span>Phone greeting</span><textarea required className="textarea" value={greeting} onChange={(event) => setGreeting(event.target.value)} /></label><label className="form-field"><span>Practice areas</span><input value={practiceAreas} onChange={(event) => setPracticeAreas(event.target.value)} placeholder="Commercial litigation, family law, estate planning" /><small>Separate multiple practice areas with commas.</small></label><label className="form-field"><span>Jurisdictions served</span><input value={jurisdictions} onChange={(event) => setJurisdictions(event.target.value)} placeholder="New York, New Jersey, US federal courts" /><small>Only list jurisdictions where the firm is authorized to practise.</small></label><label className="form-field"><span>Firm-approved intake guidance</span><textarea required className="textarea" value={knowledgeBase} onChange={(event) => setKnowledgeBase(event.target.value)} placeholder="Practice areas, jurisdictions, conflict-check steps, consultation policies and office details" /></label><div className="field-label">Consultation hours <span>Set the weekly schedule the assistant can use when offering consultations. Times use the firm's time zone above.</span></div><WorkingHoursEditor value={workingHours} onChange={setWorkingHours} /><div className="privacy-note legal-intake-note"><Scale size={16} /><span>This is an intake and scheduling assistant, not a lawyer. It must not provide legal advice or promise representation. Do not share confidential matter details until the firm confirms its conflict check and engagement process.</span></div><div className="eyebrow">REQUIRED FIRM DATABASE</div><div className="privacy-note"><ShieldCheck size={16} /><span>Each firm must use its own Supabase project. Before continuing, run the <a href="https://github.com/rahil565665-afk/dentdesk/blob/main/supabase/tenant-migrations/0001_dentdesk_operational_schema.sql" target="_blank" rel="noreferrer">CounselDesk firm database migration</a> in that project’s SQL Editor.</span></div><label className="form-field"><span>Supabase project URL</span><input required type="url" value={supabaseUrl} onChange={(event) => setSupabaseUrl(event.target.value)} placeholder="https://your-project-ref.supabase.co" /></label>{secretField('Supabase secret key (service role)', supabaseSecretKey, setSupabaseSecretKey, true)}<div className="eyebrow">OPTIONAL PROVIDER CONNECTIONS</div>{secretField('Gemini API key', geminiApiKey, setGeminiApiKey)}{secretField('Cartesia API key', cartesiaApiKey, setCartesiaApiKey)}<label className="form-field"><span>Cartesia voice ID</span><input value={cartesiaVoiceId} onChange={(event) => setCartesiaVoiceId(event.target.value)} placeholder="Leave blank to use protected server default" /></label>{secretField('Cal.com API key', calcomApiKey, setCalcomApiKey)}<div className="privacy-note"><ShieldCheck size={16} /><span>The consultation hours above define when the assistant may offer time. Cal.com is optional and is used to confirm real consultation availability and bookings.</span></div><label className="form-field"><span>Numeric Cal.com event type ID</span><input inputMode="numeric" value={calcomEventTypeId} onChange={(event) => setCalcomEventTypeId(event.target.value)} placeholder="Use this OR the slug fields below" /></label><label className="form-field"><span>Cal.com event slug</span><input value={calcomEventTypeSlug} onChange={(event) => setCalcomEventTypeSlug(event.target.value)} /></label><label className="form-field"><span>Cal.com username</span><input value={calcomUsername} onChange={(event) => setCalcomUsername(event.target.value)} /></label><label className="form-field"><span>Cal.com team slug</span><input value={calcomTeamSlug} onChange={(event) => setCalcomTeamSlug(event.target.value)} /></label><div className="modal-actions"><button type="button" className="button ghost" onClick={onClose} disabled={saving}>Cancel</button><button type="submit" className="button primary" disabled={saving}>{saving && <span className="button-spinner" aria-hidden="true" />}{saving ? 'Creating firm…' : 'Create firm intake assistant'}</button></div>{saving && <div className="login-progress" role="status" aria-live="polite">Validating the firm database and requesting its voice service. Keep this window open.</div>}</form></section></div>;
+
+  return <div className="modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget) requestClose(); }}>
+    <section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="create-tenant-title" aria-busy={saving}>
+      <div className="modal-head">
+        <div>
+          <div className="eyebrow">NEW LAW FIRM</div>
+          <h2 id="create-tenant-title">{createdTenant ? 'Building receptionist' : 'Add law firm'}</h2>
+        </div>
+        <button type="button" className="icon-button" onClick={requestClose} disabled={saving} aria-label="Close"><X size={18} /></button>
+      </div>
+      {!createdTenant ? <>
+        <p>Creates a dedicated voice service and binds it to this firm’s own Supabase project. The firm's database key is verified server-side, encrypted, and never sent to the voice agent.</p>
+        {error && <div className="alert error">{error}</div>}
+        <form onSubmit={(event) => void submit(event)}>
+          <label className="form-field"><span>Firm name</span><input required maxLength={160} value={name} onChange={(event) => changeName(event.target.value)} placeholder="e.g. Northstar Legal Group" /></label>
+          <label className="form-field"><span>Firm slug</span><input required value={slug} onChange={(event) => setSlug(event.target.value)} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" placeholder="northstar-legal-group" /></label>
+          <label className="form-field"><span>Firm time zone (IANA)</span><input required value={timezone} onChange={(event) => setTimezone(event.target.value.trim())} placeholder="America/New_York" /><small>Choose the firm's local IANA time zone. New firms default to Eastern Time; change it to match the firm's office.</small></label>
+          <label className="form-field"><span>Phone greeting</span><textarea required className="textarea" value={greeting} onChange={(event) => setGreeting(event.target.value)} /></label>
+          <label className="form-field"><span>Practice areas</span><input value={practiceAreas} onChange={(event) => setPracticeAreas(event.target.value)} placeholder="Commercial litigation, family law, estate planning" /><small>Separate multiple practice areas with commas.</small></label>
+          <label className="form-field"><span>Jurisdictions served</span><input value={jurisdictions} onChange={(event) => setJurisdictions(event.target.value)} placeholder="New York, New Jersey, US federal courts" /><small>Only list jurisdictions where the firm is authorized to practise.</small></label>
+          <label className="form-field"><span>Firm-approved intake guidance</span><textarea required className="textarea" value={knowledgeBase} onChange={(event) => setKnowledgeBase(event.target.value)} placeholder="Practice areas, jurisdictions, conflict-check steps, consultation policies and office details" /></label>
+          <div className="field-label">Consultation hours <span>Set the weekly schedule the assistant can use when offering consultations. Times use the firm's time zone above.</span></div>
+          <WorkingHoursEditor value={workingHours} onChange={setWorkingHours} />
+          <div className="privacy-note legal-intake-note"><Scale size={16} /><span>This is an intake and scheduling assistant, not a lawyer. It must not provide legal advice or promise representation. Do not share confidential matter details until the firm confirms its conflict check and engagement process.</span></div>
+          <div className="eyebrow">REQUIRED FIRM DATABASE</div>
+          <div className="privacy-note"><ShieldCheck size={16} /><span>Each firm must use its own Supabase project. Before continuing, run the <a href="https://github.com/rahil565665-afk/dentdesk/blob/main/supabase/tenant-migrations/0001_dentdesk_operational_schema.sql" target="_blank" rel="noreferrer">CounselDesk firm database migration</a> in that project’s SQL Editor.</span></div>
+          <label className="form-field"><span>Supabase project URL</span><input required type="url" value={supabaseUrl} onChange={(event) => setSupabaseUrl(event.target.value)} placeholder="https://your-project-ref.supabase.co" /></label>
+          {secretField('Supabase secret key (service role)', supabaseSecretKey, setSupabaseSecretKey, true)}
+          <div className="eyebrow">VOICE PROVIDERS</div>
+          <div className="privacy-note"><ShieldCheck size={16} /><span>Gemini always handles conversation reasoning. Cartesia mode uses Cartesia Ink for speech recognition and Cartesia Sonic for speech output. Gemini mode uses Gemini for both recognition and output. No Deepgram key is required.</span></div>
+          <label className="form-field"><span>Voice provider</span><select value={voiceOutputMode} onChange={(event) => setVoiceOutputMode(event.target.value as 'native' | 'cartesia')}><option value="cartesia">Cartesia Ink + Sonic (recommended)</option><option value="native">Gemini speech recognition + speech output</option></select></label>
+          {secretField('Gemini API key (conversation reasoning)', geminiApiKey, setGeminiApiKey)}
+          {secretField('Cartesia API key', cartesiaApiKey, setCartesiaApiKey)}
+          <label className="form-field"><span>Cartesia voice ID</span><input value={cartesiaVoiceId} onChange={(event) => setCartesiaVoiceId(event.target.value)} placeholder="Required for Cartesia mode unless a server default is configured" /></label>
+          <div className="privacy-note"><ShieldCheck size={16} /><span>Gemini is always required. When Cartesia mode is selected, supply a Cartesia API key and voice ID or configure protected server defaults. Cal.com remains optional.</span></div>
+          <div className="eyebrow">OPTIONAL CONSULTATION CALENDAR</div>
+          {secretField('Cal.com API key', calcomApiKey, setCalcomApiKey)}
+          <label className="form-field"><span>Numeric Cal.com event type ID</span><input inputMode="numeric" value={calcomEventTypeId} onChange={(event) => setCalcomEventTypeId(event.target.value)} placeholder="Use this OR the slug fields below" /></label>
+          <label className="form-field"><span>Cal.com event slug</span><input value={calcomEventTypeSlug} onChange={(event) => setCalcomEventTypeSlug(event.target.value)} /></label>
+          <label className="form-field"><span>Cal.com username</span><input value={calcomUsername} onChange={(event) => setCalcomUsername(event.target.value)} /></label>
+          <label className="form-field"><span>Cal.com team slug</span><input value={calcomTeamSlug} onChange={(event) => setCalcomTeamSlug(event.target.value)} /></label>
+          <div className="modal-actions">
+            <button type="button" className="button ghost" onClick={requestClose} disabled={saving}>Cancel</button>
+            <button type="submit" className="button primary" disabled={saving}>{saving && <span className="button-spinner" aria-hidden="true" />}{saving ? 'Creating firm…' : 'Create receptionist'}</button>
+          </div>
+          {saving && <div className="login-progress" role="status" aria-live="polite">Validating the firm database and requesting its voice service. Keep this window open.</div>}
+        </form>
+      </> : <>
+        <div className="privacy-note"><Activity size={16} /><span>{buildStatus}</span></div>
+        <div className="readiness-list">
+          <div className="readiness-row"><span className="provider-name">Firm record</span><span className="readiness-state ok"><i />Saved · {createdTenant.name}</span></div>
+          <div className="readiness-row"><span className="provider-name">Voice service</span><span className="readiness-state">{buildState === 'live' ? 'Live' : buildState === 'failed' ? 'Build failed' : buildState === 'timeout' ? 'Still building' : 'Building'}</span></div>
+        </div>
+        {buildState === 'failed' && <div className="alert error">{buildStatus}</div>}
+        {buildState === 'live' && <div className="alert">The receptionist is live. You can now open its firm workspace.</div>}
+        {buildState === 'timeout' && <div className="alert">The receptionist is saved and remains available in your firm list even if you close this window.</div>}
+        <div className="modal-actions">
+          <button type="button" className="button secondary" onClick={() => void refreshBuildStatus(createdTenant)}>Refresh build status</button>
+          <button type="button" className="button primary" onClick={onOpenFirm}>Open firm workspace</button>
+        </div>
+        {(buildState === 'building' || buildState === 'timeout') && <div className="login-progress" role="status" aria-live="polite">This window will stay open while Render builds the receptionist. You may close it after confirming; the build continues on Render.</div>}
+      </>}
+    </section>
+  </div>;
 }

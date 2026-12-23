@@ -56,6 +56,12 @@ export async function getCompany(tenantId: string): Promise<ManagedCompany> {
   return mapControlPlaneTenant(await getControlPlaneTenant(tenantId));
 }
 
+export async function getCompanyBySlug(slug: string): Promise<ManagedCompany | null> {
+  const rows = await listControlPlaneTenants();
+  const row = rows.find((candidate) => candidate.slug === slug);
+  return row ? mapControlPlaneTenant(row) : null;
+}
+
 export async function createCompany(input: {
   slug: string; name: string; businessType: string; timezone: string; receptionistConfig: Record<string, unknown>;
 }): Promise<ManagedCompany> {
@@ -71,7 +77,25 @@ export async function createCompany(input: {
 export async function updateCompany(tenantId: string, changes: Partial<Pick<ManagedCompany,
   'name' | 'business_type' | 'timezone' | 'is_active' | 'receptionist_config' | 'render_service_id' | 'render_service_url' | 'render_deployment_status' | 'render_last_deploy_id' | 'render_last_deploy_at' | 'integration_status'>>): Promise<ManagedCompany> {
   const current = await getCompany(tenantId);
-  const updated = { ...current, ...changes };
+  const incomingConfig = changes.receptionist_config;
+  const mergedConfig = incomingConfig
+    ? {
+        ...current.receptionist_config,
+        ...incomingConfig,
+        ...(changes.name ? { firm_name: changes.name, clinic_name: changes.name } : {}),
+        cartesia: {
+          ...(typeof current.receptionist_config.cartesia === 'object' && current.receptionist_config.cartesia ? current.receptionist_config.cartesia : {}),
+          ...(typeof incomingConfig.cartesia === 'object' && incomingConfig.cartesia ? incomingConfig.cartesia : {}),
+        },
+        calcom: {
+          ...(typeof current.receptionist_config.calcom === 'object' && current.receptionist_config.calcom ? current.receptionist_config.calcom : {}),
+          ...(typeof incomingConfig.calcom === 'object' && incomingConfig.calcom ? incomingConfig.calcom : {}),
+        },
+      }
+    : changes.name
+      ? { ...current.receptionist_config, firm_name: changes.name, clinic_name: changes.name }
+      : current.receptionist_config;
+  const updated = { ...current, ...changes, receptionist_config: mergedConfig };
   await syncTenantMetadata(updated);
   return updated;
 }
