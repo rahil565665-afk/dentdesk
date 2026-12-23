@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { connectTenantSupabase, listControlPlaneTenants } from './tenant-supabase.js';
+import { connectTenantSupabase, validateSupabaseUrl } from './tenant-supabase.js';
+import { resetPlatformSupabaseForTests } from './platform-supabase.js';
 import { calcomIntegrationStatus, cartesiaIntegrationStatus } from './provider-status.js';
 
-const envKeys = ['CONTROL_PLANE_API_URL', 'CONTROL_PLANE_SERVICE_TOKEN', 'TENANT_CREDENTIAL_ENCRYPTION_KEY'];
+const envKeys = [
+  'PLATFORM_SUPABASE_URL',
+  'PLATFORM_SUPABASE_SECRET_KEY',
+  'TENANT_CREDENTIAL_ENCRYPTION_KEY',
+];
 const originalEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
 const originalFetch = globalThis.fetch;
 const originalConsoleError = console.error;
@@ -16,100 +21,106 @@ afterEach(() => {
   }
   globalThis.fetch = originalFetch;
   console.error = originalConsoleError;
+  resetPlatformSupabaseForTests();
 });
 
-function configure(url = 'https://control-plane.example.workers.dev') {
-  process.env.CONTROL_PLANE_API_URL = url;
-  process.env.CONTROL_PLANE_SERVICE_TOKEN = 'test-only-control-plane-token';
+function configure() {
+  process.env.PLATFORM_SUPABASE_URL = 'https://platformproject1234567890.supabase.co';
+  process.env.PLATFORM_SUPABASE_SECRET_KEY = 'sb_secret_platform-test-key';
+  process.env.TENANT_CREDENTIAL_ENCRYPTION_KEY = 'a'.repeat(64);
   console.error = () => undefined;
 }
 
-function mockResponse(status: number, payload: unknown) {
-  globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
-    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer test-only-control-plane-token');
-    return new Response(JSON.stringify(payload), {
-      status,
-      headers: { 'content-type': 'application/json' },
-    });
-  }) as typeof fetch;
-}
-
-test('lists tenants through the protected control-plane endpoint', async () => {
-  configure();
-  mockResponse(200, { tenants: [{ id: 'tenant-1' }] });
-  assert.deepEqual(await listControlPlaneTenants(), [{ id: 'tenant-1' }]);
+test('accepts only a canonical HTTPS Supabase project origin', () => {
+  assert.deepEqual(
+    validateSupabaseUrl('https://abcdefghijklmnopqrst.supabase.co'),
+    {
+      url: 'https://abcdefghijklmnopqrst.supabase.co',
+      projectRef: 'abcdefghijklmnopqrst',
+    },
+  );
+  for (const invalid of [
+    'http://abcdefghijklmnopqrst.supabase.co',
+    'https://abcdefghijklmnopqrst.supabase.co/path',
+    'https://abcdefghijklmnopqrst.supabase.co.evil.example',
+    'https://user:pass@abcdefghijklmnopqrst.supabase.co',
+    'https://abcdefghijklmnopqrst.supabase.co:8443',
+    'https://127.0.0.1',
+  ]) {
+    assert.throws(() => validateSupabaseUrl(invalid), /HTTPS project URL/);
+  }
 });
 
-test('identifies a mismatched Vercel and Worker service token', async () => {
+test('verifies sb_secret keys as apikey and stores only an encrypted platform envelope', async () => {
   configure();
-  mockResponse(401, { error: 'Unauthorized' });
-  await assert.rejects(listControlPlaneTenants(), {
-    message: /CONTROL_PLANE_SERVICE_TOKEN.*match.*SERVICE_TOKEN/,
-  });
-});
+  const tenantKey = 'sb_secret_tenant-test-key';
+  const platformKey = process.env.PLATFORM_SUPABASE_SECRET_KEY!;
+  const requests: Array<{ url: string; method: string; headers: Headers; body: string }> = [];
 
-test('identifies a missing Worker or incorrect control-plane URL', async () => {
-  configure();
-  mockResponse(404, { error: 'Not found' });
-  await assert.rejects(listControlPlaneTenants(), {
-    message: /HTTP 404.*CONTROL_PLANE_API_URL.*Worker is deployed/,
-  });
-});
-
-test('identifies a missing D1 binding or unapplied control-plane migration', async () => {
-  configure();
-  mockResponse(500, { error: 'Internal server error' });
-  await assert.rejects(listControlPlaneTenants(), {
-    message: /D1 database.*DB binding.*migrations/,
-  });
-});
-
-test('rejects a control-plane URL containing a path or query string', async () => {
-  configure('https://control-plane.example.workers.dev/v1');
-  await assert.rejects(listControlPlaneTenants(), {
-    message: /must contain only the control-plane origin/,
-  });
-});
-
-test('reports a network or workers.dev reachability failure separately', async () => {
-  configure();
-  globalThis.fetch = (async () => { throw new TypeError('connection failed'); }) as typeof fetch;
-  await assert.rejects(listControlPlaneTenants(), {
-    message: /could not be reached.*CONTROL_PLANE_API_URL.*workers.dev/,
-  });
-});
-
-test('stores Supabase secret keys as apikey credentials, not bearer JWTs', async () => {
-  configure();
-  process.env.TENANT_CREDENTIAL_ENCRYPTION_KEY = 'a'.repeat(64);
-  let calls = 0;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    calls += 1;
+    const url = String(input);
+    const method = (init?.method ?? 'GET').toUpperCase();
     const headers = new Headers(init?.headers);
-    if (calls === 1) {
-      assert.match(String(input), /\/rest\/v1\/dentdesk_schema_version/);
-      assert.equal(headers.get('apikey'), 'sb_secret_test-key');
+    const body = typeof init?.body === 'string' ? init.body : '';
+    requests.push({ url, method, headers, body });
+
+    if (url.includes('/rest/v1/dentdesk_schema_version')) {
+      assert.equal(headers.get('apikey'), tenantKey);
       assert.equal(headers.get('authorization'), null);
-      return new Response('[{"version":1}]', { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response('[{"version":1}]', {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
     }
-    assert.match(String(input), /\/v1\/tenants\//);
-    assert.equal(headers.get('authorization'), 'Bearer test-only-control-plane-token');
-    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-    assert.equal(body.schemaVersion, 1);
-    assert.equal(typeof body.ciphertext, 'string');
-    assert.equal(typeof body.nonce, 'string');
-    assert.equal(typeof body.authTag, 'string');
-    return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } });
+    assert.equal(headers.get('apikey'), platformKey);
+    assert.match(url, /platformproject1234567890\.supabase\.co\/rest\/v1\/(tenant_integrations|platform_audit_events)/);
+    assert.equal(body.includes(tenantKey), false);
+    if (url.includes('/tenant_integrations')) {
+      assert.equal(method, 'POST');
+      const envelope = JSON.parse(body) as Record<string, unknown>;
+      assert.equal(envelope.provider, 'supabase');
+      assert.equal(envelope.status, 'connected');
+      assert.equal(envelope.schema_version, 1);
+      assert.equal(typeof envelope.ciphertext, 'string');
+      assert.equal(typeof envelope.nonce, 'string');
+      assert.equal(typeof envelope.auth_tag, 'string');
+      assert.notEqual(envelope.ciphertext, tenantKey);
+      return new Response(null, { status: 204 });
+    }
+    assert.equal(url.includes('/platform_audit_events'), true);
+    assert.equal(method, 'POST');
+    assert.equal(body.includes(tenantKey), false);
+    return new Response(null, { status: 204 });
   }) as typeof fetch;
 
   const result = await connectTenantSupabase(
     '00000000-0000-4000-8000-000000000001',
     'https://abcdefghijklmnopqrst.supabase.co',
-    ' sb_secret_test-key ',
+    tenantKey,
   );
-  assert.equal(calls, 2);
+
   assert.equal(result.connected, true);
   assert.equal(result.schemaVersion, 1);
+  assert.equal(result.projectRef, 'abcde…qrst');
+  assert.equal(requests.length, 3);
+});
+
+test('rejects a Supabase project with an invalid key without persisting anything', async () => {
+  configure();
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    return new Response('{"message":"invalid key"}', { status: 401 });
+  }) as typeof fetch;
+  await assert.rejects(
+    connectTenantSupabase(
+      '00000000-0000-4000-8000-000000000001',
+      'https://abcdefghijklmnopqrst.supabase.co',
+      'sb_publishable_not-secret',
+    ),
+    { message: /Use the project secret key/ },
+  );
+  assert.equal(calls, 1);
 });
 
 test('allows Cartesia API key and voice ID to be saved in separate steps', () => {
