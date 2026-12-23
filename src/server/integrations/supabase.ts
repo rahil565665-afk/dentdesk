@@ -33,7 +33,7 @@ function parseJsonRecord(value: unknown): Record<string, unknown> {
 function mapControlPlaneTenant(row: Record<string, unknown>): ManagedCompany {
   return {
     id: String(row.id ?? ''), slug: String(row.slug ?? ''), name: String(row.name ?? ''),
-    business_type: String(row.business_type ?? ''), is_active: row.is_active === true || row.is_active === 1,
+    business_type: row.business_type === 'water_leak_repair' ? 'law_firm' : String(row.business_type ?? ''), is_active: row.is_active === true || row.is_active === 1,
     timezone: String(row.timezone ?? 'UTC'), receptionist_config: parseJsonRecord(row.receptionist_config) as Company['receptionist_config'],
     created_at: typeof row.created_at === 'string' ? row.created_at : undefined,
     integration_status: parseJsonRecord(row.integration_status) as ManagedCompany['integration_status'],
@@ -109,7 +109,7 @@ export async function updateAgentCallLog(tenantId: string, callId: string, field
   const db = await getTenantSupabase(tenantId);
   const result = await db.from('call_logs').update(fields).eq('tenant_id', tenantId).eq('id', callId).select('id').maybeSingle();
   if (result.error) throw new Error(`Could not update call log: ${result.error.message}`);
-  if (!result.data) throw new Error('Call log was not found for this clinic.');
+  if (!result.data) throw new Error('Call log was not found for this firm.');
 }
 
 export async function addMessage(tenantId: string, callId: string, role: string, content: string): Promise<void> {
