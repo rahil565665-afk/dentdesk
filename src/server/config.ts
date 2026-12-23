@@ -73,7 +73,7 @@ export function assertServerConfig(): void {
   }
   if (
     parsedPlatformUrl.protocol !== 'https:' ||
-    !/^[a-z0-9]{20}\\.supabase\\.co$/i.test(parsedPlatformUrl.hostname) ||
+    !/^[a-z0-9]{20}\.supabase\.co$/i.test(parsedPlatformUrl.hostname) ||
     parsedPlatformUrl.port ||
     parsedPlatformUrl.username ||
     parsedPlatformUrl.password ||
