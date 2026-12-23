@@ -46,7 +46,7 @@ function dashboardOrigin(): string {
     if (url.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(url.hostname)) throw new Error('origin');
     return url.origin;
   } catch {
-    throw new HttpError(503, 'Set the dashboard HTTPS origin before deploying a clinic agent.');
+    throw new HttpError(503, 'Set the dashboard HTTPS origin before deploying a firm intake assistant.');
   }
 }
 
@@ -375,7 +375,7 @@ apiRouter.get('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
     cartesia: configuredStatus(company, 'cartesia'),
     calcom: configuredStatus(company, 'calcom'),
     twilio: configuredStatus(company, 'twilio'),
-    supabase: { configured: tenantSupabase.configured, updatedAt: tenantSupabase.lastVerifiedAt, note: tenantSupabase.configured ? `Clinic project ${tenantSupabase.projectRef} · schema v${tenantSupabase.schemaVersion}` : 'Connect this firm’s own Supabase project.' },
+    supabase: { configured: tenantSupabase.configured, updatedAt: tenantSupabase.lastVerifiedAt, note: tenantSupabase.configured ? `Firm project ${tenantSupabase.projectRef} · schema v${tenantSupabase.schemaVersion}` : 'Connect this firm’s own Supabase project.' },
   };
   res.json({ integrations });
 }));
@@ -420,7 +420,7 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
       config.cartesia = { ...cartesia, voice_id: input.voiceId };
     }
     if (!input.apiKey && !input.voiceId) throw new HttpError(400, 'Enter a Cartesia API key or voice ID.');
-    nextStatus = { configured: Boolean(existingStatus.configured || input.apiKey) && Boolean((nestedRecord(config.cartesia)).voice_id), updatedAt, note: 'Credentials stay server-side; voice ID is clinic configuration' };
+    nextStatus = { configured: Boolean(existingStatus.configured || input.apiKey) && Boolean((nestedRecord(config.cartesia)).voice_id), updatedAt, note: 'Credentials stay server-side; voice ID is firm configuration' };
   } else if (input.provider === 'calcom') {
     if (input.apiKey) {
       await setRenderEnvironmentVariable(company.render_service_id, 'CALCOM_API_KEY', input.apiKey);
