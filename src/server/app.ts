@@ -30,6 +30,9 @@ app.use('/api', (req, _res, next) => {
   next();
 });
 app.use('/api', apiRouter);
+app.use('/api', (req: Request, res: Response) => {
+  res.status(404).json({ error: `API route not found (${req.method} ${req.path}).` });
+});
 app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   const status = typeof error === 'object' && error && 'status' in error && typeof error.status === 'number' ? error.status : 500;
   if (status >= 500) console.error('[api-error]', safeErrorMessage(error));
