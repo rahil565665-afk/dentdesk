@@ -48,11 +48,42 @@ export function cookieOptions(name = SESSION_COOKIE, secure = requestIsSecure())
 }
 
 export function assertServerConfig(): void {
-  const missing = ['DASHBOARD_ADMIN_PASSCODE']
-    .filter((name) => !process.env[name]?.trim());
+  const required = [
+    'DASHBOARD_ADMIN_PASSCODE',
+    'PLATFORM_SUPABASE_URL',
+    'PLATFORM_SUPABASE_SECRET_KEY',
+    'TENANT_CREDENTIAL_ENCRYPTION_KEY',
+  ];
+  const missing = required.filter((name) => !process.env[name]?.trim());
   if (missing.length) throw new Error(`Missing server configuration: ${missing.join(', ')}`);
+
   const passcode = process.env.DASHBOARD_ADMIN_PASSCODE ?? '';
-  if (passcode.length < 8 || passcode.length > 128) throw new Error('DASHBOARD_ADMIN_PASSCODE must be between 8 and 128 characters.');
+  if (passcode.length < 8 || passcode.length > 128) {
+    throw new Error('DASHBOARD_ADMIN_PASSCODE must be between 8 and 128 characters.');
+  }
+  const encryptionKey = process.env.TENANT_CREDENTIAL_ENCRYPTION_KEY ?? '';
+  if (!/^[0-9a-f]{64}$/i.test(encryptionKey)) {
+    throw new Error('TENANT_CREDENTIAL_ENCRYPTION_KEY must be a 32-byte key encoded in 64 hexadecimal characters.');
+  }
+
+  const platformUrl = process.env.PLATFORM_SUPABASE_URL ?? '';
+  let parsedPlatformUrl: URL;
+  try { parsedPlatformUrl = new URL(platformUrl); } catch {
+    throw new Error('PLATFORM_SUPABASE_URL must be a valid Supabase project URL.');
+  }
+  if (
+    parsedPlatformUrl.protocol !== 'https:' ||
+    !/^[a-z0-9]{20}\\.supabase\\.co$/i.test(parsedPlatformUrl.hostname) ||
+    parsedPlatformUrl.port ||
+    parsedPlatformUrl.username ||
+    parsedPlatformUrl.password ||
+    parsedPlatformUrl.pathname !== '/' ||
+    parsedPlatformUrl.search ||
+    parsedPlatformUrl.hash
+  ) {
+    throw new Error('PLATFORM_SUPABASE_URL must be the HTTPS origin of the platform Supabase project.');
+  }
+
   sessionSecretBytes();
   platformJwtSecretBytes();
 }
