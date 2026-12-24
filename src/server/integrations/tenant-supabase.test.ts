@@ -3,6 +3,7 @@ import { afterEach, test } from 'node:test';
 import type { Request, Response } from 'express';
 import {
   connectTenantSupabase,
+  discoverExistingTenantWorkspace,
   disconnectTenantSupabase,
   getTenantSupabase,
   getTenantSupabaseStatus,
@@ -94,6 +95,62 @@ test('stores each clinic connection in a clinic-scoped encrypted HttpOnly cookie
   assert.equal(savedCookie.value.includes('abcdefghijklmnopqrst'), false);
   assert.equal(savedCookie.value.includes('sb_secret_firm-test-key'), false);
   assert.equal(requests.length, 1);
+});
+
+test('discovers exactly one existing clinic from the Supabase project that is connected', async () => {
+  configure();
+  const requested: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    requested.push(url);
+    assert.equal(headers.get('apikey'), 'sb_secret_existing-clinic');
+    assert.equal(headers.get('authorization'), null);
+    if (url.includes('/dentdesk_schema_version')) return json([{ version: 2 }]);
+    if (url.includes('/dentdesk_firm')) return json([{ id: TENANT_A }]);
+    throw new Error(`Unexpected request: ${url}`);
+  }) as typeof fetch;
+
+  const result = await discoverExistingTenantWorkspace(
+    'https://abcdefghijklmnopqrst.supabase.co',
+    'sb_secret_existing-clinic',
+  );
+  assert.deepEqual(result, {
+    tenantId: TENANT_A,
+    projectRef: 'abcdefghijklmnopqrst',
+    schemaVersion: 2,
+  });
+  assert.equal(requested.length, 2);
+});
+
+test('does not invent a clinic when the connected database has no workspace row', async () => {
+  configure();
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.includes('/dentdesk_schema_version')) return json([{ version: 2 }]);
+    if (url.includes('/dentdesk_firm')) return json([]);
+    throw new Error(`Unexpected request: ${url}`);
+  }) as typeof fetch;
+
+  await assert.rejects(
+    discoverExistingTenantWorkspace('https://abcdefghijklmnopqrst.supabase.co', 'sb_secret_existing-clinic'),
+    { message: /No existing CounselDesk workspace/ },
+  );
+});
+
+test('rejects a clinic project containing multiple workspace rows', async () => {
+  configure();
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.includes('/dentdesk_schema_version')) return json([{ version: 2 }]);
+    if (url.includes('/dentdesk_firm')) return json([{ id: TENANT_A }, { id: TENANT_B }]);
+    throw new Error(`Unexpected request: ${url}`);
+  }) as typeof fetch;
+
+  await assert.rejects(
+    discoverExistingTenantWorkspace('https://abcdefghijklmnopqrst.supabase.co', 'sb_secret_existing-clinic'),
+    { message: /more than one CounselDesk workspace/ },
+  );
 });
 
 test('reads only the active clinic connection and rejects a different clinic ID', async () => {
