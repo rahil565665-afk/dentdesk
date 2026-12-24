@@ -52,7 +52,7 @@ The connected Vercel project uses Hobby, whose documented maximum function durat
 1. Apply all central Platform Supabase migrations.
 2. Configure required Production environment variables in the Vercel project.
 3. Preserve and verify the exact existing credential encryption key.
-4. Recover/import previous firm and membership records from a verified backup; previous registry data was not available during this code review.
+4. Recreate firm workspaces and memberships manually; the connected Cloudflare account exposed no D1 database or Worker to export, so old registry records and encrypted integration envelopes were not migrated.
 5. Re-enter provider API keys that were saved only in the old per-firm runtime.
 6. Pass CI, including TypeScript, Vite build, Python imports, Python tests, signing parity and tenant isolation.
 7. Test real Gemini/Cartesia audio, interruptions and Cal.com operations with test accounts.
