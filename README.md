@@ -24,7 +24,7 @@ Call audio is streamed live to the configured speech/AI providers. Raw audio and
 - It does not claim the call is privileged, confidential, or sufficient to create an attorney-client relationship.
 - It captures exact dates and urgency as stated by callers, but does not calculate deadlines or promise the firm can meet them. Imminent deadlines are escalated to human staff.
 - Consultation bookings, reschedules and cancellations require the browser user to approve the exact calendar action. A successful booking does not mean the firm has accepted representation.
-- Human escalation in this browser demo is a visible handoff event only; it does not place a telephone call.
+- Human escalation records a handoff-request flag and reason in call activity only when the database update succeeds. It does not notify firm staff, deliver the caller's message, place a telephone call or transfer the session.
 
 Do not test this application with live confidential matter details until the law firm has approved the intake script, privacy notice, conflict-check workflow, data handling and required professional safeguards.
 
