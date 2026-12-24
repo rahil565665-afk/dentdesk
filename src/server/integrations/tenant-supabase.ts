@@ -138,17 +138,74 @@ export async function discoverExistingTenantWorkspace(
   const { url, projectRef } = validateSupabaseUrl(rawUrl);
   const schemaVersion = await verifyFirmProject(url, secretKey);
   const client = createServerSupabaseClient(url, secretKey);
-  const result = await client.from('dentdesk_firm').select('id').limit(2);
-  if (result.error) {
-    console.error('[tenant-db] existing workspace discovery failed', { code: result.error.code ?? 'unknown' });
+  const existing = await client.from('dentdesk_firm').select('id').limit(2);
+  if (existing.error) {
+    console.error('[tenant-db] existing workspace discovery failed', { code: existing.error.code ?? 'unknown' });
     throw new HttpError(400, 'This project does not contain a readable CounselDesk workspace. Apply both clinic migrations and retry.');
   }
-  const rows = result.data ?? [];
-  if (rows.length === 0) throw new HttpError(404, 'No existing CounselDesk workspace was found in this project. Use Add law firm to create a new clinic.');
-  if (rows.length !== 1) throw new HttpError(409, 'This Supabase project contains more than one CounselDesk workspace. Each clinic must use its own Supabase project.');
-  const tenantId = String((rows[0] as Record<string, unknown>).id ?? '');
-  if (!UUID_RE.test(tenantId)) throw new HttpError(503, 'The CounselDesk workspace in this project has an invalid identifier.');
-  return { tenantId: tenantId.toLowerCase(), projectRef, schemaVersion };
+  const existingRows = existing.data ?? [];
+  if (existingRows.length > 1) {
+    throw new HttpError(409, 'This Supabase project contains more than one CounselDesk workspace. Each clinic must use its own Supabase project.');
+  }
+  if (existingRows.length === 1) {
+    const tenantId = String((existingRows[0] as Record<string, unknown>).id ?? '');
+    if (!UUID_RE.test(tenantId)) throw new HttpError(503, 'The CounselDesk workspace in this project has an invalid identifier.');
+    return { tenantId: tenantId.toLowerCase(), projectRef, schemaVersion };
+  }
+
+  // Older clinic projects contain operational rows but may not yet have a
+  // dentdesk_firm row. Recover the original clinic UUID from those clinic-owned
+  // records before creating a small profile placeholder; this keeps their old
+  // call/consultation rows attached to the same tenant ID.
+  const [calls, appointments, messages] = await Promise.all([
+    client.from('call_logs').select('tenant_id').limit(5000),
+    client.from('receptionist_appointments').select('tenant_id').limit(5000),
+    client.from('conversation_messages').select('tenant_id').limit(5000),
+  ]);
+  const failed = [calls, appointments, messages].find((result) => result.error);
+  if (failed?.error) {
+    console.error('[tenant-db] legacy tenant ID recovery failed', { code: failed.error.code ?? 'unknown' });
+    throw new HttpError(503, 'Could not inspect this clinic’s existing operational records. Verify migration 0001 and reconnect.');
+  }
+  const recoveredIds = new Set(
+    [...(calls.data ?? []), ...(appointments.data ?? []), ...(messages.data ?? [])]
+      .map((row) => String((row as Record<string, unknown>).tenant_id ?? '').toLowerCase())
+      .filter((id) => UUID_RE.test(id)),
+  );
+  if (recoveredIds.size > 1) {
+    throw new HttpError(409, 'This Supabase project contains operational records for multiple clinic IDs. It cannot be connected as a single-clinic database.');
+  }
+  if (recoveredIds.size === 0) {
+    throw new HttpError(404, 'No CounselDesk workspace or existing clinic records were found in this project. Use Add new clinic only when creating a new clinic.');
+  }
+
+  const tenantId = [...recoveredIds][0]!;
+  const placeholderName = `Clinic ${projectRef.slice(0, 6)}`;
+  const seeded = await client.from('dentdesk_firm').insert({
+    id: tenantId,
+    slug: `clinic-${projectRef}`,
+    name: placeholderName,
+    business_type: 'law_firm',
+    is_active: true,
+    timezone: 'America/New_York',
+    receptionist_config: {
+      firm_name: placeholderName,
+      greeting: 'Thank you for calling. How can I help you today?',
+      practice_areas: [],
+      jurisdictions: [],
+      knowledge_base: '',
+      faqs: [],
+      working_hours: {},
+      voice_output_mode: 'native',
+      profile_needs_setup: true,
+    },
+    integration_status: {},
+  }).select('id').single();
+  if (seeded.error) {
+    console.error('[tenant-db] legacy clinic workspace recovery failed', { code: seeded.error.code ?? 'unknown' });
+    throw new HttpError(503, 'Recovered the existing clinic ID but could not create its workspace profile. Check migration 0002 and try again.');
+  }
+  return { tenantId, projectRef, schemaVersion };
 }
 
 async function verifyFirmProject(url: string, secretKey: string): Promise<number> {
