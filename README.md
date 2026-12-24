@@ -1,110 +1,132 @@
 # CounselDesk
 
-> **Production status — checked 24 December 2026:** PR #16 was merged into `main` as commit `d0f439883c85b9dff02a4e9485eb1da52cbf427c`. Vercel automatically started Production deployment `dpl_CxqSha1buQ7PW5JRgbSdj4tg34Tp`, but that build was canceled before cutover because the new central Platform Supabase environment variables are not configured. The active Production release therefore remains deployment `dpl_CTHzvhfDNuqrDJco6v189q9aLpH7`, commit `15ecef9bd2ad17b1ae8763f2adee98509bdbdfab`, which still uses the Cloudflare D1 registry and per-firm Render voice services. The merged shared-Vercel architecture is in `main`, but **is not yet live in Production**.
+> **Architecture decision:** CounselDesk does **not** use, require, or provision a platform-wide Supabase project, central tenant registry, central credential database, or shared database for clinics. Each clinic independently connects its own Supabase project in its own workspace. That clinic's project is the source of truth for its workspace configuration, encrypted provider credentials, call records, and consultation records. There is no `PLATFORM_SUPABASE_URL` or `PLATFORM_SUPABASE_SECRET_KEY` environment variable.
 
-> **Two separate Supabase roles:** Each client enters its own Supabase project URL and secret key inside that client’s workspace. That database stores only that client’s operational records. `PLATFORM_SUPABASE_URL` and `PLATFORM_SUPABASE_SECRET_KEY` connect once to the application-owned registry/credential vault. They store the multi-client workspace list, membership metadata and encrypted envelopes containing each client’s separate Supabase connection details and provider keys. They are **not** a shared database for client calls, contacts, conversations or consultations.
+> **Production status — checked 24 December 2026:** The prior Vercel Production release is still deployment `dpl_CTHzvhfDNuqrDJco6v189q9aLpH7`, commit `15ecef9bd2ad17b1ae8763f2adee98509bdbdfab`. That live release uses the older Cloudflare D1 directory and per-clinic Render voice services. PR #16 introduced an unwanted central Platform Supabase dependency and was merged; this corrective branch removes that dependency and changes each clinic's own Supabase project to hold that clinic's complete application data. The shared Vercel architecture described below is not live in Production until this correction is merged and deployed.
 
-CounselDesk is a passcode-protected, multi-firm dashboard for configuring and testing AI legal-intake assistants. The dashboard, Node API and Python/Pipecat WebSocket voice runtime are all part of **one Vercel project and one production deployment**.
+CounselDesk is a passcode-protected dashboard for configuring and testing AI legal-intake assistants. The dashboard, Node API, and Python/Pipecat voice runtime are intended to run in **one Vercel project and one Production deployment**. Creating a clinic creates a workspace record in that clinic's own Supabase project; it does not create another hosting service, Vercel project, deployment, or hostname.
 
-Creating a firm creates a tenant record and stores its configuration. It does **not** create a separate service, function deployment, project or Vercel deployment. Every firm's voice session is handled by the same Vercel Python function at /api/voice; the function selects the firm's settings and encrypted provider keys only after validating a short-lived tenant-scoped voice token.
+## Supabase and clinic isolation
 
-## Runtime and data architecture
+**Every clinic connects its own independent Supabase project. There is no central Supabase project and no central registry.**
 
-- **Vercel:** Hosts the Vite dashboard, Node/Express API and the shared FastAPI/Pipecat voice function. api/voice.py maps to /api/voice in the same project. The Python function uses the root requirements.txt.
-- **Shared voice runtime:** One Python app serves all firms. A WebSocket request includes a tenant ID and a short-lived signed token. The server verifies the token against the tenant-derived key, loads only that firm's settings and provider credentials, and runs its Pipecat audio pipeline. Per-request bridge credentials use Python task-local context to prevent cross-tenant leakage.
-- **Platform Supabase:** Stores firm/workspace metadata, memberships, integration status, encrypted firm-database credentials, encrypted provider keys and redacted audit events. Provider secrets are encrypted with AES-256-GCM before storage.
-- **Firm Supabase:** Each firm still uses its own Supabase project for call logs and consultation records. These are data stores, not hosting or deployment services. The central platform key and each firm's database key remain server-side and are never sent to the browser or voice function.
-- **AI/calendar providers:** Gemini is required for reasoning. Speech can use Gemini or Cartesia. Cal.com is optional. Provider keys are loaded per firm for each new voice session.
+Inside a clinic workspace, an administrator enters that clinic's Supabase project URL and secret/service-role key. The application verifies the connection and stores the clinic's workspace settings, encrypted integration credentials, call logs, and consultation metadata in that same clinic project. No other clinic's settings, credentials, calls, or consultations are stored there.
 
-The same Vercel deployment serves all firms. No per-firm URL is stored, no deployment is created during firm onboarding, and no provider secret is injected into a new service's environment.
+For each clinic, run these SQL migrations in that clinic's own Supabase SQL Editor, in order:
+
+1. `supabase/tenant-migrations/0001_dentdesk_operational_schema.sql`
+2. `supabase/tenant-migrations/0002_dentdesk_workspace_and_integrations.sql`
+
+Migration 0002 adds the clinic's own `dentdesk_firm` workspace table and `dentdesk_tenant_integrations` encrypted provider-secret table. It also advances that clinic's schema version to 2. Do not run these migrations in a separate platform project.
+
+### Where clinic connections are kept
+
+The browser keeps a **local, non-secret directory** of connected clinics in its own `localStorage`. It contains workspace identifiers, display names, configuration summaries, and connection status only. It does not contain Supabase URLs, Supabase keys, Gemini keys, Cartesia keys, or Cal.com keys.
+
+Each clinic's Supabase URL and secret key are encrypted by the Node server using AES-256-GCM. The encrypted connection is returned as an HttpOnly, Secure (on HTTPS), SameSite cookie scoped to that clinic ID. The Node server decrypts it only when handling requests for that clinic. The Python voice runtime does not receive the plaintext Supabase URL or key; it forwards the selected clinic's opaque encrypted connection cookie over the authenticated, same-origin server bridge. The Node API then accesses that clinic's Supabase project.
+
+Provider credentials (Gemini, Cartesia, Cal.com, and retained Twilio fields) are encrypted with AES-256-GCM and stored in the **same clinic's own** `dentdesk_tenant_integrations` table. The Python runtime receives only the active clinic's provider credentials over the short-lived authenticated bridge.
+
+**Browser/device limitation:** the clinic directory and each clinic's connection cookie are local to the browser where that clinic was connected. When using a different browser, a new device, or a cleared browser profile, reconnect each clinic by entering that clinic's own Supabase URL and secret key. This is intentional: without a central registry, CounselDesk cannot discover clinics or retrieve their connections from another device.
+
+## Runtime architecture
+
+- **Vercel:** one project hosts the Vite dashboard, Node/Express API, and shared FastAPI/Pipecat WebSocket function at `/api/voice`.
+- **Node API:** reads and writes the selected clinic's own Supabase project using that clinic's encrypted browser connection cookie.
+- **Python voice runtime:** one shared Pipecat application handles all clinics. A short-lived tenant-bound voice token identifies the active clinic. The Python task-local `ContextVar` holds the opaque connection cookie only for that WebSocket session, and forwards it to the Node bridge.
+- **Clinic database:** each clinic's own Supabase project holds that clinic's workspace settings, encrypted provider keys, call records, consultation records, and related operational metadata.
+- **Browser directory:** `localStorage` stores non-secret clinic labels and workspace summaries for this browser only. It is not a server-side directory or database.
+- **Providers:** Gemini powers conversation reasoning. Speech can use Gemini or Cartesia. Cal.com is optional. Provider keys are configured separately for each clinic.
+
+The app does not use a Cloudflare Worker, D1 registry, Render service provisioning, or per-clinic voice hosting in this target architecture.
 
 ## Important Vercel WebSocket limit
 
-The connected Vercel project is on the Hobby plan. Vercel documents a maximum function duration of **300 seconds** on Hobby, so a single WebSocket voice session can be terminated after approximately five minutes. The voice tester warns before that limit and explains why a session may disconnect. Vercel Pro documents a maximum duration of 800 seconds, subject to the plan and function configuration. Do not represent the Hobby configuration as suitable for unlimited-length calls.
+The connected Vercel project is on the Hobby plan. Vercel documents a maximum function duration of **300 seconds** on Hobby, so a voice WebSocket may be terminated after approximately five minutes. The voice tester warns before that limit. Vercel Pro documents a higher maximum, subject to the plan and function configuration. This is a hosting limit, not an application retry setting.
 
-The current product is a browser voice-test and intake workflow. It does not implement PSTN/phone calling, and it has not been provider-backed load-tested for production call-center traffic.
-
-## Central platform database setup
-
-Create a dedicated central Supabase project for CounselDesk administration. In its SQL Editor, apply these migrations in order:
-
-1. supabase/migrations/202610260001_initial_schema.sql
-2. supabase/migrations/202610270002_company_integrations.sql
-3. supabase/migrations/202612240003_platform_integrations.sql
-4. supabase/migrations/202612240004_remove_legacy_service_metadata.sql
-
-The last migration safely removes obsolete per-service deployment columns from a database that may have received an older schema.
-
-For every firm, create or select that firm's own Supabase project and run:
-
-    supabase/tenant-migrations/0001_dentdesk_operational_schema.sql
-
-See [Platform Supabase setup](docs/platform-supabase-setup.md) and the [shared Vercel runtime and data architecture](docs/shared-vercel-runtime-architecture.md) for environment variables, security requirements and migration notes.
+The current product is a browser voice-test and intake workflow. It does not implement PSTN/phone calling and has not been provider-backed load-tested for production call-center traffic.
 
 ## Production environment variables
 
-Configure these as protected **Production** environment variables in Vercel. Preview deployments are disabled for this project.
+Configure these as protected server-side **Production** environment variables in Vercel:
 
 Required:
-- DASHBOARD_ADMIN_PASSCODE — 8–128 characters.
-- DASHBOARD_SESSION_SECRET — at least 32 bytes.
-- PLATFORM_JWT_SIGNING_SECRET — 32-byte secret used to derive tenant-scoped voice and bridge keys.
-- PLATFORM_SUPABASE_URL — root HTTPS URL for the central platform project.
-- PLATFORM_SUPABASE_SECRET_KEY — server-side sb_secret_* or legacy service-role key; never a publishable/anon key.
-- TENANT_CREDENTIAL_ENCRYPTION_KEY — stable 32-byte AES-256-GCM key, encoded as 64 hexadecimal characters.
-- APP_PUBLIC_URL — exact HTTPS origin used by the browser and the shared voice runtime.
+- `DASHBOARD_ADMIN_PASSCODE` — 8–128 characters.
+- `DASHBOARD_SESSION_SECRET` — at least 32 bytes. Signs dashboard sessions and derives per-clinic encrypted connection-cookie keys.
+- `PLATFORM_JWT_SIGNING_SECRET` — a 32-byte signing key used only to derive tenant-scoped voice/bridge token keys. The legacy variable name does **not** mean that a platform database exists.
+- `TENANT_CREDENTIAL_ENCRYPTION_KEY` — stable 32-byte AES-256-GCM key encoded as 64 hexadecimal characters; encrypts provider credentials before they are stored in each clinic's database.
+- `APP_PUBLIC_URL` — exact HTTPS origin used by the dashboard and shared voice runtime.
 
 Optional server-side defaults:
-- GEMINI_API_KEY
-- CARTESIA_API_KEY
-- CARTESIA_VOICE_ID
-- CALCOM_API_KEY
+- `GEMINI_API_KEY`
+- `CARTESIA_API_KEY`
+- `CARTESIA_VOICE_ID`
+- `CALCOM_API_KEY`
 
-Prefer per-firm keys entered through Integrations; the application encrypts them in Platform Supabase and uses them for that tenant only. Never place secrets in VITE_* variables or client source.
+Prefer entering provider credentials separately in each clinic's Integrations page. They are encrypted and stored in that clinic's Supabase project. Never put secrets in `VITE_*` variables or client source.
 
-The encryption key must remain unchanged across deployments. Replacing it without re-encrypting every stored credential envelope makes those credentials unrecoverable. Do not paste secrets into chat, commit them, or put them into a client-visible environment variable.
+**Not required and must not be added:** `PLATFORM_SUPABASE_URL`, `PLATFORM_SUPABASE_SECRET_KEY`, or any shared Supabase registry credentials. Each clinic supplies its own Supabase connection through the application UI.
+
+Keep `DASHBOARD_SESSION_SECRET` and `TENANT_CREDENTIAL_ENCRYPTION_KEY` stable. Changing them without a controlled migration/rotation can invalidate clinic connection cookies or make saved provider credentials unrecoverable. Do not paste secrets into chat or commit them to source control.
 
 ## Local development
 
 Run the dashboard and Node API:
 
-    pnpm install
-    cp .env.example .env
-    pnpm dev
+```bash
+pnpm install
+cp .env.example .env
+pnpm dev
+```
 
 Run the shared Python voice app locally in a second terminal:
 
-    cd agent
-    python -m venv .venv
-    . .venv/bin/activate
-    pip install -r requirements.txt
-    cp .env.example .env
-    set -a
-    . ./.env
-    set +a
-    uvicorn main:APP --host 0.0.0.0 --port 10000 --no-access-log
+```bash
+cd agent
+python -m venv .venv
+. .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+set -a
+. ./.env
+set +a
+uvicorn main:APP --host 0.0.0.0 --port 10000 --no-access-log
+```
 
-Vite proxies /api/voice WebSocket requests to the local Python process. Local dashboard and voice processes must share the same PLATFORM_JWT_SIGNING_SECRET and APP_PUBLIC_URL=http://localhost:3000.
+Vite proxies `/api/voice` WebSocket requests to the local Python process. The local dashboard and voice processes must share the same `PLATFORM_JWT_SIGNING_SECRET` and `APP_PUBLIC_URL=http://localhost:3000`.
+
+## Migration from the previous application
+
+The prior Production version used Cloudflare D1 for a central clinic directory and per-clinic Render agents. That old registry could not be exported through the connected Cloudflare account (no D1 databases or Worker scripts were visible), so its clinic configuration rows and saved provider credentials are not automatically migrated.
+
+The clinics' own Supabase projects and operational records are separate from that old directory. They are not deleted by this change. For each clinic:
+1. Connect its existing Supabase project in the dashboard.
+2. Apply migration 0002 if it has not already been applied.
+3. Re-enter the clinic profile/settings if they were only stored in the old registry.
+4. Re-enter its Gemini, Cartesia, and Cal.com credentials if they are not already present in that clinic's database.
+5. Test its calls and consultation records, and verify another clinic cannot access them.
+
+Because there is no central registry, repeat the connection step on each browser/device that needs to access that clinic. Do not create or configure a shared Platform Supabase project.
 
 ## Validation and release
 
-CI runs TypeScript type checking, Node integration tests, the Vite production build, Python dependency installation, Python compilation, unit tests and an import check of the actual Vercel ASGI entrypoint.
+CI runs TypeScript checks, Node integration tests, the Vite production build, Python dependency installation, Python compilation, Python unit tests, and an import check of the Vercel ASGI entrypoint.
 
-Before the single production release:
-1. Apply all four central Platform Supabase migrations.
-2. Set and verify all required Production environment variables without changing the existing encryption key.
-3. No old registry export was recoverable from the connected Cloudflare account (it exposed zero D1 databases and zero Worker scripts). Existing firms and membership records are therefore not migrated; recreate them in the new registry after cutover. Do not assume previous workspaces will appear.
-4. Re-enter any provider credentials that existed only in the previous per-firm runtime. Those keys are not automatically recoverable from this repository.
-5. Test login, firm listing, a firm's Supabase connection, native Gemini voice, Cartesia voice if enabled, interruptions, the five-minute disconnect behavior, and Cal.com booking/rescheduling/cancellation with real test accounts.
-6. Confirm the production function logs and tenant isolation with at least two test firms.
+Before replacing the existing Production release:
+1. Confirm every clinic's own Supabase project has migrations 0001 and 0002 applied.
+2. Configure the required Vercel variables above; do not add platform Supabase variables.
+3. Test connecting, disconnecting, reconnecting, and reloading at least two clinics with different Supabase projects in the same browser.
+4. Test that clinic A cannot read clinic B's settings, provider credentials, call logs, or consultations.
+5. Test a second browser/device and confirm that each clinic requires its own independent connection there.
+6. Run real test sessions for Gemini, Cartesia if enabled, and Cal.com booking/rescheduling/cancellation.
+7. Test microphone permissions, interruptions, disconnects, concurrent voice sessions, and the Hobby five-minute function limit.
 
-Do not trigger another Production deployment until the Platform Supabase project is provisioned, the migrations are applied, and the required Production environment variables are set. A successful build alone does not prove that production data access or real provider sessions work.
+A green CI build does not substitute for live Supabase, provider, voice, and tenant-isolation testing.
 
 ## Repository layout
 
-- src/client/ — dashboard, firm settings, integrations, call activity and browser voice tester.
-- src/server/ — Node API, authentication, Platform Supabase and encrypted tenant/provider credentials.
-- api/voice.py — Vercel Python Function entrypoint for the shared voice runtime.
-- agent/ — Pipecat voice pipeline, task-local tenant bridge, scheduling and provider adapters.
-- supabase/migrations/ — central platform database migrations.
-- supabase/tenant-migrations/ — operational schema applied separately to each firm's Supabase project.
+- `src/client/` — dashboard, browser-local clinic directory, settings, integrations, call activity, and voice tester.
+- `src/server/` — Node API, passcode authentication, clinic-scoped encrypted connection handling, and Supabase access.
+- `api/voice.py` — Vercel Python Function entrypoint for the shared voice runtime.
+- `agent/` — Pipecat voice pipeline, task-local clinic bridge context, scheduling, and provider adapters.
+- `supabase/tenant-migrations/` — schema migrations applied separately to each clinic's own Supabase project.
