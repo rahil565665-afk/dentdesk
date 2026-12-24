@@ -174,7 +174,9 @@ export async function getTenantSupabase(tenantId: string): Promise<SupabaseClien
     throw new HttpError(409, 'Connect and verify this firm’s Supabase project before using its call and consultation records.');
   }
 
-  const cachedVersion = `${row.key_version}:${row.updated_at ?? row.last_verified_at ?? ''}`;
+  // Include the random nonce so two rotations in the same timestamp tick still
+  // produce distinct cache versions.
+  const cachedVersion = `${row.key_version}:${row.updated_at ?? row.last_verified_at ?? ''}:${row.nonce}`;
   const cached = clients.get(tenantId);
   if (row.key_version >= 2 && cached?.version === cachedVersion) return cached.client;
 
@@ -221,7 +223,7 @@ export async function getTenantSupabase(tenantId: string): Promise<SupabaseClien
     } else if (!data) {
       throw new HttpError(409, 'This firm’s Supabase connection changed while it was being loaded. Refresh the workspace and retry.');
     } else {
-      version = `${upgraded.keyVersion}:${now}`;
+      version = `${upgraded.keyVersion}:${now}:${upgraded.nonce}`;
       await writePlatformAuditEvent(tenantId, 'integration.supabase.envelope_upgraded');
     }
   }
