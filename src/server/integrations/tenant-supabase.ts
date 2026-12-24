@@ -26,6 +26,10 @@ export function tenantConnectionCookieName(tenantId: string): string {
   return `counseldesk_tenant_${tenantId.toLowerCase()}`;
 }
 
+function tenantConnectionCookiePath(tenantId: string): string {
+  return `/api/tenants/${tenantId.toLowerCase()}`;
+}
+
 function secureRequest(req?: Request): boolean {
   return Boolean(req?.get('origin')?.startsWith('https://') || process.env.APP_PUBLIC_URL?.startsWith('https://') || process.env.VERCEL_URL);
 }
@@ -178,7 +182,7 @@ export async function connectTenantSupabase(
     httpOnly: true,
     secure: secureRequest(req),
     sameSite: 'lax',
-    path: '/',
+    path: tenantConnectionCookiePath(tenantId),
     maxAge: COOKIE_MAX_AGE_MS,
   });
   // Make the newly issued connection available to other operations in this request.
@@ -196,6 +200,16 @@ export async function connectTenantSupabase(
     schemaVersion,
     lastVerifiedAt: verifiedAt,
   };
+}
+
+export function getTenantSupabaseConnectionCookie(tenantId: string): string {
+  const cookieValue = currentRequest()?.cookies?.[tenantConnectionCookieName(tenantId)];
+  if (!cookieValue || typeof cookieValue !== 'string') {
+    throw new HttpError(409, 'Connect this clinic’s own Supabase project before starting a voice session.');
+  }
+  // Authentication/decryption is performed by getTenantSupabase before this is
+  // returned to a short-lived signed voice token.
+  return cookieValue;
 }
 
 export async function getTenantSupabase(tenantId: string): Promise<SupabaseClient> {
@@ -247,7 +261,7 @@ export function disconnectTenantSupabase(tenantId: string, req: Request, res: Re
     httpOnly: true,
     secure: secureRequest(req),
     sameSite: 'lax',
-    path: '/',
+    path: tenantConnectionCookiePath(tenantId),
   });
   if (req.cookies) delete req.cookies[name];
   clients.delete(tenantId);
