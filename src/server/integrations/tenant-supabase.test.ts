@@ -119,7 +119,7 @@ test('decrypts the saved firm credential only on the server and queries that fir
       assert.equal(headers.get('apikey'), 'sb_secret_platform-test-key');
       assert.equal(headers.get('authorization'), null);
       if (url.includes('/tenant_integrations') && method === 'POST') {
-        saved = typeof init?.body === 'string'
+        saved.current = typeof init?.body === 'string'
           ? JSON.parse(init.body) as Record<string, unknown>
           : input instanceof Request ? await input.clone().json() as Record<string, unknown> : null;
         savedVerified = true;
@@ -127,7 +127,7 @@ test('decrypts the saved firm credential only on the server and queries that fir
       }
       if (url.includes('/tenant_integrations') && method === 'GET') {
         return reply({
-          ...saved,
+          ...saved.current,
           tenant_id: '00000000-0000-4000-8000-000000000001',
           updated_at: '2026-12-24T00:00:00.000Z',
           last_verified_at: '2026-12-24T00:00:00.000Z',
@@ -244,7 +244,7 @@ test('allows Cal.com API key and event selector to be saved in separate steps', 
 
 test('encrypts firm-specific voice-provider keys and decrypts them only server-side', async () => {
   configure();
-  let saved: Record<string, unknown> | null = null;
+  const saved: { current: Record<string, unknown> | null } = { current: null };
 
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
