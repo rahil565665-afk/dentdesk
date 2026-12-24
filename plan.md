@@ -45,7 +45,7 @@ Optional server defaults: `GEMINI_API_KEY`, `CARTESIA_API_KEY`, `CARTESIA_VOICE_
 
 As of 24 December 2026, Production still runs the older Cloudflare D1 + per-clinic Render release at commit `15ecef9bd2ad17b1ae8763f2adee98509bdbdfab`. PR #16 merged an unwanted central Platform Supabase design, and that code was not deployed. This corrective branch removes the central registry and uses each clinic's own Supabase database instead. Do not replace Production until the corrective branch passes CI and per-clinic smoke tests.
 
-The connected Cloudflare account exposed zero D1 databases and zero Worker scripts, so old clinic-directory/configuration rows held only in that registry could not be exported. Each clinic's own Supabase data is separate and is not deleted by this change. Re-enter workspace settings/provider keys when they are not already present in that clinic database.
+The connected Cloudflare account exposed zero D1 databases and zero Worker scripts, so old clinic-directory/configuration rows held only in that registry could not be exported. The reconnect flow first looks for the workspace row in the clinic DB; if absent, it recovers the old tenant UUID from existing call/consultation/conversation rows and seeds a minimal profile with that same ID. Each clinic's own Supabase data is separate and is not deleted by this change. Complete placeholder profiles and re-enter provider keys when they are not already present in that clinic database.
 
 ## Release checklist
 
