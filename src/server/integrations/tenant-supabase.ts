@@ -120,7 +120,7 @@ function decryptSecret(row: { ciphertext: string; nonce: string; authTag: string
 export function validateSupabaseUrl(raw: string): { url: string; projectRef: string } {
   let parsed: URL;
   try { parsed = new URL(raw.trim()); } catch { throw new HttpError(400, 'Enter a valid Supabase project URL.'); }
-  const match = /^([a-z0-9]{20})\\.supabase\\.co$/i.exec(parsed.hostname);
+  const match = /^([a-z0-9]{20})\.supabase\.co$/i.exec(parsed.hostname);
   if (parsed.protocol !== 'https:' || !match || parsed.port || parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) {
     throw new HttpError(400, 'Use the HTTPS project URL from Supabase (https://your-project-ref.supabase.co).');
   }
