@@ -26,27 +26,37 @@ function encryptionKey(): Buffer {
 function encrypt(value: string, tenantId: string): { ciphertext: string; nonce: string; authTag: string; keyVersion: number } {
   const nonce = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', encryptionKey(), nonce);
-  cipher.setAAD(Buffer.from(`counseldesk:${tenantId}:supabase:credential:v1`, 'utf8'));
+  // Version 2 binds the envelope to one firm and provider. Version 1 is the
+  // legacy Cloudflare format, which used AES-GCM without additional data.
+  cipher.setAAD(Buffer.from(`counseldesk:${tenantId}:supabase:credential:v2`, 'utf8'));
   const ciphertext = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
   return {
     ciphertext: ciphertext.toString('base64url'),
     nonce: nonce.toString('base64url'),
     authTag: cipher.getAuthTag().toString('base64url'),
-    keyVersion: 1,
+    keyVersion: 2,
   };
 }
 
-function decrypt(row: { ciphertext: string; nonce: string; authTag: string }, tenantId: string): string {
+function decrypt(
+  row: { ciphertext: string; nonce: string; authTag: string; keyVersion: number },
+  tenantId: string,
+): string {
   try {
+    if (row.keyVersion !== 1 && row.keyVersion !== 2) {
+      throw new Error('Unsupported credential envelope version');
+    }
     const decipher = createDecipheriv('aes-256-gcm', encryptionKey(), Buffer.from(row.nonce, 'base64url'));
-    decipher.setAAD(Buffer.from(`counseldesk:${tenantId}:supabase:credential:v1`, 'utf8'));
+    if (row.keyVersion === 2) {
+      decipher.setAAD(Buffer.from(`counseldesk:${tenantId}:supabase:credential:v2`, 'utf8'));
+    }
     decipher.setAuthTag(Buffer.from(row.authTag, 'base64url'));
     return Buffer.concat([
       decipher.update(Buffer.from(row.ciphertext, 'base64url')),
       decipher.final(),
     ]).toString('utf8');
   } catch {
-    throw new HttpError(503, 'The saved firm Supabase connection cannot be decrypted. Check the credential encryption key; do not rotate it without re-encrypting stored credentials.');
+    throw new HttpError(503, 'The saved firm Supabase connection cannot be decrypted. Check the original credential encryption key and do not rotate it until every legacy envelope has been upgraded.');
   }
 }
 
@@ -201,24 +211,61 @@ export async function getTenantSupabase(tenantId: string): Promise<SupabaseClien
     throw new HttpError(409, 'Connect and verify this firm’s Supabase project before using its call and consultation records.');
   }
 
-  const version = `${row.key_version}:${row.updated_at ?? row.last_verified_at ?? ''}`;
+  const cachedVersion = `${row.key_version}:${row.updated_at ?? row.last_verified_at ?? ''}`;
   const cached = clients.get(tenantId);
-  if (cached?.version === version) return cached.client;
+  if (row.key_version >= 2 && cached?.version === cachedVersion) return cached.client;
 
   const config = JSON.parse(decrypt({
     ciphertext: row.ciphertext,
     nonce: row.nonce,
     authTag: row.auth_tag,
+    keyVersion: row.key_version,
   }, tenantId)) as { url: string; secretKey: string };
   const validated = validateSupabaseUrl(config.url);
   if (!config.secretKey || config.secretKey.length > 4096) {
     throw new HttpError(503, 'The saved firm Supabase credential is invalid. Reconnect this firm’s database.');
   }
 
+  let version = cachedVersion;
+  if (row.key_version === 1) {
+    // Legacy D1 envelopes used AES-GCM without AAD. Keep them readable during
+    // migration, then rewrite once into the tenant-bound v2 envelope. The
+    // original encryption key must remain configured until all old rows upgrade.
+    const upgraded = encrypt(JSON.stringify({ url: validated.url, secretKey: config.secretKey }), tenantId);
+    const now = new Date().toISOString();
+    const { data, error } = await getPlatformSupabase()
+      .from('tenant_integrations')
+      .update({
+        ciphertext: upgraded.ciphertext,
+        nonce: upgraded.nonce,
+        auth_tag: upgraded.authTag,
+        key_version: upgraded.keyVersion,
+        updated_at: now,
+      })
+      .eq('tenant_id', tenantId)
+      .eq('provider', 'supabase')
+      .select('tenant_id')
+      .maybeSingle();
+    if (error) {
+      console.error('[tenant-database] legacy credential envelope upgrade failed', {
+        code: typeof error.code === 'string' ? error.code : 'unknown',
+      });
+    } else if (!data) {
+      throw new HttpError(409, 'This firm’s Supabase connection changed while it was being loaded. Refresh the workspace and retry.');
+    } else {
+      version = `${upgraded.keyVersion}:${now}`;
+      await writePlatformAuditEvent(tenantId, 'integration.supabase.envelope_upgraded');
+    }
+  }
+
   const client = createClient(validated.url, config.secretKey, {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   });
-  clients.set(tenantId, { version, client });
+  // If the legacy upgrade failed transiently, do not cache version 1: retry the
+  // re-encryption on the next operation rather than leaving an old envelope.
+  if (row.key_version >= 2 || version.startsWith('2:')) {
+    clients.set(tenantId, { version, client });
+  }
   return client;
 }
 
