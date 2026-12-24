@@ -4,6 +4,10 @@
 
 CounselDesk uses a dedicated platform-owned Supabase project for firm/workspace metadata and encrypted integration envelopes, plus one independently owned Supabase project per firm for operational records. The platform database is not a shared clinical/call database. No Cloudflare Worker, Cloudflare D1 database, or Worker service token is used by the application.
 
+## Authentication limitation
+
+The current application authentication is a single shared administrator passcode. The session middleware maps every successful login to a hard-coded platform-admin identity, so every signed-in session can manage every firm. Although the platform schema includes `app_users` and `tenant_memberships`, the current passcode login does not resolve individual users or enforce per-firm roles. Do not expose this login to firm clients or treat this build as a multi-user SaaS. Before onboarding external firms, implement individual identities, invitation/account recovery, tenant membership assignment, and authorization tests proving that users can access only the firms and actions allowed by their role.
+
 ## Platform data plane
 
 The platform Supabase project stores:
