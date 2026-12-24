@@ -1,7 +1,8 @@
 # CounselDesk — Release Checklist
 
 ## Dashboard and firm management
-- [x] Passcode-protected administrator dashboard with firm inventory, settings, integrations, call activity, usage and deployment status.
+- [x] Shared-passcode platform-admin evaluation dashboard with firm inventory, settings, integrations, call activity, usage and deployment status.
+- [ ] Replace shared administrator-passcode sign-in with individual identities, firm invitations, tenant-scoped memberships and enforced owner/manager/viewer permissions before onboarding external firms.
 - [x] Separate Render/Pipecat agent per firm, using a shared source tree and tenant-specific configuration.
 - [x] Encrypted firm Supabase connection flow and platform Supabase storage for firm metadata and encrypted integration envelopes.
 - [x] Responsive, scrollable firm creation dialog with accessible interactions and themed time inputs.
