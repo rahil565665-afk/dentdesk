@@ -27,7 +27,7 @@ Each clinic's Supabase URL and secret key are encrypted by the Node server using
 
 Provider credentials (Gemini, Cartesia, Cal.com, and retained Twilio fields) are encrypted with AES-256-GCM and stored in the **same clinic's own** `dentdesk_tenant_integrations` table. The Python runtime receives only the active clinic's provider credentials over the short-lived authenticated bridge.
 
-**Browser/device limitation:** the clinic directory and each clinic's connection cookie are local to the browser where that clinic was connected. When using a different browser, a new device, or a cleared browser profile, reconnect each clinic by entering that clinic's own Supabase URL and secret key. This is intentional: without a central registry, CounselDesk cannot discover clinics or retrieve their connections from another device.
+**Browser/device limitation:** the clinic directory and each clinic's connection cookie are local to the browser where that clinic was connected. When using a different browser, a new device, or a cleared browser profile, use **Connect existing clinic** and enter that clinic's own Supabase URL and secret key. The app looks for exactly one existing CounselDesk workspace row in that project, reconnects using its existing clinic ID, and adds only a non-secret summary to that browser's directory. This is intentional: without a central registry, CounselDesk cannot discover clinics or retrieve their connections from another device.
 
 ## Runtime architecture
 
@@ -100,7 +100,7 @@ Vite proxies `/api/voice` WebSocket requests to the local Python process. The lo
 The prior Production version used Cloudflare D1 for a central clinic directory and per-clinic Render agents. That old registry could not be exported through the connected Cloudflare account (no D1 databases or Worker scripts were visible), so its clinic configuration rows and saved provider credentials are not automatically migrated.
 
 The clinics' own Supabase projects and operational records are separate from that old directory. They are not deleted by this change. For each clinic:
-1. Connect its existing Supabase project in the dashboard.
+1. Use **Connect existing clinic** to enter its existing Supabase project URL and key. The dashboard finds its one existing `dentdesk_firm` record and reconnects with the existing clinic ID.
 2. Apply migration 0002 if it has not already been applied.
 3. Re-enter the clinic profile/settings if they were only stored in the old registry.
 4. Re-enter its Gemini, Cartesia, and Cal.com credentials if they are not already present in that clinic's database.
