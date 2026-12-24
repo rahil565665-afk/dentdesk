@@ -1,5 +1,7 @@
 # CounselDesk architecture and release plan
 
+> **Production status — checked 24 December 2026:** PR #17 has been merged into `main` as commit `b7deddb162c333f865c889608fd1a80c4e25a3dc`, removing the central Platform Supabase registry and making each clinic's own Supabase project the source of truth. Vercel automatically started Production deployment `dpl_7tBATKtz94SP5F1bckigfpRUWDxo` from that commit, but the deployment was canceled before it replaced the active release. The live Production deployment therefore remains `dpl_CTHzvhfDNuqrDJco6v189q9aLpH7`, commit `15ecef9bd2ad17b1ae8763f2adee98509bdbdfab`, which still uses the older Cloudflare D1 clinic directory and per-clinic Render voice services. The merged independent-Supabase/shared-Vercel architecture is in `main` but is **not live in Production yet**.
+
 ## Product
 
 CounselDesk is a passcode-protected dashboard for law firms to configure and test an AI legal-intake assistant. It supports firm-approved intake guidance, voice selection, provider settings, consultation scheduling, call activity, and explicit approval for calendar changes.

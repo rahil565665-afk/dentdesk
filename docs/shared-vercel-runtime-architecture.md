@@ -2,7 +2,7 @@
 
 > **Architecture rule:** There is no platform-wide Supabase project, central tenant registry, central membership database, or shared credential database. Each clinic connects its own Supabase project independently. All clinic workspace and operational data for that clinic lives in that clinic's project.
 
-> **Production status — checked 24 December 2026:** The current Production release remains deployment `dpl_CTHzvhfDNuqrDJco6v189q9aLpH7`, commit `15ecef9bd2ad17b1ae8763f2adee98509bdbdfab`. That older live release uses Cloudflare D1 and per-clinic Render voice services. PR #16 previously merged an unwanted Platform Supabase registry; this branch removes that design. The architecture in this document is the corrective target and is not yet live in Production.
+> **Production status — checked 24 December 2026:** PR #17 was merged into `main` as `b7deddb162c333f865c889608fd1a80c4e25a3dc`. It removes the central Platform Supabase registry. Vercel's automatic Production deployment `dpl_7tBATKtz94SP5F1bckigfpRUWDxo` was canceled before cutover. Active Production remains deployment `dpl_CTHzvhfDNuqrDJco6v189q9aLpH7`, commit `15ecef9bd2ad17b1ae8763f2adee98509bdbdfab`, which still uses Cloudflare D1 and per-clinic Render services. This independent per-clinic Supabase architecture is merged in `main` but is **not live in Production yet**.
 
 ## Deployment boundary
 
