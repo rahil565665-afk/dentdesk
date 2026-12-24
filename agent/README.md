@@ -1,6 +1,6 @@
 # CounselDesk shared Pipecat voice runtime
 
-> **Production status — checked 24 December 2026:** The live Vercel Production deployment is still the previous release (commit `15ecef9bd2ad17b1ae8763f2adee98509bdbdfab`); PR #16 is not merged or deployed. This document describes the intended shared Vercel Python runtime after that cutover, not the currently running per-firm Render services.
+> **Production status — checked 24 December 2026:** PR #16 was merged as `d0f439883c85b9dff02a4e9485eb1da52cbf427c`, but its automatic Vercel Production deployment was canceled because the Platform Supabase registry variables are not yet configured. Active Production remains on the earlier per-firm Render architecture (commit `15ecef9bd2ad17b1ae8763f2adee98509bdbdfab`). This README describes the merged target runtime, not the current live runtime.
 
 The Python/FastAPI service in agent/main.py is imported by api/voice.py and deployed as **one Vercel Python Function** alongside the Vite dashboard and Node API. Every firm shares this runtime. Firm onboarding stores configuration and encrypted credentials; it does not create a separate service or deployment.
 
