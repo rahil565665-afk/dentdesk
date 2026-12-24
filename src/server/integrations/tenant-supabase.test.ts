@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { createCipheriv, randomBytes } from 'node:crypto';
 import { afterEach, test } from 'node:test';
 import { connectTenantSupabase, validateSupabaseUrl } from './tenant-supabase.js';
+import { decryptTenantCredential, encryptTenantCredential, type CredentialEnvelope } from './credential-encryption.js';
 import { resetPlatformSupabaseForTests } from './platform-supabase.js';
 import { calcomIntegrationStatus, cartesiaIntegrationStatus } from './provider-status.js';
 
@@ -30,6 +32,34 @@ function configure() {
   process.env.TENANT_CREDENTIAL_ENCRYPTION_KEY = 'a'.repeat(64);
   console.error = () => undefined;
 }
+
+test('binds new credential envelopes to one tenant and still reads legacy D1 v1 envelopes', () => {
+  configure();
+  const tenantId = '00000000-0000-4000-8000-000000000001';
+  const otherTenantId = '00000000-0000-4000-8000-000000000002';
+  const secretPayload = JSON.stringify({
+    url: 'https://abcdefghijklmnopqrst.supabase.co',
+    secretKey: 'sb_secret_tenant-test-key',
+  });
+
+  const current = encryptTenantCredential(secretPayload, tenantId);
+  assert.equal(current.keyVersion, 2);
+  assert.equal(decryptTenantCredential(current, tenantId), secretPayload);
+  assert.throws(() => decryptTenantCredential(current, otherTenantId));
+
+  // The old Cloudflare Worker stored v1 envelopes without AES-GCM AAD.
+  const key = Buffer.from(process.env.TENANT_CREDENTIAL_ENCRYPTION_KEY!, 'hex');
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, nonce);
+  const ciphertext = Buffer.concat([cipher.update(secretPayload, 'utf8'), cipher.final()]);
+  const legacy: CredentialEnvelope = {
+    ciphertext: ciphertext.toString('base64url'),
+    nonce: nonce.toString('base64url'),
+    authTag: cipher.getAuthTag().toString('base64url'),
+    keyVersion: 1,
+  };
+  assert.equal(decryptTenantCredential(legacy, tenantId), secretPayload);
+});
 
 test('accepts only a canonical HTTPS Supabase project origin', () => {
   assert.deepEqual(
