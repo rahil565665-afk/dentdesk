@@ -198,7 +198,7 @@ async def load_company_config(tenant_id: str) -> dict[str, Any]:
 async def insert_browser_call_log(tenant_id: str) -> str | None:
     """Create a metadata-only browser call record; failure never breaks voice audio."""
     try:
-        configured_id, _, _ = _bridge_settings()
+        configured_id, _, _, _ = _bridge_settings()
         if configured_id != tenant_id:
             return None
         result = await _bridge_request("POST", "/api/agent/call-logs", {})
