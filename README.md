@@ -97,14 +97,15 @@ Vite proxies `/api/voice` WebSocket requests to the local Python process. The lo
 
 ## Migration from the previous application
 
-The prior Production version used Cloudflare D1 for a central clinic directory and per-clinic Render agents. That old registry could not be exported through the connected Cloudflare account (no D1 databases or Worker scripts were visible), so its clinic configuration rows and saved provider credentials are not automatically migrated.
+The prior Production version used Cloudflare D1 for a central clinic directory and per-clinic Render agents. That old registry could not be exported through the connected Cloudflare account (no D1 databases or Worker scripts were visible), so its profile/configuration rows and provider credentials are not directly migrated. However, the old clinic UUID is often also present in the clinic's own call, consultation, or conversation records.
 
 The clinics' own Supabase projects and operational records are separate from that old directory. They are not deleted by this change. For each clinic:
-1. Use **Connect existing clinic** to enter its existing Supabase project URL and key. The dashboard finds its one existing `dentdesk_firm` record and reconnects with the existing clinic ID.
-2. Apply migration 0002 if it has not already been applied.
-3. Re-enter the clinic profile/settings if they were only stored in the old registry.
+1. Apply migration 0002 if it has not already been applied.
+2. Use **Connect existing clinic** to enter its existing Supabase project URL and key. The dashboard first looks for its `dentdesk_firm` row. If it is missing, it tries to recover the original clinic UUID from that project's call, consultation, or conversation rows and creates a minimal profile placeholder with that same ID.
+3. Complete the clinic profile in Firm Setup if the placeholder was created; profile information that existed only in the unavailable old registry cannot be recovered automatically.
 4. Re-enter its Gemini, Cartesia, and Cal.com credentials if they are not already present in that clinic's database.
-5. Test its calls and consultation records, and verify another clinic cannot access them.
+5. If no workspace row or operational tenant UUID exists in that project, the app cannot infer an old clinic ID. Use Add new clinic only when there are no existing records to preserve or you have separately recovered the original ID.
+6. Test its calls and consultation records, and verify another clinic cannot access them.
 
 Because there is no central registry, repeat the connection step on each browser/device that needs to access that clinic. Do not create or configure a shared Platform Supabase project.
 
