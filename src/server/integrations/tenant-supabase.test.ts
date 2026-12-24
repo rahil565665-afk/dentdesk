@@ -88,9 +88,9 @@ test('sends sb_secret keys only in apikey for real Supabase table queries', asyn
 
 test('preserves the legacy service_role Bearer header for database queries', async () => {
   const legacyServiceRole = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.signature';
-  let captured: Headers | null = null;
+  const captured: Headers[] = [];
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    captured = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    captured.push(new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)));
     return new Response('[]', {
       status: 200,
       headers: { 'content-type': 'application/json', 'content-range': '0-0/0' },
@@ -104,8 +104,8 @@ test('preserves the legacy service_role Bearer header for database queries', asy
   const { error } = await client.from('call_logs').select('id');
 
   assert.equal(error, null);
-  assert.equal(captured?.get('apikey'), legacyServiceRole);
-  assert.equal(captured?.get('authorization'), `Bearer ${legacyServiceRole}`);
+  assert.equal(captured[0]?.get('apikey'), legacyServiceRole);
+  assert.equal(captured[0]?.get('authorization'), `Bearer ${legacyServiceRole}`);
 });
 
 test('accepts only a canonical HTTPS Supabase project origin', () => {
