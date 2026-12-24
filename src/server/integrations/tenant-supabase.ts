@@ -1,5 +1,6 @@
 import { encryptTenantCredential, decryptTenantCredential } from './credential-encryption.js';
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { createServerSupabaseClient } from './supabase-server-client.js';
 import { HttpError } from '../http.js';
 import { getPlatformSupabase, writePlatformAuditEvent } from './platform-supabase.js';
 
@@ -228,9 +229,7 @@ export async function getTenantSupabase(tenantId: string): Promise<SupabaseClien
     }
   }
 
-  const client = createClient(validated.url, config.secretKey, {
-    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-  });
+  const client = createServerSupabaseClient(validated.url, config.secretKey);
   // If the legacy upgrade failed transiently, do not cache version 1: retry the
   // re-encryption on the next operation rather than leaving an old envelope.
   if (row.key_version >= 2 || version.startsWith('2:')) {
