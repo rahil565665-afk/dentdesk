@@ -207,6 +207,11 @@ export async function getTenantSupabase(tenantId: string): Promise<SupabaseClien
       })
       .eq('tenant_id', tenantId)
       .eq('provider', 'supabase')
+      // Compare-and-set: never overwrite a newly rotated v2 key with a stale
+      // v1 credential that another request decrypted before the rotation.
+      .eq('key_version', 1)
+      .eq('ciphertext', row.ciphertext)
+      .eq('nonce', row.nonce)
       .select('tenant_id')
       .maybeSingle();
     if (error) {
