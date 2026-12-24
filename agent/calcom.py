@@ -199,7 +199,8 @@ class CalComClient:
                     break
         if not matching:
             raise CalComError("Attendee identity does not match this consultation; change denied")
-        if booking.get("status") not in {"accepted", "pending"}:
+        status = str(booking.get("status") or "").strip().lower()
+        if status not in {"accepted", "pending", "awaiting_host"}:
             raise CalComError("This booking cannot be changed in its current status")
 
     async def reschedule_booking(
