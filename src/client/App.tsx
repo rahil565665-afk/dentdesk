@@ -542,7 +542,7 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
       if (mountedRef.current) {
         setCreatedTenant(created);
         setBuildState('live');
-        setBuildStatus('The firm is saved. Its AI voice agent is ready in the shared Vercel deployment; no separate deployment was created.');
+        setBuildStatus('The firm settings are saved. Its voice agent uses the shared Vercel runtime; no separate deployment was created.');
       }
     } catch (cause) {
       if (mountedRef.current) setError(cause instanceof Error ? cause.message : 'Could not create the firm intake assistant. Check the details and try again.');
@@ -559,7 +559,7 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
       <div className="modal-head">
         <div>
           <div className="eyebrow">NEW LAW FIRM</div>
-          <h2 id="create-tenant-title">{createdTenant ? 'Receptionist ready' : 'Add law firm'}</h2>
+          <h2 id="create-tenant-title">{createdTenant ? 'Receptionist configured' : 'Add law firm'}</h2>
         </div>
         <button type="button" className="icon-button" onClick={requestClose} disabled={saving} aria-label="Close"><X size={18} /></button>
       </div>
@@ -604,9 +604,9 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
         <div className="privacy-note"><Activity size={16} /><span>{buildStatus}</span></div>
         <div className="readiness-list">
           <div className="readiness-row"><span className="provider-name">Firm record</span><span className="readiness-state ok"><i />Saved · {createdTenant.name}</span></div>
-          <div className="readiness-row"><span className="provider-name">Voice agent</span><span className="readiness-state ok"><i />Ready · shared Vercel runtime</span></div>
+          <div className="readiness-row"><span className="provider-name">Voice agent</span><span className="readiness-state"><i />Configured · shared Vercel runtime</span></div>
         </div>
-        {buildState === 'live' && <div className="alert">The receptionist is configured in the shared Vercel deployment. You can now open its firm workspace.</div>}
+        {buildState === 'live' && <div className="alert">Firm configuration is saved. Test the voice agent from its workspace to verify its provider credentials and runtime session.</div>}
         <div className="modal-actions">
           <button type="button" className="button primary" onClick={onOpenFirm}>Open firm workspace</button>
         </div>
