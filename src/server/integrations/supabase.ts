@@ -87,6 +87,7 @@ export async function updateCompany(tenantId: string, changes: Partial<Pick<Mana
     ? {
         ...current.receptionist_config,
         ...incomingConfig,
+        profile_needs_setup: false,
         ...(changes.name ? { firm_name: changes.name, clinic_name: changes.name } : {}),
         cartesia: {
           ...(typeof current.receptionist_config.cartesia === 'object' && current.receptionist_config.cartesia ? current.receptionist_config.cartesia : {}),
