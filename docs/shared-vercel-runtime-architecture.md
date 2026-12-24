@@ -49,7 +49,7 @@ Provider secrets are separately encrypted with `TENANT_CREDENTIAL_ENCRYPTION_KEY
 
 ### Device and browser limitation
 
-The directory and connection cookies are browser-local. A different browser, device, cleared profile, or separate user profile does not automatically know which clinics exist or possess their encrypted connection cookies. The administrator uses **Connect existing clinic** and enters the clinic's own Supabase URL/key. The API reads the single `dentdesk_firm` record from that project, preserves its existing clinic ID, and issues a new browser-local connection cookie. It refuses projects with no CounselDesk workspace or more than one workspace. This is an intentional consequence of not having a central registry.
+The directory and connection cookies are browser-local. A different browser, device, cleared profile, or separate user profile does not automatically know which clinics exist or possess their encrypted connection cookies. The administrator uses **Connect existing clinic** and enters the clinic's own Supabase URL/key. The API reads the single `dentdesk_firm` record from that project. If that row is missing, it attempts to recover one unique clinic UUID from the project's existing `call_logs`, `receptionist_appointments`, or `conversation_messages` rows and seeds a minimal profile placeholder with that same ID. It refuses projects containing multiple clinic IDs. If no workspace or historical clinic ID is present, it cannot infer one. This is an intentional consequence of not having a central registry.
 
 ## Tenant authorization and voice isolation
 
@@ -72,9 +72,9 @@ The current product is a browser voice-test and intake workflow, not PSTN/phone 
 The previous Production application used Cloudflare D1 for the clinic directory and Render for per-clinic voice processes. The connected Cloudflare account exposed zero D1 databases and zero Worker scripts; no export was available through that connection. Old directory/configuration rows and provider credentials held only in that registry/runtime could not be recovered.
 
 Each clinic's own Supabase project is separate from that old directory. Existing operational call/consultation records in those projects are not deleted by this correction. For each clinic:
-1. Use **Connect existing clinic** in the browser with that clinic's existing Supabase project URL/key; this rediscovers its one workspace row without creating a new ID.
-2. Apply migration 0002 if needed.
-3. Re-enter clinic profile settings that existed only in the old registry.
+1. Apply migration 0002 if needed.
+2. Use **Connect existing clinic** in the browser with that clinic's existing Supabase project URL/key. It uses the existing workspace row or recovers the old tenant UUID from clinic-owned operational rows, then seeds a minimal profile with the same ID.
+3. Complete the profile if a placeholder was created; the old D1 configuration could not be recovered.
 4. Re-enter provider keys that cannot be recovered from the old runtime.
 5. Verify call history and consultation data in that clinic's own database.
 
