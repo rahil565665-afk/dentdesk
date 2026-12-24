@@ -728,7 +728,9 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
         settings=GoogleLLMService.Settings(
             model=os.getenv("GEMINI_TEXT_MODEL", DEFAULT_GEMINI_TEXT_MODEL),
             system_instruction=system_instruction,
-            temperature=0.3,
+            # Gemini 3.8 Flash no longer accepts legacy temperature/top-p/top-k
+            # sampling parameters. Pipecat applies the model's supported thinking
+            # level default when none is explicitly configured.
         ),
     )
     if mode == "native":
