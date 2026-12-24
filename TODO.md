@@ -1,9 +1,10 @@
 # CounselDesk — Release Checklist
 
 ## Dashboard and firm management
-- [x] Passcode-protected administrator dashboard with firm inventory, settings, integrations, call activity, usage and deployment status.
+- [x] Shared-passcode platform-admin evaluation dashboard with firm inventory, settings, integrations, call activity, usage and deployment status.
+- [ ] Replace shared administrator-passcode sign-in with individual identities, firm invitations, tenant-scoped memberships and enforced owner/manager/viewer permissions before onboarding external firms.
 - [x] Separate Render/Pipecat agent per firm, using a shared source tree and tenant-specific configuration.
-- [x] Encrypted firm Supabase connection flow and D1 control-plane storage for firm metadata and encrypted integration envelopes.
+- [x] Encrypted firm Supabase connection flow and platform Supabase storage for firm metadata and encrypted integration envelopes.
 - [x] Responsive, scrollable firm creation dialog with accessible interactions and themed time inputs.
 - [x] Firm setup for practice areas, jurisdictions, phone greeting, approved intake guidance, FAQs, timezone and consultation hours.
 - [x] Explicit Vercel rewrites and a fixed API dispatcher, including the collection route for `/api/tenants`.
@@ -20,7 +21,7 @@
 - [ ] Add a secure firm-approved intake-record/CRM integration before treating this as a full matter-intake system; the current live transcript is session-only and is not persisted.
 
 ## Voice and integrations
-- [x] Deepgram Flux speech recognition, Gemini reasoning/native TTS and optional Cartesia TTS.
+- [x] Gemini or Cartesia speech recognition/output with Gemini conversation reasoning.
 - [x] Optional Cal.com consultation-calendar integration.
 - [x] Metadata-only call and consultation lifecycle events through the signed tenant bridge.
 - [x] Keep Supabase secrets out of browser and voice-agent environments.
@@ -31,8 +32,8 @@
 ## Deployment and reliability
 - [x] GitHub CI build/typecheck and Python syntax workflow.
 - [x] Vercel deployment and explicit API routing configuration.
-- [ ] Configure Production-scoped Vercel secrets, separate production D1/Worker, and independent production encryption/JWT/service-token secrets before production use.
-- [ ] Configure protected Render/Gemini/Deepgram credentials and test actual firm provisioning.
-- [ ] Test failure/retry handling for Render, D1, Supabase and Cal.com outages.
+- [ ] Configure Production-scoped Vercel secrets, separate production platform Supabase project, and independent production encryption/JWT/service-token secrets before production use.
+- [ ] Configure protected Render/Gemini/Cartesia credentials and test actual firm provisioning.
+- [ ] Test failure/retry handling for Render, platform Supabase, firm Supabase and Cal.com outages.
 - [ ] Run load and recovery testing before multi-firm production traffic.
 - [ ] Have the firm's counsel review jurisdiction-specific professional, privacy, retention and security obligations. CounselDesk is not a compliance certification.

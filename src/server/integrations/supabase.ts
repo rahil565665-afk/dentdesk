@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { AppUser, Company } from '../types.js';
 import type { ProviderIntegrationStatus } from './provider-status.js';
-import { getTenantSupabase, getControlPlaneTenant, getControlPlaneMembership, listControlPlaneTenants, syncTenantMetadata } from './tenant-supabase.js';
+import { getTenantSupabase } from './tenant-supabase.js';
+import { getPlatformCompany, getPlatformCompanyBySlug, getPlatformMembership, listPlatformCompanies, savePlatformCompany, updatePlatformCompany, mergePlatformIntegrationStatus, type PlatformCompanyPatch } from './platform-supabase.js';
 
 export interface RenderCompanyFields {
   render_service_id?: string | null;
@@ -21,7 +22,7 @@ function unwrap<T>(result: { data: T | null; error: { message: string } | null }
 }
 
 export async function getMembership(tenantId: string, userId: string): Promise<{ role: string } | null> {
-  return getControlPlaneMembership(tenantId, userId);
+  return getPlatformMembership(tenantId, userId);
 }
 
 
@@ -31,36 +32,35 @@ function parseJsonRecord(value: unknown): Record<string, unknown> {
   return {};
 }
 
-function mapControlPlaneTenant(row: Record<string, unknown>): ManagedCompany {
+function mapPlatformCompany(row: Record<string, unknown>): ManagedCompany {
   return {
     id: String(row.id ?? ''), slug: String(row.slug ?? ''), name: String(row.name ?? ''),
-    business_type: row.business_type === 'water_leak_repair' ? 'law_firm' : String(row.business_type ?? ''), is_active: row.is_active === true || row.is_active === 1,
+    business_type: String(row.business_type ?? 'law_firm'), is_active: row.is_active === true || row.is_active === 1,
     timezone: String(row.timezone ?? 'UTC'), receptionist_config: parseJsonRecord(row.receptionist_config) as Company['receptionist_config'],
     created_at: typeof row.created_at === 'string' ? row.created_at : undefined,
     integration_status: parseJsonRecord(row.integration_status) as ManagedCompany['integration_status'],
-    render_service_id: typeof row.voice_service_id === 'string' ? row.voice_service_id : null,
-    render_service_url: typeof row.voice_service_url === 'string' ? row.voice_service_url : null,
-    render_deployment_status: (typeof row.voice_deployment_status === 'string' ? row.voice_deployment_status : 'not_created') as ManagedCompany['render_deployment_status'],
-    render_last_deploy_id: typeof row.voice_last_deploy_id === 'string' ? row.voice_last_deploy_id : null,
-    render_last_deploy_at: typeof row.voice_last_deploy_at === 'string' ? row.voice_last_deploy_at : null,
+    render_service_id: typeof row.render_service_id === 'string' ? row.render_service_id : null,
+    render_service_url: typeof row.render_service_url === 'string' ? row.render_service_url : null,
+    render_deployment_status: (typeof row.render_deployment_status === 'string' ? row.render_deployment_status : 'not_created') as ManagedCompany['render_deployment_status'],
+    render_last_deploy_id: typeof row.render_last_deploy_id === 'string' ? row.render_last_deploy_id : null,
+    render_last_deploy_at: typeof row.render_last_deploy_at === 'string' ? row.render_last_deploy_at : null,
   };
 }
 
 export async function listCompanies(user: AppUser): Promise<ManagedCompany[]> {
-  const rows = await listControlPlaneTenants();
-  if (user.is_platform_admin) return rows.map(mapControlPlaneTenant);
+  const rows = await listPlatformCompanies();
+  if (user.is_platform_admin) return rows.map(mapPlatformCompany);
   const memberships = await Promise.all(rows.map(async (row) => ({ row, membership: await getMembership(String(row.id), user.id) })));
-  return memberships.filter((entry) => entry.membership).map((entry) => mapControlPlaneTenant(entry.row));
+  return memberships.filter((entry) => entry.membership).map((entry) => mapPlatformCompany(entry.row));
 }
 
 export async function getCompany(tenantId: string): Promise<ManagedCompany> {
-  return mapControlPlaneTenant(await getControlPlaneTenant(tenantId));
+  return mapPlatformCompany(await getPlatformCompany(tenantId));
 }
 
 export async function getCompanyBySlug(slug: string): Promise<ManagedCompany | null> {
-  const rows = await listControlPlaneTenants();
-  const row = rows.find((candidate) => candidate.slug === slug);
-  return row ? mapControlPlaneTenant(row) : null;
+  const row = await getPlatformCompanyBySlug(slug);
+  return row ? mapPlatformCompany(row) : null;
 }
 
 export async function createCompany(input: {
@@ -71,7 +71,7 @@ export async function createCompany(input: {
     timezone: input.timezone, is_active: true, receptionist_config: input.receptionistConfig as Company['receptionist_config'],
     integration_status: {}, render_deployment_status: 'not_created',
   };
-  await syncTenantMetadata(company);
+  await savePlatformCompany(company);
   return company;
 }
 
@@ -97,14 +97,15 @@ export async function updateCompany(tenantId: string, changes: Partial<Pick<Mana
       ? { ...current.receptionist_config, firm_name: changes.name, clinic_name: changes.name }
       : current.receptionist_config;
   const updated = { ...current, ...changes, receptionist_config: mergedConfig };
-  await syncTenantMetadata(updated);
+  const patch: PlatformCompanyPatch = { ...changes };
+  if (incomingConfig || changes.name) patch.receptionist_config = mergedConfig;
+  await updatePlatformCompany(tenantId, patch);
   return updated;
 }
 
 export async function updateIntegrationStatus(tenantId: string, provider: string, status: ProviderIntegrationStatus): Promise<ManagedCompany> {
-  const company = await getCompany(tenantId);
-  const integration_status = { ...(company.integration_status ?? {}), [provider]: status };
-  return updateCompany(tenantId, { integration_status });
+  await mergePlatformIntegrationStatus(tenantId, provider, status);
+  return getCompany(tenantId);
 }
 
 export async function updateDeployment(tenantId: string, fields: Partial<Pick<ManagedCompany,
@@ -152,24 +153,64 @@ export async function recordAppointment(input: { tenantId: string; bookingUid: s
 
 export async function updateAppointmentStatus(tenantId: string, bookingUid: string, status: string): Promise<void> {
   const db = await getTenantSupabase(tenantId);
-  const result = await db.from('receptionist_appointments').update({ status, updated_at: new Date().toISOString() }).eq('tenant_id', tenantId).eq('cal_booking_uid', bookingUid);
+  const result = await db.from('receptionist_appointments')
+    .update({ status, updated_at: new Date().toISOString() })
+    .eq('tenant_id', tenantId)
+    .eq('cal_booking_uid', bookingUid)
+    .select('id')
+    .maybeSingle();
   if (result.error) throw new Error(`Could not update booking record: ${result.error.message}`);
+  if (!result.data) throw new Error('The consultation was changed in Cal.com, but no matching firm record exists.');
 }
 
-export async function recordReschedule(tenantId: string, oldUid: string, newUid: string | undefined, start: string, callId?: string): Promise<void> {
+export async function recordReschedule(tenantId: string, oldUid: string, newUid: string | undefined, status: string, start: string, end: string, callId?: string): Promise<void> {
   const db = await getTenantSupabase(tenantId);
-  const previous = await db.from('receptionist_appointments').select('*').eq('tenant_id', tenantId).eq('cal_booking_uid', oldUid).maybeSingle();
+  const previous = await db.from('receptionist_appointments')
+    .select('*')
+    .eq('tenant_id', tenantId)
+    .eq('cal_booking_uid', oldUid)
+    .maybeSingle();
   if (previous.error) throw new Error(`Could not load prior booking: ${previous.error.message}`);
-  const updated = await db.from('receptionist_appointments').update({ status: 'rescheduled', updated_at: new Date().toISOString() }).eq('tenant_id', tenantId).eq('cal_booking_uid', oldUid);
-  if (updated.error) throw new Error(`Could not update prior booking: ${updated.error.message}`);
-  if (newUid && previous.data) {
+  if (!previous.data) throw new Error('The consultation was rescheduled in Cal.com, but its prior firm record could not be found.');
+
+  const updatedAt = new Date().toISOString();
+  if (newUid && newUid !== oldUid) {
+    const updated = await db.from('receptionist_appointments')
+      .update({ status: 'rescheduled', updated_at: updatedAt })
+      .eq('tenant_id', tenantId)
+      .eq('cal_booking_uid', oldUid)
+      .select('id')
+      .maybeSingle();
+    if (updated.error) throw new Error(`Could not update prior booking: ${updated.error.message}`);
+    if (!updated.data) throw new Error('The prior consultation record could not be updated.');
+
     const result = await db.from('receptionist_appointments').upsert({
-      tenant_id: tenantId, cal_booking_uid: newUid, status: 'accepted', starts_at: start,
-      ends_at: null, appointment_type: previous.data.appointment_type, attendee_name: previous.data.attendee_name,
-      attendee_email: previous.data.attendee_email, attendee_phone: previous.data.attendee_phone, last_call_id: callId ?? null,
+      tenant_id: tenantId,
+      cal_booking_uid: newUid,
+      status,
+      starts_at: start,
+      ends_at: end,
+      appointment_type: previous.data.appointment_type,
+      attendee_name: previous.data.attendee_name,
+      attendee_email: previous.data.attendee_email,
+      attendee_phone: previous.data.attendee_phone,
+      last_call_id: callId ?? null,
+      updated_at: updatedAt,
     }, { onConflict: 'tenant_id,cal_booking_uid' });
     if (result.error) throw new Error(`Could not record rescheduled booking: ${result.error.message}`);
+    return;
   }
+
+  // Some Cal.com reschedules retain the booking UID. Update the existing row
+  // in place instead of leaving it marked as rescheduled at its old start time.
+  const updated = await db.from('receptionist_appointments')
+    .update({ status, starts_at: start, ends_at: end, last_call_id: callId ?? null, updated_at: updatedAt })
+    .eq('tenant_id', tenantId)
+    .eq('cal_booking_uid', oldUid)
+    .select('id')
+    .maybeSingle();
+  if (updated.error) throw new Error(`Could not update rescheduled booking: ${updated.error.message}`);
+  if (!updated.data) throw new Error('The rescheduled consultation could not be updated in the firm database.');
 }
 
 export async function listRecentCalls(tenantId: string, limit = 20): Promise<unknown[]> {

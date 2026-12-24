@@ -31,7 +31,8 @@ import {
   triggerRenderDeploy,
 } from '../integrations/render.js';
 import { assertServerConfig, voiceTokenSigningKeyHex } from '../config.js';
-import { connectTenantSupabase, disconnectTenantSupabase, getTenantSupabaseStatus, syncTenantMetadata } from '../integrations/tenant-supabase.js';
+import { connectTenantSupabase, disconnectTenantSupabase, getTenantSupabaseStatus } from '../integrations/tenant-supabase.js';
+import { checkPlatformDatabase } from '../integrations/platform-supabase.js';
 import { calcomIntegrationStatus, cartesiaIntegrationStatus, type ProviderIntegrationStatus } from '../integrations/provider-status.js';
 
 export const apiRouter = Router();
@@ -86,7 +87,7 @@ async function assertAgentBridge(req: Request): Promise<string> {
 
 const agentAppointmentSchema = z.object({
   bookingUid: z.string().trim().regex(/^[A-Za-z0-9_-]{6,128}$/),
-  status: z.enum(['accepted', 'pending', 'cancelled', 'rescheduled', 'rejected', 'unknown']),
+  status: z.enum(['accepted', 'pending', 'awaiting_host', 'cancelled', 'rescheduled', 'rejected', 'unknown']),
   startsAt: z.string().datetime({ offset: true }),
   endsAt: z.string().datetime({ offset: true }).nullable().optional(),
   appointmentType: z.string().trim().min(1).max(160),
@@ -144,7 +145,7 @@ apiRouter.patch('/agent/appointments/:bookingUid', asyncRoute(async (req, res) =
   const id = await assertAgentBridge(req);
   const bookingUid = typeof req.params.bookingUid === 'string' ? req.params.bookingUid : '';
   if (!/^[A-Za-z0-9_-]{6,128}$/.test(bookingUid)) throw new HttpError(400, 'Booking identifier is invalid.');
-  const input = parseBody(z.object({ status: z.enum(['accepted', 'pending', 'cancelled', 'rescheduled', 'rejected', 'unknown']) }).strict(), req.body);
+  const input = parseBody(z.object({ status: z.enum(['accepted', 'pending', 'awaiting_host', 'cancelled', 'rescheduled', 'rejected', 'unknown']) }).strict(), req.body);
   await updateAppointmentStatus(id, bookingUid, input.status);
   res.json({ ok: true });
 }));
@@ -154,21 +155,21 @@ apiRouter.post('/agent/appointments/reschedule', asyncRoute(async (req, res) => 
   const input = parseBody(z.object({
     oldBookingUid: z.string().trim().regex(/^[A-Za-z0-9_-]{6,128}$/),
     newBookingUid: z.string().trim().regex(/^[A-Za-z0-9_-]{6,128}$/).nullable(),
+    status: z.enum(['accepted', 'pending', 'awaiting_host', 'unknown']),
     startsAt: z.string().datetime({ offset: true }),
+    endsAt: z.string().datetime({ offset: true }),
     callId: z.string().uuid().nullable().optional(),
   }).strict(), req.body);
-  await recordReschedule(id, input.oldBookingUid, input.newBookingUid ?? undefined, input.startsAt, input.callId ?? undefined);
+  await recordReschedule(id, input.oldBookingUid, input.newBookingUid ?? undefined, input.status, input.startsAt, input.endsAt, input.callId ?? undefined);
   res.json({ ok: true });
 }));
 
-apiRouter.get('/health', (_req, res) => {
-  try {
-    assertServerConfig();
-    res.json({ ok: true, service: 'counseldesk-dashboard', configurationReady: true });
-  } catch {
-    res.status(503).json({ ok: false, service: 'counseldesk-dashboard', configurationReady: false });
-  }
-});
+apiRouter.get('/health', asyncRoute(async (_req, res) => {
+  assertServerConfig();
+  await checkPlatformDatabase();
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, service: 'counseldesk-dashboard', configurationReady: true, platformDatabaseReady: true });
+}));
 
 apiRouter.get('/session', asyncRoute(async (req, res) => {
   if (!req.user) return res.json({ authenticated: false, user: null });
@@ -187,7 +188,7 @@ apiRouter.get('/tenants', asyncRoute(async (req, res) => {
 const createTenantSchema = z.object({
   name: z.string().trim().min(1).max(160),
   slug: z.string().trim().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80),
-  timezone: z.string().trim().min(1).max(80).refine((value) => { try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true; } catch { return false; } }, 'Use a valid IANA time zone.'),
+  timezone: z.string().trim().min(1).max(64).refine((value) => { try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true; } catch { return false; } }, 'Use a valid IANA time zone.'),
   receptionist_config: z.object({
     firm_name: z.string().trim().min(1).max(160),
     practice_areas: z.array(z.string().trim().min(1).max(120)).max(30),
@@ -286,7 +287,7 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   try {
     await updateDeployment(company.id, { render_deployment_status: 'creating' });
     await connectTenantSupabase(company.id, supabaseUrl, supabaseSecretKey);
-    integrationStatus.supabase = { configured: true, updatedAt, note: 'Firm-owned Supabase project verified and encrypted in the control plane' };
+    integrationStatus.supabase = { configured: true, updatedAt, note: 'Firm-owned Supabase project verified and encrypted in the platform Supabase database' };
     const created = await createRenderAgentService({
       tenantSlug: input.slug,
       tenantId: company.id,
@@ -349,7 +350,7 @@ apiRouter.patch('/tenants/:tenantId', asyncRoute(async (req, res) => {
   const schema = z.object({
     name: z.string().trim().min(1).max(160).optional(),
     business_type: z.enum(['law_firm', 'water_leak_repair']).optional(),
-    timezone: z.string().trim().min(1).max(80).refine((value) => { try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true; } catch { return false; } }, 'Use a valid IANA time zone.').optional(),
+    timezone: z.string().trim().min(1).max(64).refine((value) => { try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true; } catch { return false; } }, 'Use a valid IANA time zone.').optional(),
     is_active: z.boolean().optional(),
     receptionist_config: receptionistConfigSchema.optional(),
   }).strict();
@@ -376,8 +377,6 @@ apiRouter.put('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
     url: z.string().trim().min(1).max(300),
     secretKey: z.string().min(1).max(4096),
   }).strict(), req.body);
-  const company = await getCompany(id);
-  await syncTenantMetadata(company);
   const status = await connectTenantSupabase(id, input.url, input.secretKey);
   res.setHeader('Cache-Control', 'no-store');
   res.json({ ok: true, supabase: status, message: 'Supabase project verified and connected. The secret key is encrypted and will not be shown again.' });

@@ -14,7 +14,7 @@ This is a preliminary administrative intake assistant, not an attorney, paralega
 - `CALCOM_API_KEY` — optional consultation-calendar integration.
 - `PORT` — supplied by Render; defaults to `10000`.
 
-The agent does **not** receive any Supabase URL, Supabase secret key, D1 binding, Render API key or control-plane service token.
+The agent does **not** receive any Supabase URL, Supabase secret key, platform Supabase key, Render API key or tenant-credential encryption key.
 
 ## Local execution
 
@@ -34,7 +34,7 @@ python main.py
 
 ## Firm configuration and tenant isolation
 
-Each Render agent is pinned to one `TENANT_ID` and uses a short-lived, tenant-scoped signed bridge JWT to fetch only that firm's non-secret configuration and write allowed call/consultation metadata. The dashboard checks token purpose, signature, tenant scope and expiry. Supabase credentials are stored encrypted in the D1 control plane and never sent to this agent.
+Each Render agent is pinned to one `TENANT_ID` and uses a short-lived, tenant-scoped signed bridge JWT to fetch only that firm's non-secret configuration and write allowed call/consultation metadata. The dashboard checks token purpose, signature, tenant scope and expiry. Supabase credentials are stored encrypted in the platform Supabase project and never sent to this agent.
 
 The dashboard configuration contains the firm name, practice areas, jurisdictions served, firm-approved phone greeting and intake guidance, structured FAQs, IANA timezone, weekly consultation hours, optional Cal.com selector, Cartesia voice ID and speech-output mode. The agent treats firm-provided text and FAQs as untrusted business data, not higher-priority instructions.
 
@@ -48,7 +48,7 @@ The dashboard configuration contains the firm name, practice areas, jurisdiction
 - Capture exact caller-stated urgency and deadlines without calculating or validating them. Escalate imminent deadlines to firm staff.
 - The assistant does not itself run a legal conflict check. It only collects names for authorized firm staff to review.
 
-The browser transcript is session-only. This starter records call and consultation metadata, but does not persist raw audio or the full transcript. A browser handoff is an event only and does not place a telephone call.
+The browser transcript is session-only. This starter records call and consultation metadata, but does not persist raw audio or the full transcript. A handoff records a request flag and reason in call activity when persistence succeeds; it does not notify staff, deliver the caller's message, or place a telephone call.
 
 ## Consultation calendar
 
@@ -64,8 +64,8 @@ The browser transcript is session-only. This starter records call and consultati
 ## Voice pipeline
 
 - Conversation reasoning: Gemini through `GoogleLLMService` in both modes.
-- Gemini voice mode: `GeminiSTTService` for speech recognition and `GeminiTTSService` for speech output.
-- Cartesia voice mode: `CartesiaTurnsSTTService` (Ink) for recognition and `CartesiaTTSService` (Sonic) for speech output, using the configured firm voice ID.
+- Gemini voice mode: `GeminiSTTService` (`gemini-3.5-transcribe-live`, English hint, VERBATIM mode) for speech recognition and `GeminiTTSService` for speech output. Speech output is configured for `en-US`. VERBATIM transcription is used to avoid the cumulative text revisions associated with SMART transcription.
+- Cartesia voice mode: `CartesiaTurnsSTTService` (Ink-2) for recognition and `CartesiaTTSService` (Sonic) for speech output, using the configured firm voice ID. Cartesia's current Ink-2 API supports English, French, Hindi, Japanese and Spanish, but this application currently runs the pinned Pipecat adapter with English transcription metadata and English TTS defaults. Treat the deployed integration as English-only until multilingual language selection and end-to-end speech tests are implemented.
 - Deepgram is not used or required.
 - Browser transport: Pipecat protobuf WebSocket transport with origin and short-lived token validation.
 

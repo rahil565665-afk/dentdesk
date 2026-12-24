@@ -1,112 +1,96 @@
-# Per-agent Supabase architecture
+# Platform and firm Supabase architecture
 
 ## Decision
 
-DentDesk uses a small platform control plane plus one independently owned Supabase project per clinic agent. No clinic's Supabase URL or secret key is stored in Vercel environment variables, source control, browser storage, or the voice-agent process environment.
+CounselDesk uses a dedicated platform-owned Supabase project for firm/workspace metadata and encrypted integration envelopes, plus one independently owned Supabase project per firm for operational records. The platform database is not a shared clinical/call database. No Cloudflare Worker, Cloudflare D1 database, or Worker service token is used by the application.
 
-### Control plane
+## Authentication limitation
 
-Use Cloudflare D1 as the platform metadata store, accessed only through a private Cloudflare Worker API. D1 stores:
-- platform users and login identities;
-- tenant/clinic metadata, memberships and role assignments;
-- encrypted per-tenant integration credentials and connection status;
-- voice-agent deployment identifiers, URLs and lifecycle state;
-- non-clinical audit events and migration/version metadata.
+The current application authentication is a single shared administrator passcode. The session middleware maps every successful login to a hard-coded platform-admin identity, so every signed-in session can manage every firm. Although the platform schema includes `app_users` and `tenant_memberships`, the current passcode login does not resolve individual users or enforce per-firm roles. Do not expose this login to firm clients or treat this build as a multi-user SaaS. Before onboarding external firms, implement individual identities, invitation/account recovery, tenant membership assignment, and authorization tests proving that users can access only the firms and actions allowed by their role.
 
-D1 must not store clinical call transcripts, appointments, patient names, emails, phone numbers, or other patient records. Those belong in the clinic's own Supabase project.
+## Platform data plane
 
-The Worker API must authenticate every request from the Vercel backend using a high-entropy shared service credential stored as a Worker secret and an encrypted Vercel environment variable. Never expose this credential to browser code. Restrict Worker routes to the required operations and validate tenant IDs, request schemas, and caller identity. Do not expose D1 directly to browsers.
+The platform Supabase project stores:
+- firm metadata and receptionist configuration;
+- Render service identifiers, public URLs and deployment status;
+- membership/role lookup records;
+- encrypted per-firm Supabase credential envelopes and masked project references;
+- redacted platform audit events.
 
-### Tenant data plane
+It must not store firm call logs, transcripts, caller contact details, appointment details, confidential matter summaries or other operational records. Those belong in the relevant firm's own Supabase project.
 
-Each clinic owner connects a dedicated Supabase project in the DentDesk dashboard:
-1. Enter the project URL and a server-side Supabase secret/service-role key in the authenticated integration form.
-2. Send credentials only to the Vercel backend over HTTPS.
-3. Backend validates URL origin/format, rejects non-HTTPS and non-Supabase hosts, validates the key against the project's DentDesk schema/version table, and confirms required tables/RPCs.
-4. Encrypt the key using AES-256-GCM with a 256-bit application encryption key held only in Vercel encrypted environment variables. Use a fresh random 96-bit nonce per encryption; store ciphertext, nonce, authentication tag, key version, and a masked project reference in D1.
-5. Never return the credential after saving. The GUI only displays connected/disconnected, last verified time, schema version and a masked project reference.
-6. On each tenant operation, backend loads that tenant's encrypted credential, decrypts it in memory, creates/reuses a Supabase client keyed by tenant + credential version, and executes queries only against that clinic's project.
-7. On disconnect/rotation, invalidate the client cache, delete or replace ciphertext, and write a redacted audit event.
+The dashboard accesses this project only from the server using `PLATFORM_SUPABASE_URL` and a backend-only `PLATFORM_SUPABASE_SECRET_KEY`. The browser must never receive this key. The platform project must be a dedicated project, not one firm's database. RLS is enabled and direct access is revoked for `anon` and `authenticated`; only the service-role/secret key may access platform tables.
 
-Do not send Supabase keys to Render/Python voice agents. The voice agent calls the authenticated DentDesk bridge with a short-lived, tenant-scoped JWT; the Vercel backend resolves the clinic's Supabase connection and performs data writes. JWTs must have tenant ID, audience, purpose, issue/expiry times and be signed with a separate platform signing key. Do not accept a tenant ID from request body as authority; derive it from verified claims and enforce it in every query.
+Apply these SQL migrations in order:
+1. `supabase/migrations/202610260001_initial_schema.sql`
+2. `supabase/migrations/202610270002_render_agents.sql`
+3. `supabase/migrations/202612230003_platform_integrations.sql`
+4. `supabase/migrations/202612240004_platform_metadata_only.sql`
 
-## Supabase tenant schema
+If the fourth migration reports non-empty legacy operational tables, do not bypass the guard. Export and move the rows into the separate firm projects first:
+- Copy each firm's `call_logs` rows to that firm's `public.call_logs`, preserving UUIDs and timestamps.
+- Copy that firm's `conversation_messages` rows only after the referenced call rows exist, preserving `id`, `call_id`, role, content and created timestamp.
+- Copy `receptionist_appointments` rows to that firm's `public.receptionist_appointments`, preserving booking UID, status, start/end times, attendee fields and call linkage. If the target firm project has no matching call row for `last_call_id`, set that optional reference to null.
+- If any old `tenant_id` is remapped to a new company UUID, apply the same mapping to all three operational tables. Validate counts and referential integrity per firm before re-running migration 0004.
 
-Ship a versioned SQL migration that creates the DentDesk operational schema in every clinic project:
-- `dentdesk_schema_version`: installed migration/version marker;
-- `call_logs`: call lifecycle, duration, transport and redacted handoff metadata;
-- `conversation_messages`: call transcript/messages, access-controlled;
-- `receptionist_appointments`: Cal.com booking UID, status, appointment details and caller data;
-- supporting indexes, updated-at triggers, constraints and tenant-local RLS policies.
+The fourth migration removes the legacy operational tables from the platform project only if they are empty. It aborts if central `call_logs`, `conversation_messages`, or `receptionist_appointments` contain rows; export and migrate any such data to the appropriate firm database before retrying. This guard prevents a metadata-only cutover from silently deleting operational records.
 
-Because each project belongs to exactly one clinic, rows do not need a cross-clinic tenant selector; still include stable clinic metadata where needed for audit and voice bridge validation. Enable RLS on patient/call tables. The server uses the secret key and must enforce authorization before queries; the browser never uses the secret key.
+## Firm data plane
 
-## Dashboard UX
+Each firm connects a dedicated Supabase project in the authenticated dashboard:
+1. The firm owner supplies the project URL and a backend-only project secret key (or legacy `service_role` key).
+2. The dashboard validates the HTTPS Supabase project origin and verifies the `dentdesk_schema_version` endpoint using the `apikey` header.
+3. The dashboard encrypts the URL and key with AES-256-GCM, a fresh random 96-bit nonce and the 256-bit `TENANT_CREDENTIAL_ENCRYPTION_KEY`.
+4. Only ciphertext, nonce, authentication tag, key version, schema version and a masked project reference are written to `tenant_integrations` in the platform database.
+5. The browser and Python voice agent never receive the firm's database key.
+6. For each firm operation, the dashboard loads the encrypted envelope, decrypts it in memory, creates/reuses a client keyed by credential version, and queries only that firm's project.
+7. On rotate or disconnect, the per-firm client cache is invalidated and a redacted audit event is written.
 
-Add a clinic-level Integrations > Supabase panel with:
-- project URL and secret-key fields (secret input, never prefilled);
-- Connect / Verify / Disconnect / Rotate actions;
-- schema migration instructions and a copyable SQL migration;
-- explicit warning that the secret key grants elevated database access;
-- clear validation errors without echoing credentials;
-- connection state, masked project reference, schema version and last-verified timestamp.
+The firm project migration is `supabase/tenant-migrations/0001_dentdesk_operational_schema.sql`. It creates the schema-version marker and firm-owned call, transcript-schema and appointment tables. RLS is enabled; no browser-facing `anon` or `authenticated` policies are added. The dashboard server uses the backend-only key only after checking session and tenant permissions.
 
-The create-agent flow must not create a clinic until its Supabase connection is verified, unless a clearly marked draft state is supported. Each agent is bound to one Supabase project; prevent accidental sharing of the same project across agents unless the owner explicitly confirms shared-database mode. Default behavior is one project per agent.
+## Agent bridge
 
-## Migration and rollout
+A Render-hosted voice agent receives only:
+- its fixed `TENANT_ID`;
+- its tenant-derived `VOICE_TOKEN_SIGNING_SECRET`;
+- the exact `DASHBOARD_ORIGIN`;
+- its selected Gemini/Cartesia and optional Cal.com provider credentials.
 
-1. Create D1 database and private control-plane Worker; apply schema and test access controls.
-2. Add Vercel encrypted environment variables for Worker URL, Worker authentication credential, credential-encryption key and platform JWT signing key. These are platform secrets, not clinic Supabase credentials.
-3. Implement D1 repository and replace central Supabase-backed platform metadata functions.
-4. Implement credential encryption, verification, rotation and tenant-specific Supabase client factory.
-5. Route all call logs, transcripts, appointments and operational queries to the tenant-specific Supabase client.
-6. Add and test the clinic Supabase schema migration and GUI.
-7. Update Python agent bridge to keep only short-lived tenant-scoped credentials; it must not receive Supabase secrets.
-8. Run automated isolation tests with two test Supabase projects: clinic A must never read/write clinic B's records, even with manipulated path/body IDs.
-9. Test disconnect, bad key, revoked key, key rotation, schema mismatch, D1 outage, Supabase outage and expired bridge token.
-10. Deploy to a non-commercial Preview first; only promote to commercial Production after the hosting plan permits commercial use and all required integrations/secrets are configured.
+The voice agent calls the dashboard's authenticated `/api/agent/*` bridge using short-lived HS256 tokens. The dashboard verifies the signature, tenant ID, purpose and expiry, then resolves the firm database connection server-side. Never pass a firm Supabase key, platform Supabase key, Render API key, or encryption key to the agent.
 
-## Required platform secrets
+## Environment configuration
 
-- `CONTROL_PLANE_API_URL`: private Worker URL.
-- `CONTROL_PLANE_SERVICE_TOKEN`: encrypted/sensitive Vercel variable; matching Worker secret.
-- `TENANT_CREDENTIAL_ENCRYPTION_KEY`: 32-byte key, encrypted Vercel variable.
-- `PLATFORM_JWT_SIGNING_SECRET`: independent random signing secret.
-- `DASHBOARD_ADMIN_PASSCODE`: dashboard login passcode, if passcode login remains the selected auth model.
-- `APP_PUBLIC_URL`: canonical dashboard HTTPS origin.
+Required platform variables:
+- `PLATFORM_SUPABASE_URL`
+- `PLATFORM_SUPABASE_SECRET_KEY`
+- `TENANT_CREDENTIAL_ENCRYPTION_KEY` (32-byte key encoded as 64 hexadecimal characters)
+- `PLATFORM_JWT_SIGNING_SECRET`
+- `DASHBOARD_SESSION_SECRET`
+- `DASHBOARD_ADMIN_PASSCODE`
+- `APP_PUBLIC_URL`
 
-No `SUPABASE_URL` or `SUPABASE_SECRET_KEY` global variables should be required once the migration is complete.
+Render provisioning uses `RENDER_API_KEY`, `RENDER_REPO_URL`, `RENDER_BRANCH`, and `RENDER_REGION`. Those variables have no role in authentication or workspace listing.
 
-## Security and operational requirements
+No `CONTROL_PLANE_API_URL`, `CONTROL_PLANE_SERVICE_TOKEN`, Cloudflare Worker, D1 binding, or Wrangler configuration is required.
 
-- Use AES-256-GCM authenticated encryption; never homemade encryption or reversible obfuscation.
-- Validate Supabase URL against HTTPS and allowed Supabase host patterns; defend against SSRF by rejecting private IPs, localhost, redirects to non-allowlisted hosts and arbitrary ports.
-- Never log request bodies for credential routes, decrypted secrets, authorization headers, JWTs or patient data.
-- Apply request rate limits to connection verification and authentication.
-- Use short-lived client caches and invalidate on rotation/disconnect.
-- Avoid leaking whether another tenant's project URL/key is valid.
-- Provide tenant-scoped audit events without storing secret material or PHI.
-- Back up control-plane metadata and document key rotation/recovery; losing the encryption key makes stored tenant credentials unrecoverable.
-- Ensure data export/deletion and retention workflows operate against the tenant's own Supabase project.
+## Migration and production rollout
 
-## Implementation status (2026-12-02)
+If the previous Cloudflare D1 deployment contains firm metadata, export the rows before retiring it and import them into the new platform Supabase project in this order. **First create two explicit mapping tables in your migration script:** `old_platform_user_id → new_app_user_uuid` and `old_tenant_id → new_company_uuid`. D1 stored IDs as TEXT, while the new PostgreSQL schema uses UUIDs. If an old value is already a valid UUID, reuse it; otherwise generate a UUID and keep the mapping. Use these mappings consistently in every dependent table rather than dropping rows with non-UUID IDs.
 
-Implemented in the current draft branch:
-- Cloudflare D1 database `dentdesk-control-plane` provisioned in APAC, with tenant, membership, integration-envelope, and audit tables.
-- Private-token-protected Worker deployed as `dentdesk-control-plane`; it stores platform metadata and encrypted integration envelopes only.
-- Vercel preview branch has the control-plane URL, service token, AES-256-GCM encryption key, independent platform JWT signing key, dashboard session secret, passcode, and canonical preview origin configured as encrypted/sensitive environment variables where appropriate.
-- Clinic create flow now requires the clinic's own Supabase URL and secret key, verifies the DentDesk schema, encrypts the connection, and only then proceeds to voice-agent provisioning.
-- Integrations UI supports per-clinic connect/verify/rotate/disconnect and displays only masked project reference, schema version, and verification time.
-- Platform tenant metadata reads/writes use D1. Call logs, conversation messages, appointments, usage, and recent-call queries use the tenant-specific Supabase client.
-- Versioned clinic database migration is in `supabase/tenant-migrations/0001_dentdesk_operational_schema.sql`.
-- Python voice agent continues to call the authenticated dashboard bridge and never receives a Supabase secret.
+1. D1 `platform_users` → PostgreSQL `public.app_users`. Map the old ID to `app_users.id`; preserve email, display name, admin/active flags and timestamps. The new schema requires `manus_open_id`; assign a stable migration-only value such as `legacy-d1:<old-user-id>` for rows that do not have one.
+2. D1 `tenants` → PostgreSQL `public.companies`. Map the old tenant ID to `companies.id`; convert `is_active` from 0/1 to boolean, parse `receptionist_config` and `integration_status` as JSON/JSONB, and map `voice_service_id`, `voice_service_url`, `voice_deployment_status`, `voice_last_deploy_id`, and `voice_last_deploy_at` to the corresponding `render_*` columns. As this application is now the law-firm product, normalize the old dental/other business-type values to `law_firm` unless a tenant is intentionally retained as another supported business type. Preserve each original tenant ID in a migration audit table until validation is complete.
+3. D1 `tenant_memberships` → PostgreSQL `public.tenant_memberships`. Replace both IDs using the mapping tables; preserve role values and timestamps.
+   - If a tenant ID changes, update that firm's existing Render service environment before cutover: set `TENANT_ID` to the new company UUID and recalculate `VOICE_TOKEN_SIGNING_SECRET` using the same `PLATFORM_JWT_SIGNING_SECRET` and the new tenant ID. Then redeploy that Render service. Otherwise its signed bridge calls will be rejected.
+   - Preserve the existing `PLATFORM_JWT_SIGNING_SECRET` if you want existing Render services to continue working without rotating/redeploying every service. If you intentionally rotate it, recalculate and deploy the tenant-derived signing secret to every agent.
+4. D1 `tenant_integrations` → PostgreSQL `public.tenant_integrations`. Replace `tenant_id` using the tenant map; preserve provider, status, ciphertext, nonce, auth tag, key version, masked project reference, schema version and timestamps byte-for-byte. **Do not decrypt/re-encrypt or rotate the old key during the data copy.** Version-1 envelopes created by the old Worker used AES-256-GCM without additional authenticated data. This release can decrypt those legacy v1 envelopes and upgrades them to tenant-bound v2 envelopes automatically on first use. Keep the original `TENANT_CREDENTIAL_ENCRYPTION_KEY` configured until every migrated v1 row has been used/upgraded or intentionally reconnected. Preserve `PLATFORM_JWT_SIGNING_SECRET` as well unless you are prepared to update and redeploy every existing Render agent.
+5. D1 `platform_audit_events` → PostgreSQL `public.platform_audit_events`. Parse `details` as JSONB; preserve valid event UUIDs and actor IDs where possible, and remap old `tenant_id` values using the tenant map. If an event ID or actor ID is not a UUID, generate a new event UUID or leave the optional actor ID null while retaining the original identifier in the migration audit table.
 
-Still required before production:
-- CI and preview deployment must both be green on the latest commit; verify Worker-to-D1 and Vercel-to-Worker runtime requests end to end.
-- Run integration tests using two separately owned Supabase projects and prove clinic A cannot read/write clinic B data; test revoked keys, rotation, disconnect, schema mismatch, and provider outages.
-- The current passcode login still represents a single platform administrator. Full user invitation, tenant membership management, and role administration are not yet exposed in the UI.
-- Each clinic owner must apply the SQL migration in their own Supabase project before connecting it.
-- Configure the shared Deepgram provider key and Render provisioning credentials before creating voice agents; the Python voice runtime remains a separate service.
-- Do not promote this SaaS to commercial production on Vercel Hobby. Use a commercial-eligible hosting plan before offering paid customer access.
+Validate row counts and representative firm/service records before switching the production Vercel environment. Keep an export backup of D1 and the original encryption key until the production data and encrypted credential connections have been verified. The old Worker/D1 database should only be retired after that verification. Do not create a new empty platform database and silently point production at it if existing firm records may be present.
 
-The previous global Supabase client has been removed from the platform metadata and clinic operational data paths. No central clinic-data Supabase project is required by the current flow.
+Before production:
+- Verify platform database migrations and `/api/health` using the actual deployed Vercel runtime.
+- Connect two separate test firm projects and prove firm A cannot access firm B data.
+- Test wrong/revoked keys, encryption-key rotation, disconnect/reconnect, schema mismatch and provider outages.
+- Verify Render agent creation and a real browser voice call using configured Gemini/Cartesia credentials.
+- Run the legal intake and Cal.com booking/reschedule/cancel scenarios with test calendars.
+- Confirm the platform and each tenant database have backups and a documented restore process.

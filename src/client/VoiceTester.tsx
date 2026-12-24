@@ -145,6 +145,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
             heartbeatRef.current = null;
             if (clientRef.current === client) clientRef.current = null;
+            setPending(null);
+            pendingEndRef.current = false;
+            if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
+            endCallTimerRef.current = null;
             setStatus((current) => current === 'error' ? 'error' : 'disconnected');
           },
           onBotReady: () => { setError(''); setStatus('listening'); },
@@ -152,6 +156,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
             heartbeatRef.current = null;
             setError('The voice session encountered a connection error. Please try again.');
+            setPending(null);
+            pendingEndRef.current = false;
             setStatus('error');
             if (clientRef.current === client) clientRef.current = null;
             void client?.disconnect().catch(() => {});
@@ -204,6 +210,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               summary?: unknown;
               reason?: unknown;
               accepted?: unknown;
+              requestRecorded?: unknown;
+              staffNotified?: unknown;
+              phoneTransferred?: unknown;
               calendarBooked?: unknown;
               dashboardSaved?: unknown;
             };
@@ -212,17 +221,28 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               const readable = Object.entries(details).map(([key, value]) => `${key.replaceAll(/([A-Z])/g, ' $1').replaceAll('_', ' ')}: ${String(value)}`).join('\n');
               setPending({ approvalId: message.approvalId, summary: `${message.operation.replaceAll('_', ' ')}\n${readable}` });
             }
+            if (message.type === 'repair.approval.expired' && typeof message.approvalId === 'string') {
+              setPending((current) => current?.approvalId === message.approvalId ? null : current);
+              appendTranscript({ role: 'system', text: 'The consultation approval request expired. No calendar change was made.' });
+            }
             if (message.type === 'repair.approval.received') {
               appendTranscript({ role: 'system', text: message.accepted === true ? 'Approval received. Processing the booking request…' : 'The approval could not be matched to an active request. No booking was submitted.' });
             }
             if (message.type === 'repair.booking.result') {
+              const operation = message.operation === 'reschedule'
+                ? 'reschedule'
+                : message.operation === 'cancel'
+                  ? 'cancellation'
+                  : 'booking';
+              const confirmed = message.calendarBooked === true;
+              const saved = message.dashboardSaved === true;
               appendTranscript({
                 role: 'system',
-                text: message.calendarBooked === true && message.dashboardSaved === true
-                  ? "Consultation confirmed by the calendar provider and saved in the firm's dashboard."
-                  : message.calendarBooked === true
-                    ? 'Consultation calendar booking confirmed, but saving its dashboard record failed. Firm staff must verify it.'
-                    : 'The calendar provider did not confirm the consultation.',
+                text: !confirmed
+                  ? 'The calendar provider did not confirm the consultation change.'
+                  : saved
+                    ? `Consultation ${operation} confirmed by the calendar provider and saved in the firm's dashboard.`
+                    : `Consultation ${operation} confirmed by the calendar provider, but saving its dashboard record failed. Firm staff must verify it.`,
               });
             }
             if (message.type === 'repair.call.end') {
@@ -241,7 +261,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
             if (message.type === 'repair.escalation.requested') {
               setStatus('transfer_requested');
-              setError(typeof message.reason === 'string' ? `A member of the firm's intake team has been requested: ${message.reason}. This browser test cannot transfer the call to a phone line.` : "A member of the firm's intake team has been requested. This browser test cannot transfer the call to a phone line.");
+              const reason = typeof message.reason === 'string' ? ` Reason: ${message.reason}` : '';
+              setError(message.requestRecorded === true
+                ? `A handoff request was saved in this firm's call activity.${reason} No staff member was notified and this browser test cannot transfer the call to a phone line.`
+                : `The handoff request could not be confirmed as saved.${reason} No staff member was notified and this browser test cannot transfer the call to a phone line.`);
             }
           },
         },
