@@ -118,8 +118,8 @@ test('reads only the active clinic connection and rejects a different clinic ID'
       configured: true,
       projectRef: 'abcde…qrst',
       schemaVersion: 2,
-      lastVerifiedAt: status.lastVerifiedAt,
     });
+    assert.equal(typeof status.lastVerifiedAt, 'string');
     const client = await getTenantSupabase(TENANT_A);
     assert.ok(client);
     await assert.rejects(getTenantSupabase(TENANT_B), { message: /Connect this firm’s own Supabase project/ });
