@@ -65,7 +65,7 @@ The browser transcript is session-only. This starter records call and consultati
 
 - Conversation reasoning: Gemini through `GoogleLLMService` in both modes.
 - Gemini voice mode: `GeminiSTTService` (`gemini-3.5-transcribe-live`, English hint, VERBATIM mode) for speech recognition and `GeminiTTSService` for speech output. Speech output is configured for `en-US`. VERBATIM transcription is used to avoid the cumulative text revisions associated with SMART transcription.
-- Cartesia voice mode: `CartesiaTurnsSTTService` (Ink-2) for recognition and `CartesiaTTSService` (Sonic) for speech output, using the configured firm voice ID. Ink-2 and the current output configuration are English-only; callers preferring another language should be routed to firm staff.
+- Cartesia voice mode: `CartesiaTurnsSTTService` (Ink-2) for recognition and `CartesiaTTSService` (Sonic) for speech output, using the configured firm voice ID. Cartesia's current Ink-2 API supports English, French, Hindi, Japanese and Spanish, but this application currently runs the pinned Pipecat adapter with English transcription metadata and English TTS defaults. Treat the deployed integration as English-only until multilingual language selection and end-to-end speech tests are implemented.
 - Deepgram is not used or required.
 - Browser transport: Pipecat protobuf WebSocket transport with origin and short-lived token validation.
 
