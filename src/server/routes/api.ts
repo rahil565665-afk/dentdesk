@@ -156,9 +156,10 @@ apiRouter.post('/agent/appointments/reschedule', asyncRoute(async (req, res) => 
     oldBookingUid: z.string().trim().regex(/^[A-Za-z0-9_-]{6,128}$/),
     newBookingUid: z.string().trim().regex(/^[A-Za-z0-9_-]{6,128}$/).nullable(),
     startsAt: z.string().datetime({ offset: true }),
+    endsAt: z.string().datetime({ offset: true }),
     callId: z.string().uuid().nullable().optional(),
   }).strict(), req.body);
-  await recordReschedule(id, input.oldBookingUid, input.newBookingUid ?? undefined, input.startsAt, input.callId ?? undefined);
+  await recordReschedule(id, input.oldBookingUid, input.newBookingUid ?? undefined, input.startsAt, input.endsAt, input.callId ?? undefined);
   res.json({ ok: true });
 }));
 
