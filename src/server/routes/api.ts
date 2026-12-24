@@ -22,6 +22,7 @@ import {
 import { assertServerConfig, voiceTokenSigningKeyHex } from '../config.js';
 import {
   connectTenantSupabase,
+  discoverExistingTenantWorkspace,
   disconnectTenantSupabase,
   getTenantSupabaseStatus,
   getTenantSupabase,
@@ -210,6 +211,27 @@ const createTenantSchema = z.object({
     supabaseSecretKey: z.string().min(1).max(3000),
   }).strict(),
 }).strict();
+
+apiRouter.post('/tenants/connect-existing', asyncRoute(async (req, res) => {
+  await requirePlatformAdmin(req);
+  const input = parseBody(z.object({
+    url: z.string().trim().min(1).max(300),
+    secretKey: z.string().min(1).max(3000),
+  }).strict(), req.body);
+  const discovered = await discoverExistingTenantWorkspace(input.url, input.secretKey);
+  await connectTenantSupabase(discovered.tenantId, input.url, input.secretKey, req, res);
+  const tenant = await getCompany(discovered.tenantId);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    tenant,
+    supabase: {
+      configured: true,
+      projectRef: discovered.projectRef,
+      schemaVersion: discovered.schemaVersion,
+      lastVerifiedAt: new Date().toISOString(),
+    },
+  });
+}));
 
 apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   await requirePlatformAdmin(req);
