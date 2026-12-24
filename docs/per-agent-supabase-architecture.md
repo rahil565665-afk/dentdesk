@@ -25,6 +25,9 @@ Apply these SQL migrations in order:
 1. `supabase/migrations/202610260001_initial_schema.sql`
 2. `supabase/migrations/202610270002_render_agents.sql`
 3. `supabase/migrations/202612230003_platform_integrations.sql`
+4. `supabase/migrations/202612240004_platform_metadata_only.sql`
+
+The fourth migration removes the legacy operational tables from the platform project only if they are empty. It aborts if central `call_logs`, `conversation_messages`, or `receptionist_appointments` contain rows; export and migrate any such data to the appropriate firm database before retrying. This guard prevents a metadata-only cutover from silently deleting operational records.
 
 ## Firm data plane
 
