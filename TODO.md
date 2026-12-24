@@ -6,7 +6,8 @@
 - [x] Clinic onboarding creates a workspace only in the clinic's own Supabase project; it does not create a separate hosting service or deployment.
 - [x] No platform-wide Supabase project, central tenant registry, central membership database, or shared credential database.
 - [x] Each clinic project holds its own workspace configuration, encrypted provider credentials, call records, and consultation records.
-- [x] Browser-local clinic directory stores non-secret workspace metadata only.
+- [x] Browser-local clinic directory stores non-secret workspace labels and minimal setup summaries only.
+- [x] Connect existing clinic flow rediscovers the existing workspace row from the clinic's own Supabase project and preserves its existing clinic ID on a new browser/device.
 - [x] Clinic URL/key is stored in an encrypted HttpOnly per-clinic cookie; it is not put in localStorage or delivered as plaintext to Python.
 - [x] Python forwards only the selected clinic's opaque encrypted cookie to the signed Node bridge using task-local context.
 - [x] Tenant-bound short-lived voice tokens and HKDF-SHA256 signing-key derivation shared by Node and Python.
@@ -20,7 +21,7 @@
 - [ ] Apply per-clinic migration 0002 in every clinic's own Supabase project.
 - [ ] Preserve the existing DASHBOARD_SESSION_SECRET and TENANT_CREDENTIAL_ENCRYPTION_KEY values.
 - [ ] Configure only the required server-side Vercel variables. Do not add PLATFORM_SUPABASE_URL or PLATFORM_SUPABASE_SECRET_KEY.
-- [ ] Reconnect each clinic in every browser/device that needs access; the directory and connection cookies are browser-local.
+- [ ] Use Connect existing clinic to reconnect every clinic in each browser/device that needs access; the directory and connection cookies are browser-local.
 - [ ] Re-enter clinic configuration and provider keys that existed only in the old Cloudflare D1 registry or per-firm Render environments.
 - [ ] Verify existing call/consultation records remain visible in each clinic's existing Supabase project.
 - [ ] Run two-clinic isolation tests with separate Supabase projects.
