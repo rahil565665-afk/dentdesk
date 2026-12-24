@@ -115,6 +115,30 @@ export async function getPlatformMembership(tenantId: string, userId: string): P
   return data as { role: string } | null;
 }
 
+export type PlatformCompanyPatch = Partial<Pick<PlatformCompany,
+  'name' | 'business_type' | 'timezone' | 'is_active' | 'receptionist_config' |
+  'integration_status' | 'render_service_id' | 'render_service_url' |
+  'render_deployment_status' | 'render_last_deploy_id' | 'render_last_deploy_at'
+>>;
+
+export async function updatePlatformCompany(
+  tenantId: string,
+  changes: PlatformCompanyPatch,
+): Promise<void> {
+  const payload = {
+    ...changes,
+    updated_at: new Date().toISOString(),
+  };
+  const { data, error } = await getPlatformSupabase()
+    .from('companies')
+    .update(payload)
+    .eq('id', tenantId)
+    .select('id')
+    .maybeSingle();
+  if (error) throw databaseFailure('update firm workspace settings', error);
+  if (!data) throw new HttpError(404, 'Firm workspace not found.');
+}
+
 export async function savePlatformCompany(company: PlatformCompany): Promise<void> {
   const payload = {
     id: company.id,
