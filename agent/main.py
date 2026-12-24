@@ -37,6 +37,7 @@ from pipecat.workers.runner import WorkerRunner
 from calcom import CalComClient, CalComError
 from pipecat.transcriptions.language import Language
 from voice_logic import (
+    DEFAULT_GEMINI_TEXT_MODEL,
     DEFAULT_GEMINI_STT_MODEL,
     DEFAULT_GEMINI_TTS_MODEL,
     DEFAULT_GEMINI_STT_MODE,
@@ -725,7 +726,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
     llm = GoogleLLMService(
         api_key=gemini_key,
         settings=GoogleLLMService.Settings(
-            model=os.getenv("GEMINI_TEXT_MODEL", "gemini-2.5-flash"),
+            model=os.getenv("GEMINI_TEXT_MODEL", DEFAULT_GEMINI_TEXT_MODEL),
             system_instruction=system_instruction,
             temperature=0.3,
         ),
