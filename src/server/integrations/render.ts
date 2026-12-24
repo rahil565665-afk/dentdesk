@@ -54,7 +54,6 @@ function repoDetails(): { repo: string; branch: string; region: string } {
   if (!['oregon', 'ohio', 'virginia', 'frankfurt', 'singapore'].includes(region)) {
     throw new HttpError(503, 'RENDER_REGION must be one of oregon, ohio, virginia, frankfurt, or singapore.');
   }
-  if (!['frankfurt', 'oregon', 'ohio', 'singapore', 'virginia'].includes(region)) throw new HttpError(503, 'The configured Render region is invalid.');
   return { repo: `${url.origin}${repoPath}`, branch, region };
 }
 
@@ -112,14 +111,17 @@ export async function createRenderAgentService(input: {
 }): Promise<{ service: RenderServiceSummary; deployId: string | null }> {
   const { repo, branch, region } = repoDetails();
   const ownerId = await workspaceId();
-  const slug = input.tenantSlug.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'firm';
+  const slug = input.tenantSlug.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '') || 'firm';
   const safeTenantSuffix = input.tenantId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toLowerCase();
+  const namePrefix = 'dentdesk-agent-';
+  const maxSlugLength = 63 - namePrefix.length - 1 - safeTenantSuffix.length;
+  const serviceName = `${namePrefix}${slug.slice(0, maxSlugLength)}-${safeTenantSuffix}`;
   const envVars = Object.entries(input.envVars)
     .filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].length > 0)
     .map(([key, value]) => ({ key, value }));
   const payload = {
     type: 'web_service',
-    name: `dentdesk-agent-${slug}-${safeTenantSuffix}`.slice(0, 63),
+    name: serviceName,
     ownerId,
     repo,
     branch,
