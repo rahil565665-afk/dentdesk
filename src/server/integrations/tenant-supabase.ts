@@ -194,7 +194,7 @@ export async function getTenantSupabase(tenantId: string): Promise<SupabaseClien
     // Legacy D1 envelopes used AES-GCM without AAD. Keep them readable during
     // migration, then rewrite once into the tenant-bound v2 envelope. The
     // original encryption key must remain configured until all old rows upgrade.
-    const upgraded = encrypt(JSON.stringify({ url: validated.url, secretKey: config.secretKey }), tenantId);
+    const upgraded = encryptTenantCredential(JSON.stringify({ url: validated.url, secretKey: config.secretKey }), tenantId);
     const now = new Date().toISOString();
     const { data, error } = await getPlatformSupabase()
       .from('tenant_integrations')
