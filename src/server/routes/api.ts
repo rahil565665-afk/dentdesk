@@ -252,6 +252,20 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
     throw new HttpError(400, 'Use a numeric Cal.com event type ID, or a slug with exactly one username or team slug.');
   }
 
+  const priorClinic = await (async () => {
+    try {
+      return await discoverExistingTenantWorkspace(integration.supabaseUrl, integration.supabaseSecretKey);
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 404 && error.message.startsWith('No CounselDesk workspace or existing clinic records')) {
+        return null;
+      }
+      throw error;
+    }
+  })();
+  if (priorClinic) {
+    throw new HttpError(409, `This Supabase project already belongs to clinic ${priorClinic.tenantId}. Use “Connect existing clinic” to preserve its original ID and records. Each clinic must use a separate Supabase project.`);
+  }
+
   const id = randomUUID();
   const receptionistConfig: Record<string, unknown> = {
     firm_name: input.name,
