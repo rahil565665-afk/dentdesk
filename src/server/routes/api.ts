@@ -25,6 +25,7 @@ import {
   disconnectTenantSupabase,
   getTenantSupabaseStatus,
   getTenantSupabase,
+  getTenantSupabaseConnectionCookie,
   getTenantIntegrationSecret,
   saveTenantIntegrationSecret,
 } from '../integrations/tenant-supabase.js';
@@ -553,7 +554,8 @@ apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => 
   if (voiceOutputMode === 'cartesia' && (!(cartesia?.apiKey || process.env.CARTESIA_API_KEY) || !nestedRecord(receptionist.cartesia).voice_id)) {
     throw new HttpError(409, 'Configure the Cartesia API key and voice ID before using Cartesia output.');
   }
-  const token = await new SignJWT({ tenantId: id, purpose: 'voice', voiceOutputMode })
+  const tenantConnection = getTenantSupabaseConnectionCookie(id);
+  const token = await new SignJWT({ tenantId: id, purpose: 'voice', voiceOutputMode, tenantConnection })
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuedAt()
     .setExpirationTime('3m')
