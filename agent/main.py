@@ -697,7 +697,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
         ),
         FunctionSchema(
             name="request_human_transfer",
-            description="Ask a human law-firm intake coordinator to take over. This sends only a browser-test escalation event; it does not place a call.",
+            description="Record a handoff-request flag and reason in this firm call activity. This does not notify staff, deliver the caller message, place a phone call, or transfer the session.",
             properties={"reason": {"type": "string"}}, required=["reason"], handler=request_human_transfer,
         ),
         FunctionSchema(
