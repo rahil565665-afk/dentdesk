@@ -120,19 +120,19 @@ export const api = {
       }
     }));
   },
-  getTenant: async (id: string) => (await request<{ tenant: Company }>(`/api/tenants/${encodeURIComponent(id)}`)).tenant,
+  getTenant: async (id: string) => { const tenant = { ...(await request<{ tenant: Company }>(`/api/tenants/${encodeURIComponent(id)}`)).tenant, connectionStatus: 'connected' as const }; upsertDirectory(tenant); return tenant; },
   createTenant: async (input: NewTenantInput) => {
-    const tenant = (await request<{ tenant: Company }>('/api/tenants', { method: 'POST', body: JSON.stringify(input) }, 55_000)).tenant;
+    const tenant = { ...(await request<{ tenant: Company }>('/api/tenants', { method: 'POST', body: JSON.stringify(input) }, 55_000)).tenant, connectionStatus: 'connected' as const };
     upsertDirectory(tenant);
     return tenant;
   },
   updateTenant: async (id: string, changes: Record<string, unknown>) => {
-    const tenant = (await request<{ tenant: Company }>(`/api/tenants/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(changes) })).tenant;
+    const tenant = { ...(await request<{ tenant: Company }>(`/api/tenants/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(changes) })).tenant, connectionStatus: 'connected' as const };
     upsertDirectory(tenant);
     return tenant;
   },
   supabaseStatus: async (id: string) => (await request<{ supabase: { configured: boolean; projectRef?: string; schemaVersion?: number; lastVerifiedAt?: string } }>(`/api/tenants/${encodeURIComponent(id)}/supabase`)).supabase,
-  connectSupabase: async (id: string, url: string, secretKey: string, workspace: Company) => request<{ ok: boolean; supabase: { configured: boolean; projectRef: string; schemaVersion: number }; message: string }>(`/api/tenants/${encodeURIComponent(id)}/supabase`, { method: 'PUT', body: JSON.stringify({ url, secretKey, workspace: directoryEntry(workspace) }) }),
+  connectSupabase: async (id: string, url: string, secretKey: string, workspace: Company) => { const result = await request<{ ok: boolean; supabase: { configured: boolean; projectRef: string; schemaVersion: number }; message: string }>(`/api/tenants/${encodeURIComponent(id)}/supabase`, { method: 'PUT', body: JSON.stringify({ url, secretKey, workspace: directoryEntry(workspace) }) }); await api.getTenant(id); return result; },
   disconnectSupabase: async (id: string) => request<{ ok: boolean; message: string }>(`/api/tenants/${encodeURIComponent(id)}/supabase`, { method: 'DELETE' }),
   integrations: async (id: string) => (await request<{ integrations: Record<string, IntegrationStatus> }>(`/api/tenants/${encodeURIComponent(id)}/integrations`)).integrations,
   updateIntegration: async (id: string, provider: string, values: Record<string, unknown>) => request<{ ok: boolean; provider: string; message: string }>(`/api/tenants/${encodeURIComponent(id)}/integrations`, { method: 'PUT', body: JSON.stringify({ provider, ...values }) }),
