@@ -1,7 +1,14 @@
 import unittest
 from datetime import datetime, timezone
 
-from agent.voice_logic import assert_slot_within_firm_hours, slot_rows
+from agent.voice_logic import (
+    DEFAULT_GEMINI_TEXT_MODEL,
+    DEFAULT_GEMINI_STT_MODEL,
+    DEFAULT_GEMINI_STT_MODE,
+    DEFAULT_GEMINI_TTS_MODEL,
+    assert_slot_within_firm_hours,
+    slot_rows,
+)
 
 
 class ProviderModelConfigurationTests(unittest.TestCase):
