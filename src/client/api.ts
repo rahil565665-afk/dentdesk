@@ -17,7 +17,6 @@ function directoryEntry(company: Company): LocalDirectoryEntry {
     timezone: company.timezone,
     receptionist_config: {
       firm_name: company.name,
-      clinic_name: company.name,
       practice_areas: Array.isArray(company.receptionist_config?.practice_areas) ? company.receptionist_config.practice_areas : [],
       jurisdictions: Array.isArray(company.receptionist_config?.jurisdictions) ? company.receptionist_config.jurisdictions : [],
       voice_output_mode: company.receptionist_config?.voice_output_mode === 'cartesia' ? 'cartesia' : 'native',
