@@ -24,6 +24,7 @@ import {
   connectTenantSupabase,
   disconnectTenantSupabase,
   getTenantSupabaseStatus,
+  getTenantSupabase,
   getTenantIntegrationSecret,
   saveTenantIntegrationSecret,
 } from '../integrations/tenant-supabase.js';
@@ -353,27 +354,39 @@ apiRouter.put('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
   const input = parseBody(z.object({
     url: z.string().trim().min(1).max(300),
     secretKey: z.string().min(1).max(3000),
+    workspace: z.object({
+      id: z.string().uuid(),
+      slug: z.string().trim().min(1).max(80),
+      name: z.string().trim().min(1).max(160),
+      business_type: z.string().trim().min(1).max(80),
+      is_active: z.boolean(),
+      timezone: z.string().trim().min(1).max(80),
+      receptionist_config: z.record(z.string(), z.unknown()),
+      integration_status: z.record(z.string(), z.unknown()).optional(),
+    }).strict(),
   }).strict(), req.body);
-  const previousCompany = await getCompany(id);
+  if (input.workspace.id !== id) throw new HttpError(400, 'The workspace metadata does not match the clinic being reconnected.');
+
+  let previousCompany: ManagedCompany | null = null;
+  try { previousCompany = await getCompany(id); } catch { /* The old browser connection may have expired; use the non-secret local workspace copy. */ }
   const status = await connectTenantSupabase(id, input.url, input.secretKey, req, res);
-  // Each clinic database owns its own workspace record. On a deliberate database
-  // replacement, copy only the clinic's non-secret settings into the new project.
-  const nextDb = await getTenantSupabase(id);
-  const existing = await nextDb.from('dentdesk_firm').select('id').eq('id', id).maybeSingle();
-  if (existing.error) throw new HttpError(503, 'Could not check this workspace in the newly connected Supabase project.');
+  const db = await getTenantSupabase(id);
+  const existing = await db.from('dentdesk_firm').select('id').eq('id', id).maybeSingle();
+  if (existing.error) throw new HttpError(503, 'Could not check the workspace record in the newly connected Supabase project.');
   if (!existing.data) {
+    const source = previousCompany ?? input.workspace as ManagedCompany;
     await createCompany({
       id,
-      slug: previousCompany.slug,
-      name: previousCompany.name,
-      businessType: previousCompany.business_type,
-      timezone: previousCompany.timezone,
-      receptionistConfig: previousCompany.receptionist_config,
+      slug: source.slug,
+      name: source.name,
+      businessType: source.business_type,
+      timezone: source.timezone,
+      receptionistConfig: source.receptionist_config,
     });
-    await updateCompany(id, { integration_status: previousCompany.integration_status ?? {} });
+    await updateCompany(id, { integration_status: source.integration_status ?? {} });
   }
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ ok: true, supabase: status, message: 'This firm’s Supabase project is connected. Its connection is stored only in this browser session.' });
+  res.json({ ok: true, supabase: status, message: 'This clinic’s own Supabase project is connected. Its connection is kept in an encrypted HttpOnly cookie in this browser; no central database is used.' });
 }));
 
 apiRouter.delete('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
