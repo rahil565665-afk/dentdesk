@@ -4,6 +4,13 @@ from datetime import datetime, timezone
 from agent.voice_logic import assert_slot_within_firm_hours, slot_rows
 
 
+class ProviderModelConfigurationTests(unittest.TestCase):
+    def test_gemini_voice_uses_live_transcription_and_current_tts_models(self):
+        self.assertEqual(DEFAULT_GEMINI_STT_MODEL, "gemini-3.5-transcribe-live")
+        self.assertEqual(DEFAULT_GEMINI_STT_MODE, "VERBATIM")
+        self.assertEqual(DEFAULT_GEMINI_TTS_MODEL, "gemini-3.8-flash-lite-tts")
+
+
 class SlotRowsTests(unittest.TestCase):
     def test_normalizes_calcom_date_keyed_range_response(self):
         data = {
