@@ -1,62 +1,79 @@
-# Platform Supabase setup and safe cutover
+# Platform Supabase setup and production cutover
 
-## Create the central platform project
+## 1. Create the central platform project
 
-Create a dedicated Supabase project for CounselDesk administration. Do not use a firm's operational database as the platform registry.
+Create a dedicated Supabase project for CounselDesk administration. This is the application data layer, not a voice-hosting service. Firm operational call and consultation records remain in each firm's own Supabase project.
 
-Run these SQL migrations in this order in the central project:
+Apply these migrations in order in the central project:
 
-1. `supabase/migrations/202610260001_initial_schema.sql`
-2. `supabase/migrations/202610270002_render_agents.sql`
-3. `supabase/migrations/202612240003_platform_integrations.sql`
+1. supabase/migrations/202610260001_initial_schema.sql
+2. supabase/migrations/202610270002_company_integrations.sql
+3. supabase/migrations/202612240003_platform_integrations.sql
+4. supabase/migrations/202612240004_remove_legacy_service_metadata.sql
 
-The migrations create the firm registry and deployment metadata, then the encrypted integration store and audit log. The central database contains no call transcripts or caller operational records.
+The schema stores firm/workspace metadata and memberships in companies and tenant_memberships; encrypted integration envelopes in tenant_integrations; and redacted administration events in platform_audit_events. It does not store call transcripts or caller matter details.
 
-## Configure the Vercel project
+## 2. Configure Vercel Production
 
-Add the following as encrypted/server-side environment variables for Preview and Production:
+Add the following as protected **Production** environment variables to the one Vercel project:
 
-- `PLATFORM_SUPABASE_URL` — the central project URL, e.g. `https://project-ref.supabase.co`.
-- `PLATFORM_SUPABASE_SECRET_KEY` — a central project `sb_secret_*` key or legacy `service_role` key.
-- `TENANT_CREDENTIAL_ENCRYPTION_KEY` — the current 32-byte AES-256-GCM key in 64 hexadecimal characters.
-- `PLATFORM_JWT_SIGNING_SECRET` — independent 32-byte key.
-- `DASHBOARD_SESSION_SECRET` — at least 32 bytes.
-- `DASHBOARD_ADMIN_PASSCODE` — 8–128 characters.
-- `APP_PUBLIC_URL` — exact HTTPS dashboard origin.
+- PLATFORM_SUPABASE_URL — the central project URL, e.g. https://project-ref.supabase.co.
+- PLATFORM_SUPABASE_SECRET_KEY — a central project sb_secret_* key or legacy service-role key.
+- TENANT_CREDENTIAL_ENCRYPTION_KEY — the existing 32-byte AES-256-GCM key, encoded as 64 hexadecimal characters. Preserve its exact value.
+- PLATFORM_JWT_SIGNING_SECRET — an independent 32-byte secret. The Python runtime derives each tenant signing key from it using HKDF-SHA256.
+- DASHBOARD_SESSION_SECRET — at least 32 random bytes.
+- DASHBOARD_ADMIN_PASSCODE — 8–128 characters.
+- APP_PUBLIC_URL — the exact HTTPS origin used by the production dashboard.
 
-The application validates these platform variables at startup/health check and uses the central database for workspace listing, firm CRUD, membership checks, encrypted Supabase connections and deployment metadata. A successful production build does not mean the platform database is configured.
+Optional server defaults are GEMINI_API_KEY, CARTESIA_API_KEY, CARTESIA_VOICE_ID and CALCOM_API_KEY. Prefer configuring keys per firm through the application.
 
-## Important credential and data rules
+Do not configure platform secrets as client-visible variables. Never use a publishable/anon Supabase key for server-side operations. The connected project has Preview deployments disabled; configure Production values only.
 
-- The platform key must be a server-side key; do not use a publishable/anon key.
-- Never send the platform key or encryption key to the browser or an agent service.
-- Each firm must have a separate operational database project and its own secret key.
-- Firm database credentials are encrypted before saving to `tenant_integrations`.
-- Preserve `TENANT_CREDENTIAL_ENCRYPTION_KEY` exactly. If the old registry stored encrypted keys, the same key must be used to decrypt them before moving the envelope.
-- Never rotate the encryption key by simply replacing its environment value.
+A successful TypeScript build does not mean the platform database is configured. The runtime health endpoint validates the required platform connection.
 
-## Moving data from an older control-plane store
+## 3. Credential storage
 
-The current code uses Platform Supabase only; it no longer calls an external Worker or D1 API. However, replacing a database backend does not automatically move data.
+The platform key and the firm's database keys are distinct. Each firm must have its own Supabase operational project. When a firm connects its database, the application verifies its schema-version endpoint and stores an AES-256-GCM encrypted envelope for the project URL and secret key in the tenant_integrations table.
 
-Before retiring an older registry, export its data and back it up. Map tenant metadata to `companies`, memberships to `tenant_memberships`, encrypted Supabase envelopes to `tenant_integrations`, and redacted audit events to `platform_audit_events`. The complete mapping and validation requirements are in [the platform and per-firm architecture guide](per-agent-supabase-architecture.md).
+Gemini, Cartesia and Cal.com provider API keys are stored as separate encrypted envelopes in the same table, keyed by firm and provider. The shared Python voice function retrieves only the active firm's provider credentials over the signed server-to-server bridge. Those credentials are not passed to the browser or stored in the Vercel environment for an individual firm.
 
-At the time this code change was prepared, no export from the previous D1 store was available in the connected account. Therefore no old tenant rows or encrypted credential envelopes are claimed as migrated. If there are existing firms in that store, recover an export/backup and import them before using the new central database.
+Keep TENANT_CREDENTIAL_ENCRYPTION_KEY stable. Changing or losing it without re-encrypting the stored envelopes makes them unrecoverable. Back it up securely and use a controlled rotation procedure.
 
-Do not delete the old registry backup, prior encryption key or old deployment environment variables until:
-1. the new central project has all migrations applied;
-2. all expected firms, Render service identifiers, memberships and connection envelopes have been verified;
-3. the new Vercel deployment can list and open the expected firm workspaces;
-4. each existing firm database connection can be successfully decrypted and queried.
+## 4. Shared voice runtime
 
-## Verify after deployment
+The Vercel project contains:
+- api/dispatch.ts and the Node API for dashboard requests;
+- api/voice.py, a Python/ASGI function for the shared Pipecat voice runtime;
+- the Vite dashboard built into the same deployment.
 
-1. Open `/api/health`; it should return HTTP 200 with `configurationReady: true`.
-2. Sign in to the dashboard.
-3. Load the firm list and open a firm.
-4. Open Integrations and confirm the expected masked firm Supabase reference and schema version.
-5. Run the Render deployment status check.
-6. Start a browser voice test and test Gemini or Cartesia with a non-confidential test script.
-7. If Cal.com is configured, test a real available slot and an out-of-hours slot, then approve a booking/reschedule in the browser and verify both the provider calendar and firm database record.
+The browser connects to wss://<production-origin>/api/voice?tenant_id=<firm-uuid>. It does not connect to a firm-specific hostname. The voice function verifies the tenant UUID against the short-lived signed voice token, derives a tenant-specific key, sets task-local context and loads that firm's configuration. Creating a firm never creates or redeploys a separate function.
 
-The dashboard's production runtime will not list firms until the central platform environment variables are set and the central migrations are applied.
+On the current Vercel Hobby plan, a WebSocket connection is limited to a maximum function duration of 300 seconds. The browser warns after four minutes; the connection may close at the platform limit. Vercel Pro documents a higher maximum of 800 seconds. This is a hard hosting limit, not an application retry setting.
+
+## 5. Existing data and cutover
+
+The prior application used an older registry and individually hosted voice processes. No export from the prior registry was available during the current repository review, so no existing tenant rows, memberships or encrypted credential envelopes are claimed as migrated.
+
+Before production cutover:
+1. Recover a complete export/backup of the previous registry from the correct account or backup.
+2. Import firm rows into companies and membership rows into tenant_memberships, preserving valid UUID relationships.
+3. Import firm Supabase credential envelopes only if they can be decrypted with the exact existing TENANT_CREDENTIAL_ENCRYPTION_KEY and verified after import.
+4. Remove obsolete per-service metadata after confirming the firm records and database connections are present.
+5. Verify each firm's existing operational database connection and access roles.
+6. Re-enter provider credentials that were saved only in the previous per-firm runtime. Those values are not present in the current repository and are not automatically migrated.
+
+Do not point the production dashboard at an empty registry and assume previous firms will appear. Keep backups until all firm and membership records have been checked.
+
+## 6. Production smoke test
+
+After the one production deployment:
+1. Open /api/health; require HTTP 200 and configurationReady: true.
+2. Sign in and list workspaces.
+3. Open at least two firms with different operational Supabase projects.
+4. Verify each firm's masked project reference and schema version.
+5. Start a browser voice session for each firm using real test Gemini credentials; test Cartesia only if selected.
+6. Test microphone permissions, speech interruption, a disconnected socket, and the Hobby five-minute session limit.
+7. With a real Cal.com test event type, verify availability, an out-of-hours rejection, an approved booking, rescheduling and cancellation.
+8. Check that a tenant A token cannot load tenant B configuration or write tenant B records.
+
+Do not treat a CI build or a successful static deployment as evidence that real provider voice and calendar sessions work.

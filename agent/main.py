@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import logging
 import os
 import re
@@ -38,6 +40,8 @@ from calcom import CalComClient, CalComError
 from scheduling import filter_slots_to_working_hours, find_exact_available_slot
 from supabase_config import (
     TenantConfigError,
+    reset_bridge_context,
+    set_bridge_context,
     insert_browser_call_log,
     load_company_config,
     record_appointment,
@@ -48,32 +52,47 @@ from supabase_config import (
 
 APP = FastAPI(title="CounselDesk Legal Intake Assistant", docs_url=None, redoc_url=None)
 logging.getLogger("uvicorn.access").disabled = True
-_active_voice_session = False
+_active_voice_sessions = 0
+_MAX_VOICE_SESSIONS_PER_INSTANCE = 8
 
-_dashboard_origin = os.getenv("DASHBOARD_ORIGIN", "").strip().rstrip("/")
+def _dashboard_origin() -> str:
+    configured = os.getenv("APP_PUBLIC_URL", "").strip().rstrip("/")
+    if not configured:
+        deployment = os.getenv("VERCEL_URL", "").strip()
+        configured = f"https://{deployment}" if deployment else ""
+    return configured
+
+
 APP.add_middleware(
     CORSMiddleware,
-    allow_origins=[_dashboard_origin] if _dashboard_origin else [],
+    allow_origins=[_dashboard_origin()] if _dashboard_origin() else [],
     allow_credentials=False,
     allow_methods=["GET"],
     allow_headers=["Accept", "Content-Type"],
 )
 
 
-def _instance_config() -> tuple[str, str, str]:
-    tenant_id = os.getenv("TENANT_ID", "").strip()
-    signing_secret = os.getenv("VOICE_TOKEN_SIGNING_SECRET", "")
-    dashboard_origin = os.getenv("DASHBOARD_ORIGIN", "").strip().rstrip("/")
-    return tenant_id, signing_secret, dashboard_origin
+def _tenant_signing_secret(tenant_id: str) -> str:
+    root = os.getenv("PLATFORM_JWT_SIGNING_SECRET", "").strip()
+    if re.fullmatch(r"[0-9a-fA-F]{64}", root):
+        root_key = bytes.fromhex(root)
+    else:
+        root_key = root.encode("utf-8")
+    if len(root_key) < 32:
+        raise ValueError("The Vercel platform signing secret is not configured.")
+    # Match Node crypto.hkdfSync('sha256', ikm, salt, info, 32) exactly.
+    salt = f"dentdesk-voice:{tenant_id}".encode("utf-8")
+    prk = hmac.new(salt, root_key, hashlib.sha256).digest()
+    derived = hmac.new(prk, b"dentdesk-voice-bridge-v1" + b"\x01", hashlib.sha256).digest()
+    return derived.hex()
 
 
-def _valid_voice_token(token: str | None) -> bool:
-    return _voice_mode_from_token(token) is not None
-
-
-def _voice_mode_from_token(token: str | None) -> str | None:
-    tenant_id, signing_secret, _ = _instance_config()
-    if not token or not tenant_id or not signing_secret:
+def _voice_mode_from_token(token: str | None, tenant_id: str) -> str | None:
+    if not token or not tenant_id:
+        return None
+    try:
+        signing_secret = _tenant_signing_secret(tenant_id)
+    except ValueError:
         return None
     try:
         claims = jwt.decode(
@@ -91,15 +110,15 @@ def _voice_mode_from_token(token: str | None) -> str | None:
 
 
 def _valid_origin(websocket: WebSocket) -> bool:
-    _, _, dashboard_origin = _instance_config()
+    expected_origin = _dashboard_origin()
     request_origin = websocket.headers.get("origin", "").strip().rstrip("/")
-    return bool(dashboard_origin and request_origin and request_origin == dashboard_origin)
+    return bool(expected_origin and request_origin and request_origin == expected_origin)
 
 
 @APP.get("/health")
 async def health() -> dict[str, str]:
-    """Unauthenticated Render health endpoint; never probes external providers."""
-    return {"status": "ok"}
+    """Unauthenticated Vercel Function health endpoint; does not probe providers."""
+    return {"status": "ok", "runtime": "vercel"}
 
 
 def _clean_text(value: Any, label: str, *, max_len: int = 300) -> str:
@@ -302,16 +321,19 @@ class ApprovalGate:
                 future.set_result(False)
 
 
-async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_state: dict[str, bool], mode: str) -> bool:
-    """Build and run one Pipecat pipeline on an already authorized socket."""
-    tenant_id = os.getenv("TENANT_ID", "").strip()
-    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
-    cartesia_key = os.getenv("CARTESIA_API_KEY", "").strip()
+async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_state: dict[str, bool], mode: str, tenant_id: str) -> bool:
+    """Run one tenant-scoped Pipecat pipeline inside the shared Vercel Function."""
     try:
         clinic = await load_company_config(tenant_id)
     except TenantConfigError:
         await websocket.close(code=1011, reason="Firm configuration is unavailable")
         return False
+    credentials = clinic.get("provider_credentials", {})
+    if not isinstance(credentials, dict):
+        credentials = {}
+    gemini_key = str(credentials.get("gemini_api_key") or os.getenv("GEMINI_API_KEY", "")).strip()
+    cartesia_key = str(credentials.get("cartesia_api_key") or os.getenv("CARTESIA_API_KEY", "")).strip()
+    calcom_key = str(credentials.get("calcom_api_key") or os.getenv("CALCOM_API_KEY", "")).strip()
     if not gemini_key:
         await websocket.close(code=1011, reason="Voice service is not configured; add a Gemini API key in firm integrations")
         return False
@@ -325,7 +347,10 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
 
     gate = ApprovalGate()
     try:
-        cal: CalComClient | None = CalComClient.from_environment(clinic.get("calcom", {}))
+        cal: CalComClient | None = CalComClient.from_environment(
+            clinic.get("calcom", {}),
+            api_key=calcom_key,
+        )
         cal_error: str | None = None
     except CalComError as exc:
         cal = None
@@ -729,7 +754,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             audio_out_enabled=True,
             add_wav_header=False,
             serializer=ProtobufFrameSerializer(),
-            allowed_origins=[os.getenv("DASHBOARD_ORIGIN", "").strip().rstrip("/")],
+            allowed_origins=[_dashboard_origin()],
         ),
     )
     context = LLMContext(tools=tools)
@@ -765,27 +790,38 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
     return True
 
 
+@APP.websocket("/")
+@APP.websocket("/api/voice")
 @APP.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
-    global _active_voice_session
-    # Inspect Origin and token without accepting the handshake. Never log either value.
+    global _active_voice_sessions
+    tenant_id = websocket.query_params.get("tenant_id", "").strip()
     token = websocket.query_params.get("token")
-    voice_mode = _voice_mode_from_token(token)
+    if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", tenant_id, re.I):
+        await websocket.close(code=1008, reason="Unauthorized")
+        return
+    try:
+        signing_secret = _tenant_signing_secret(tenant_id)
+    except ValueError:
+        await websocket.close(code=1011, reason="Voice runtime is not configured")
+        return
+    voice_mode = _voice_mode_from_token(token, tenant_id)
+    dashboard_origin = _dashboard_origin()
     if not _valid_origin(websocket) or voice_mode is None:
         await websocket.close(code=1008, reason="Unauthorized")
         return
-    if _active_voice_session:
-        await websocket.close(code=1013, reason="This demo agent allows one active browser session at a time")
+    if _active_voice_sessions >= _MAX_VOICE_SESSIONS_PER_INSTANCE:
+        await websocket.close(code=1013, reason="This voice runtime instance is busy. Please retry.")
         return
-    _active_voice_session = True
+    _active_voice_sessions += 1
+    context_token = set_bridge_context(tenant_id, signing_secret, dashboard_origin)
     try:
         await websocket.accept()
-        tenant_id = os.getenv("TENANT_ID", "").strip()
         call_log_id = await insert_browser_call_log(tenant_id)
         call_log_state = {"escalated": False}
         completed = False
         try:
-            completed = await _run_session(websocket, call_log_id, call_log_state, voice_mode)
+            completed = await _run_session(websocket, call_log_id, call_log_state, voice_mode, tenant_id)
         except Exception:
             # Never serialize provider exception text; it can contain request or account data.
             if voice_mode == "cartesia":
@@ -804,7 +840,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 fields["status"] = "completed"
             await update_browser_call_log(call_log_id, fields)
     finally:
-        _active_voice_session = False
+        reset_bridge_context(context_token)
+        _active_voice_sessions = max(0, _active_voice_sessions - 1)
 
 
 if __name__ == "__main__":

@@ -35,7 +35,7 @@ export function voiceTokenSigningKeyHex(tenantId: string): string {
 }
 
 export function requestIsSecure(origin?: string | null): boolean {
-  return Boolean(origin?.startsWith('https://') || process.env.APP_PUBLIC_URL?.startsWith('https://') || process.env.VERCEL_URL || process.env.RENDER_EXTERNAL_URL?.startsWith('https://'));
+  return Boolean(origin?.startsWith('https://') || process.env.APP_PUBLIC_URL?.startsWith('https://') || process.env.VERCEL_URL);
 }
 
 export function cookieOptions(name = SESSION_COOKIE, secure = requestIsSecure()): CookieOptions {

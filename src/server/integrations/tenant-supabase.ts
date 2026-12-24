@@ -230,3 +230,81 @@ export async function getTenantSupabase(tenantId: string): Promise<SupabaseClien
 export function invalidateTenantSupabase(tenantId: string): void {
   clients.delete(tenantId);
 }
+
+
+const SECRET_INTEGRATION_PROVIDERS = new Set(['gemini', 'cartesia', 'calcom', 'twilio']);
+
+/** Store provider credentials as AES-256-GCM envelopes in the private platform database. */
+export async function saveTenantIntegrationSecret(
+  tenantId: string,
+  provider: string,
+  values: Record<string, string>,
+): Promise<void> {
+  if (!SECRET_INTEGRATION_PROVIDERS.has(provider)) {
+    throw new HttpError(400, 'The requested provider integration is not supported.');
+  }
+  const safeValues: Record<string, string> = {};
+  for (const [key, value] of Object.entries(values)) {
+    if (!/^[a-z][a-zA-Z0-9_]{0,63}$/.test(key) || typeof value !== 'string' || value.length > 4096 || /[\\r\\n]/.test(value)) {
+      throw new HttpError(400, 'The provider integration contains an invalid credential field.');
+    }
+    if (value.trim()) safeValues[key] = value.trim();
+  }
+  if (!Object.keys(safeValues).length) return;
+  const envelope = encrypt(JSON.stringify(safeValues));
+  const now = new Date().toISOString();
+  const result = await getPlatformSupabase().from('tenant_integrations').upsert({
+    tenant_id: tenantId,
+    provider,
+    status: 'connected',
+    ciphertext: envelope.ciphertext,
+    nonce: envelope.nonce,
+    auth_tag: envelope.authTag,
+    key_version: envelope.keyVersion,
+    masked_project_ref: null,
+    schema_version: null,
+    last_verified_at: now,
+    updated_at: now,
+  }, { onConflict: 'tenant_id,provider' });
+  if (result.error) throw platformStoreFailure('save the encrypted provider integration', result.error);
+  await recordPlatformAuditEvent(tenantId, 'provider_integration_updated', { provider });
+}
+
+/** Decrypt one firm/provider credential envelope for a trusted server-side voice request only. */
+export async function getTenantIntegrationSecret(
+  tenantId: string,
+  provider: string,
+): Promise<Record<string, string> | null> {
+  if (!SECRET_INTEGRATION_PROVIDERS.has(provider)) return null;
+  const result = await getPlatformSupabase()
+    .from('tenant_integrations')
+    .select('ciphertext,nonce,auth_tag,status')
+    .eq('tenant_id', tenantId)
+    .eq('provider', provider)
+    .maybeSingle();
+  if (result.error) throw platformStoreFailure('load the encrypted provider integration', result.error);
+  const row = result.data as { ciphertext?: string; nonce?: string; auth_tag?: string; status?: string } | null;
+  if (!row || row.status !== 'connected' || !row.ciphertext || !row.nonce || !row.auth_tag) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(decrypt({ ciphertext: row.ciphertext, nonce: row.nonce, authTag: row.auth_tag }));
+  } catch {
+    throw new HttpError(503, 'The saved provider integration cannot be decrypted. Check the credential encryption key.');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new HttpError(503, 'The saved provider integration is invalid.');
+  }
+  return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+}
+
+/** Delete a firm/provider envelope without affecting its operational call history. */
+export async function deleteTenantIntegrationSecret(tenantId: string, provider: string): Promise<void> {
+  if (!SECRET_INTEGRATION_PROVIDERS.has(provider)) return;
+  const result = await getPlatformSupabase()
+    .from('tenant_integrations')
+    .delete()
+    .eq('tenant_id', tenantId)
+    .eq('provider', provider);
+  if (result.error) throw platformStoreFailure('remove the encrypted provider integration', result.error);
+  await recordPlatformAuditEvent(tenantId, 'provider_integration_removed', { provider });
+}

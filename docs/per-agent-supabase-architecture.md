@@ -1,112 +1,103 @@
-# Platform and per-firm Supabase architecture
+# Shared Vercel runtime and Supabase data architecture
 
-## Database boundary
+## Deployment boundary
 
-CounselDesk uses two separate Supabase layers:
+CounselDesk runs as one Vercel project and one production deployment. The same deployment includes the dashboard, Node API and one Python/FastAPI/Pipecat WebSocket function at /api/voice.
 
-1. A **Platform Supabase project** contains only administrative metadata for the CounselDesk installation: law firms, memberships, deployment identifiers/status, provider configured flags, encrypted firm-Supabase credential envelopes, and redacted audit events.
-2. Each law firm owns or controls its **own separate Supabase project**. Its project contains that firm's operational call logs, consultation records, and related metadata.
+A law firm is a tenant configuration, not an independently deployed application or voice service. Creating a firm inserts its workspace and encrypted integration credentials. It does not call a hosting API, create a new deployment, assign a separate hostname or start a separate build. Every browser voice session uses the shared api/voice.py function and is bound to a firm by a short-lived signed token.
 
-Do not store transcripts, raw audio, caller matter narratives, caller contact details, consultation attendee details, or other firm operational records in the Platform Supabase project.
+Vercel is the compute/deployment host. Supabase remains the application's database layer; it is not a separate agent runtime.
+
+## Data boundary
+
+1. The **Platform Supabase project** contains firm metadata, memberships, configured integration status, encrypted firm database/provider credential envelopes and redacted audit events.
+2. Each law firm has its **own Supabase project** for that firm's call lifecycle, handoff metadata and consultation records.
+
+Do not store raw audio, full transcripts, confidential matter narratives, caller contact details or consultation attendee details in the central Platform Supabase project.
 
 ## Platform schema
 
-Apply these central-project migrations in order:
+Apply central project migrations in this order:
 
-1. `supabase/migrations/202610260001_initial_schema.sql`
-2. `supabase/migrations/202610270002_render_agents.sql`
-3. `supabase/migrations/202612240003_platform_integrations.sql`
+1. supabase/migrations/202610260001_initial_schema.sql
+2. supabase/migrations/202610270002_company_integrations.sql
+3. supabase/migrations/202612240003_platform_integrations.sql
+4. supabase/migrations/202612240004_remove_legacy_service_metadata.sql
 
-The migrations create:
+They create:
+- app_users, companies and tenant_memberships for workspace identity and role assignment;
+- tenant_integrations for firm Supabase and provider secrets encrypted at application level;
+- platform_audit_events for redacted administrative events.
 
-- `app_users`, `companies`, and `tenant_memberships` for identities, firms and access mapping;
-- Render service IDs, service URLs, deployment state, last deploy metadata and non-secret provider configuration status on `companies`;
-- `tenant_integrations` for per-firm external database credentials, encrypted at application level;
-- `platform_audit_events` for redacted administrative lifecycle events.
+Platform tables have RLS enabled and revoke direct access from anon and authenticated. The Node API uses a protected server-side Supabase secret/service-role key. The Python voice runtime never receives the Platform Supabase key, firm database key or credential-encryption key.
 
-All platform tables have RLS enabled and revoke direct access from `anon` and `authenticated`. The server uses only a protected server-side Supabase secret/service-role key. Never place this key in browser code, client build variables, source control, or a Render voice-agent environment.
+## Vercel environment variables
 
-## Platform environment variables
+Configure these in the **Production** environment of the single Vercel project:
 
-Configure on Vercel Preview and Production as applicable:
+- PLATFORM_SUPABASE_URL: root HTTPS URL of the central Platform Supabase project.
+- PLATFORM_SUPABASE_SECRET_KEY: server-side sb_secret_* or legacy service-role key, never publishable/anon.
+- TENANT_CREDENTIAL_ENCRYPTION_KEY: stable 32-byte AES-256-GCM key, 64 hexadecimal characters.
+- PLATFORM_JWT_SIGNING_SECRET: 32-byte root key for tenant voice/bridge signing.
+- DASHBOARD_SESSION_SECRET: at least 32 random bytes.
+- DASHBOARD_ADMIN_PASSCODE: dashboard administrator credential.
+- APP_PUBLIC_URL: exact HTTPS production origin.
 
-- `PLATFORM_SUPABASE_URL`: root HTTPS URL of the central Supabase project.
-- `PLATFORM_SUPABASE_SECRET_KEY`: server-side Supabase `sb_secret_*` key or legacy `service_role` JWT key; never use a publishable/anon key.
-- `TENANT_CREDENTIAL_ENCRYPTION_KEY`: 32-byte AES-256-GCM key, 64 hexadecimal characters.
-- `PLATFORM_JWT_SIGNING_SECRET`: independent 32-byte token-signing key.
-- `DASHBOARD_SESSION_SECRET`: at least 32 random bytes for the dashboard session.
-- `DASHBOARD_ADMIN_PASSCODE`: dashboard administrator credential.
-- `APP_PUBLIC_URL`: exact HTTPS dashboard origin.
-
-The platform Supabase key is not the same as any firm's Supabase key. Never reuse a firm's operational database key as the platform key.
+Do not expose these values through client-prefixed variables. Provider defaults can be configured on the server, but per-firm credentials should be entered via Integrations and stored encrypted.
 
 ## Firm database connection
 
-Each firm owner applies `supabase/tenant-migrations/0001_dentdesk_operational_schema.sql` in that firm's own Supabase project. In the dashboard:
+Each firm owner applies supabase/tenant-migrations/0001_dentdesk_operational_schema.sql in that firm's own Supabase project. In the dashboard:
 
 1. Enter the firm's HTTPS Supabase project URL and server-side secret/service-role key.
-2. The dashboard validates the URL against the Supabase project host format and verifies the firm's schema-version endpoint using the key.
-3. The dashboard encrypts `{ url, secretKey }` using AES-256-GCM with a fresh random 96-bit nonce and stores only the ciphertext, nonce, authentication tag, key version, schema version and masked project reference in the platform `tenant_integrations` row.
-4. The key is never returned to the browser. The UI displays connected/disconnected state, masked project reference, schema version and last verification time.
-5. On firm operations, the dashboard decrypts the firm's secret in server memory and creates a firm-specific Supabase client. Client cache keys include the integration version.
-6. Disconnect or credential replacement invalidates that firm's cached client and updates the platform connection row.
+2. The dashboard verifies the project host, key and schema-version endpoint.
+3. The dashboard encrypts { url, secretKey } using AES-256-GCM with a fresh random nonce and stores ciphertext, nonce, authentication tag, key version, schema version and masked project reference in the Platform Supabase tenant_integrations table.
+4. The database key is never returned to the browser or sent to the Python voice runtime.
+5. On firm operations, the Node API decrypts the key in server memory and creates a client for the selected firm's database. The client cache is scoped by tenant and credential version.
+6. Disconnect/rotation invalidates that firm's cached client.
 
-The credential-encryption key must remain stable across deployments. Changing it without decrypting/re-encrypting every stored envelope makes the saved firm database connections unrecoverable. Back up it separately and document a controlled rotation process.
+Gemini, Cartesia and Cal.com provider keys are encrypted separately in tenant_integrations, keyed by tenant and provider. Only the shared voice function's authenticated request for that tenant receives its active provider credentials through the dashboard bridge.
 
-## Agent bridge and tenant isolation
+Keep TENANT_CREDENTIAL_ENCRYPTION_KEY unchanged until a complete, verified re-encryption rotation is performed.
 
-The Render agent service for a firm receives:
+## Tenant authentication and isolation
 
-- that firm's tenant UUID;
-- a tenant-specific voice signing secret derived from `PLATFORM_JWT_SIGNING_SECRET`;
-- that firm's Gemini key and optional Cartesia/Cal.com credentials;
-- the exact dashboard origin.
+The browser connects to /api/voice?tenant_id=<uuid> on the same origin as the dashboard. The dashboard issues a short-lived HS256 voice token that includes the tenant ID, purpose and selected voice mode. Node derives the tenant key from PLATFORM_JWT_SIGNING_SECRET using HKDF-SHA256. Python independently derives the same key and verifies the signature, expiry, purpose, tenant claim and request Origin.
 
-It does not receive the Platform Supabase key, the firm's Supabase key, the credential-encryption key, or a central database service token.
+After verification, the Python request establishes a task-local ContextVar containing only that tenant's bridge credentials. Child tasks inherit their request context; concurrently running sessions do not share tenant values. Every bridge request is signed with a short-lived tenant-scoped token. The Node API uses the verified token tenant ID—not a caller-supplied body field—to load the company and perform allowed call/consultation writes.
 
-For every bridge operation, the agent signs a short-lived HS256 token with the tenant ID and purpose. The dashboard verifies signature, token purpose, expiry and fixed tenant scope. The tenant ID used for data access comes from the verified token, not from an untrusted request body. Every firm data query filters by the verified tenant ID.
+Regression tests cover Node/Python HKDF parity, wrong-tenant token rejection, concurrent task-local context, encrypted provider credentials and the ASGI WebSocket route paths.
 
-## Firm operational schema
+## Voice runtime and duration
 
-Apply `supabase/tenant-migrations/0001_dentdesk_operational_schema.sql` separately in each firm's project. It creates:
+The Python ASGI app in api/voice.py imports the Pipecat FastAPI application from agent/main.py. The Vercel project remains a Vite project; do not add a Python framework preset or a root-level Python application that would take over frontend routing. Root requirements.txt supplies dependencies for the Python function.
 
-- `dentdesk_schema_version`: migration version marker;
-- `call_logs`: call lifecycle and redacted handoff metadata;
-- `conversation_messages`: schema support for messages; current voice runtime does not persist full transcripts;
-- `receptionist_appointments`: Cal.com booking and consultation lifecycle metadata.
+Vercel Hobby's documented maximum function duration is 300 seconds. A WebSocket session can therefore close after about five minutes. The UI warns at four minutes and informs the user on an unexpected disconnect. The current code sets maxDuration: 300 for api/voice.py. Vercel Pro documents up to 800 seconds. Neither value means unlimited sessions.
 
-The firm database secret key is used only by the server after role and tenant checks. The browser and the Render process do not receive it.
+The current browser demo is not phone/PSTN transport or a production call-center guarantee. The project needs provider-backed tests, reliability monitoring, load/security tests and legal/privacy reviews before commercial live-call use.
 
-## Migration from the previous registry
+## Existing data cutover
 
-The current source no longer calls a Worker/D1 service. Before removing any old environment values or storage:
+The source repository does not contain a verified export of the old registry or old per-firm provider environments. No previous firm/member records or old provider keys are claimed as migrated.
 
-1. Take an export/backup of the previous registry if it exists and is reachable.
-2. Preserve the exact existing `TENANT_CREDENTIAL_ENCRYPTION_KEY`. It is needed to decrypt already-stored credential envelopes.
-3. Import each firm row into central `companies`, mapping:
-   - `id`, `slug`, `name`, `business_type`, `timezone`, `is_active`, `receptionist_config`, and `integration_status` directly;
-   - `voice_service_id` to `render_service_id`;
-   - `voice_service_url` to `render_service_url`;
-   - `voice_deployment_status` to `render_deployment_status`;
-   - `voice_last_deploy_id` to `render_last_deploy_id`;
-   - `voice_last_deploy_at` to `render_last_deploy_at`.
-4. Import membership rows to `tenant_memberships`, preserving firm/user IDs only if valid UUIDs and the related `app_users` rows have been migrated.
-5. Import the Supabase integration row for each firm into `tenant_integrations`, preserving ciphertext, nonce, auth tag, key version, masked project reference, schema version, last verification and update timestamps. Do not re-encrypt an existing envelope unless you have decrypted it with the exact old key and verified the new envelope.
-6. Copy redacted audit events only where IDs and actor references can be mapped safely.
-7. Verify all firm IDs, slugs, Render service IDs and integration statuses in the dashboard before retiring the previous store.
+Before cutover:
+1. Recover the old registry export/backup from the correct source.
+2. Import firms to companies and memberships to tenant_memberships, keeping UUID foreign keys consistent.
+3. Preserve and verify existing encrypted database envelopes with the exact current encryption key before importing.
+4. Re-enter provider keys that were saved only in the old voice runtime; this source does not have those secrets.
+5. Verify each firm has the correct separate Supabase database and integration configuration.
+6. Keep backups until all firm access and data queries have been validated.
 
-If the old registry cannot be exported, do not pretend it has been migrated. Recover its backup or source account first. Do not point the new application at an empty platform database and assume firms will reappear. Do not delete old environment values, backups or the old store before cutover validation.
+The last platform migration drops obsolete service/deployment metadata. It does not migrate tenant rows or recover provider keys.
 
 ## Validation matrix
 
-Before commercial production, test at least:
-
-- platform URL/key missing, invalid host, revoked key and permission failure;
-- firm Supabase wrong key, publishable key, wrong URL, missing migration, revoked key, rotation and disconnect;
-- two firms with different Supabase projects: firm A must never read/write firm B data, even with modified paths or IDs;
-- expired, invalid-purpose and wrong-tenant agent bridge tokens;
-- Render create failure, timeout after service creation, service deploy failure, suspended/waking state and deletion;
-- Gemini native voice, Cartesia Ink/Sonic voice, interruption, microphone permissions, websocket disconnect/reconnect and provider quota/outage;
-- Cal.com no availability, out-of-hours availability, stale slot after browser approval, conflicting booking, rescheduling, cancellation and timezone/DST boundaries.
-
-The browser demo currently allows one active session per agent process. It is not phone/telephony, multi-instance or high-availability infrastructure. Complete security, retention, consent, professional-conduct and load reviews before real customer use.
+Before production use, test:
+- Missing/invalid platform database URL/key, revoked credentials, and migration drift;
+- Firm Supabase wrong key, publishable key, incorrect URL, missing migration, rotation and disconnect;
+- Two tenants with distinct firm databases and negative cross-tenant access tests;
+- Expired, invalid-purpose, wrong-origin and wrong-tenant voice tokens;
+- Concurrent sessions with separate ContextVars;
+- Gemini and Cartesia streaming, barge-in/interruption, browser microphone permissions and disconnect;
+- Vercel Hobby WebSocket duration limit;
+- Cal.com missing slots, out-of-hours slots, stale slots, approved booking, attendee verification, rescheduling, cancellation and timezone/DST boundaries.

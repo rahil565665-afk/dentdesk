@@ -5,6 +5,8 @@ import {
   disconnectTenantSupabase,
   getTenantSupabase,
   getTenantSupabaseStatus,
+  saveTenantIntegrationSecret,
+  getTenantIntegrationSecret,
 } from './tenant-supabase.js';
 import { resetPlatformSupabaseClientForTests } from './platform-supabase.js';
 import { calcomIntegrationStatus, cartesiaIntegrationStatus } from './provider-status.js';
@@ -238,4 +240,39 @@ test('allows Cal.com API key and event selector to be saved in separate steps', 
   assert.equal(complete.configured, true);
   assert.equal(complete.apiKeyConfigured, true);
   assert.equal(complete.selectorConfigured, true);
+});
+
+test('encrypts firm-specific voice-provider keys and decrypts them only server-side', async () => {
+  configure();
+  let saved: Record<string, unknown> | null = null;
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+    if (url.includes('/tenant_integrations') && method === 'POST') {
+      saved = typeof init?.body === 'string'
+        ? JSON.parse(init.body) as Record<string, unknown>
+        : input instanceof Request ? await input.clone().json() as Record<string, unknown> : null;
+      return new Response(null, { status: 204 });
+    }
+    if (url.includes('/tenant_integrations') && method === 'GET') {
+      assert.ok(saved);
+      return reply({ ...saved, status: 'connected' });
+    }
+    if (url.includes('/platform_audit_events')) return new Response(null, { status: 201 });
+    throw new Error(`Unexpected request: ${method} ${url}`);
+  }) as typeof fetch;
+
+  const tenantId = '00000000-0000-4000-8000-000000000001';
+  await saveTenantIntegrationSecret(tenantId, 'gemini', { apiKey: 'gemini-secret-provider-key' });
+  assert.ok(saved);
+  assert.equal(saved.provider, 'gemini');
+  assert.equal(saved.status, 'connected');
+  assert.equal(typeof saved.ciphertext, 'string');
+  assert.equal(typeof saved.nonce, 'string');
+  assert.equal(typeof saved.auth_tag, 'string');
+  assert.equal(JSON.stringify(saved).includes('gemini-secret-provider-key'), false);
+
+  const decrypted = await getTenantIntegrationSecret(tenantId, 'gemini');
+  assert.deepEqual(decrypted, { apiKey: 'gemini-secret-provider-key' });
 });

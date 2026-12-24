@@ -8,19 +8,21 @@ interface Transcript { role: 'assistant' | 'user' | 'system'; text: string; }
 interface Pending { approvalId: string; summary: string; }
 interface VoiceTokenResponse { token: string; expiresInSeconds: number; }
 
-const WAKE_TIMEOUT_MS = 90_000;
+const RUNTIME_CONNECT_TIMEOUT_MS = 20_000;
 const HEALTH_REQUEST_TIMEOUT_MS = 4_000;
 const HEALTH_POLL_INTERVAL_MS = 3_000;
 
-function makeWebSocketUrl(agentUrl: string): string {
-  const url = new URL(agentUrl);
+function makeWebSocketUrl(agentUrl: string, tenantId: string): string {
+  const url = new URL(agentUrl, window.location.origin);
+  if (url.origin !== window.location.origin || url.pathname !== '/api/voice') {
+    throw new Error('The voice runtime must use this application’s Vercel deployment.');
+  }
   if (url.protocol === 'https:') url.protocol = 'wss:';
   else if (url.protocol === 'http:') url.protocol = 'ws:';
-  else if (url.protocol !== 'ws:' && url.protocol !== 'wss:') throw new Error('The configured voice agent URL must use HTTP or HTTPS.');
-  if (!url.pathname.replace(/\/+$/, '').endsWith('/ws')) url.pathname = `${url.pathname.replace(/\/+$/, '')}/ws`;
+  else throw new Error('The Vercel voice runtime URL must use HTTP or HTTPS.');
+  if (url.searchParams.get('tenant_id') !== tenantId) url.searchParams.set('tenant_id', tenantId);
   return url.toString();
 }
-
 function abortableDelay(milliseconds: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) { reject(new DOMException('Aborted', 'AbortError')); return; }
@@ -63,9 +65,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
 
   function appendTranscript(item: Transcript) { setTranscript((rows) => [...rows, item]); }
 
-  async function waitForAgent(agentUrl: string, signal: AbortSignal): Promise<boolean> {
-    const healthUrl = new URL('/health', agentUrl).toString();
-    const deadline = Date.now() + WAKE_TIMEOUT_MS;
+  async function waitForAgent(signal: AbortSignal): Promise<boolean> {
+    const deadline = Date.now() + RUNTIME_CONNECT_TIMEOUT_MS;
     while (Date.now() < deadline && !signal.aborted) {
       const remaining = deadline - Date.now();
       const requestController = new AbortController();
@@ -73,7 +74,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       signal.addEventListener('abort', abortRequest, { once: true });
       const timeout = window.setTimeout(() => requestController.abort(), Math.min(HEALTH_REQUEST_TIMEOUT_MS, remaining));
       try {
-        const response = await fetch(healthUrl, { method: 'GET', signal: requestController.signal });
+        const response = await fetch('/api/health', {
+          method: 'GET',
+          credentials: 'same-origin',
+          headers: { Accept: 'application/json' },
+          signal: requestController.signal,
+        });
         if (response.ok) return true;
       } catch {
         if (signal.aborted) return false;
@@ -83,7 +89,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       }
       const untilNextPoll = deadline - Date.now();
       if (untilNextPoll > 0) {
-        try { await abortableDelay(Math.min(HEALTH_POLL_INTERVAL_MS, untilNextPoll), signal); }
+        try { await abortableDelay(Math.min(1000, untilNextPoll), signal); }
         catch { return false; }
       }
     }
@@ -95,7 +101,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     setError(''); setTranscript([]); setElapsed(0); setPending(null); setStatus('connecting');
     userDraftRef.current = false; outputSegmentRef.current = null;
     if (!tenant.agentUrl?.trim()) {
-      setError('The legal intake assistant is not deployed for this firm. Configure an agent URL before starting a test call.');
+      setError('The shared Vercel voice runtime URL is missing for this firm. Reload the firm workspace and try again.');
       setStatus('error');
       return;
     }
@@ -103,13 +109,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     const runController = new AbortController();
     runAbortRef.current = runController;
     try {
-      const agentUrl = tenant.agentUrl.trim();
-      const websocketUrl = makeWebSocketUrl(agentUrl);
-      setStatus('waking');
-      const isReady = await waitForAgent(agentUrl, runController.signal);
+      const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id);
+      setStatus('connecting');
+      const isReady = await waitForAgent(runController.signal);
       if (runController.signal.aborted) return;
       if (!isReady) {
-        setError('The voice agent did not wake within 90 seconds. Please try again in a moment.');
+        setError('The shared Vercel voice runtime did not respond. Check the deployment status and try again.');
         setStatus('error');
         return;
       }
@@ -146,6 +151,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             heartbeatRef.current = null;
             if (clientRef.current === client) clientRef.current = null;
             setStatus((current) => current === 'error' ? 'error' : 'disconnected');
+            if (!pendingEndRef.current && !runController.signal.aborted) {
+              setError('The voice connection closed. On the current Vercel Hobby plan, a single WebSocket session is limited to about five minutes. Start a new test session to continue.');
+            }
           },
           onBotReady: () => { setError(''); setStatus('listening'); },
           onError: () => {
@@ -301,15 +309,16 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   };
   const minutes = String(Math.floor(elapsed / 60)).padStart(2, '0');
   const seconds = String(elapsed % 60).padStart(2, '0');
-  const visibleError = error || (!tenant.agentUrl?.trim() ? 'The legal intake assistant is not deployed for this firm.' : '');
+  const visibleError = error || (!tenant.agentUrl?.trim() ? 'The shared Vercel voice runtime URL is missing.' : '');
 
   return <div className="voice-layout">
     <section className="voice-stage panel">
       <div className="voice-stage-top"><div><div className="eyebrow">LIVE BROWSER SESSION</div><h2>{tenant.name}</h2></div><span className={`call-state ${live ? 'live' : 'done'}`}><i />{statusLabel[status]}</span></div>
       <div className={`voice-circle ${status}`}><div className="voice-circle-inner"><div className="voice-ring ring-one" /><div className="voice-ring ring-two" />{status === 'error' ? <ShieldAlert size={27} /> : status === 'disconnected' ? <MicOff size={25} /> : <AudioLines size={28} />}</div></div>
       <div className="voice-timer">{minutes}:{seconds}</div>
-      <p className="voice-caption">{status === 'idle' ? 'Your microphone is off until you begin a test call.' : status === 'waking' ? 'Waking the voice agent after your request. This can take up to 90 seconds.' : status === 'listening' ? 'Briefly describe the legal help you are seeking. Do not share confidential matter details before conflict screening.' : status === 'speaking' ? 'Listen to the response, or speak to interrupt.' : status === 'transfer_requested' ? 'A handoff event has been recorded for firm staff. No phone transfer occurred.' : status === 'disconnected' ? 'The test session has ended.' : statusLabel[status] + '…'}</p>
+      <p className="voice-caption">{status === 'idle' ? 'Your microphone is off until you begin a test call.' : status === 'waking' ? 'Checking the shared voice runtime.' : status === 'listening' ? 'Briefly describe the legal help you are seeking. Do not share confidential matter details before conflict screening.' : status === 'speaking' ? 'Listen to the response, or speak to interrupt.' : status === 'transfer_requested' ? 'A handoff event has been recorded for firm staff. No phone transfer occurred.' : status === 'disconnected' ? 'The test session has ended.' : statusLabel[status] + '…'}</p>
       {visibleError && <div className="alert error voice-error">{visibleError}</div>}
+      {live && elapsed >= 240 && <div className="alert voice-error">This deployment is on Vercel Hobby. The current WebSocket session limit is approximately five minutes; finish or save the current interaction before the connection closes.</div>}
       <div className="voice-controls">{live ? <button className="button danger" onClick={stop}><CircleStop size={17} /> End test call</button> : <button className="button primary" onClick={() => void start()}><Phone size={16} /> Start browser test</button>}</div>
       <div className="audio-privacy"><ShieldAlert size={14} /> Audio streams live and is not recorded.</div>
     </section>

@@ -3,11 +3,6 @@ export interface Company {
   slug: string;
   name: string;
   agentUrl?: string;
-  render_service_id?: string | null;
-  render_service_url?: string | null;
-  render_deployment_status?: 'not_created' | 'creating' | 'building' | 'live' | 'failed' | 'suspended' | null;
-  render_last_deploy_id?: string | null;
-  render_last_deploy_at?: string | null;
   business_type: string;
   is_active: boolean;
   timezone: string;

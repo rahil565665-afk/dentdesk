@@ -33,7 +33,12 @@ class CalComClient:
         self._team_slug = team_slug
 
     @classmethod
-    def from_environment(cls, tenant_config: dict[str, Any] | None = None) -> "CalComClient":
+    def from_environment(
+        cls,
+        tenant_config: dict[str, Any] | None = None,
+        *,
+        api_key: str | None = None,
+    ) -> "CalComClient":
         config = tenant_config if isinstance(tenant_config, dict) else {}
         local_fallback = os.getenv("LOCAL_DEV_FALLBACK", "").strip().lower() == "true"
         raw_event_id = config.get("event_type_id")
@@ -61,7 +66,7 @@ class CalComClient:
             raise CalComError("Configure exactly one Cal.com event type ID or slug in the firm settings")
         if slug and bool(username) == bool(team_slug):
             raise CalComError("A slug event type requires exactly one firm username or team slug")
-        key = os.getenv("CALCOM_API_KEY", "").strip()
+        key = (api_key or (os.getenv("CALCOM_API_KEY", "") if local_fallback else "")).strip()
         if not key:
             raise CalComError("Cal.com scheduling is not configured")
         return cls(

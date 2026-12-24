@@ -4,16 +4,9 @@ import { getPlatformSupabase } from './platform-supabase.js';
 import { getTenantSupabase } from './tenant-supabase.js';
 import { HttpError } from '../http.js';
 
-export interface RenderCompanyFields {
-  render_service_id?: string | null;
-  render_service_url?: string | null;
-  render_deployment_status?: 'not_created' | 'creating' | 'building' | 'live' | 'failed' | 'suspended';
-  render_last_deploy_id?: string | null;
-  render_last_deploy_at?: string | null;
+export type ManagedCompany = Company & {
   integration_status?: Record<string, ProviderIntegrationStatus>;
-}
-
-export type ManagedCompany = Company & RenderCompanyFields;
+};
 
 function unwrap<T>(result: { data: T | null; error: { message: string } | null }): T {
   if (result.error) throw new Error(`Database operation failed: ${result.error.message}`);
@@ -68,11 +61,6 @@ function mapCompany(row: Record<string, unknown>): ManagedCompany {
     receptionist_config: parseJsonRecord(row.receptionist_config) as Company['receptionist_config'],
     created_at: typeof row.created_at === 'string' ? row.created_at : undefined,
     integration_status: parseJsonRecord(row.integration_status) as ManagedCompany['integration_status'],
-    render_service_id: typeof row.render_service_id === 'string' ? row.render_service_id : null,
-    render_service_url: typeof row.render_service_url === 'string' ? row.render_service_url : null,
-    render_deployment_status: (typeof row.render_deployment_status === 'string' ? row.render_deployment_status : 'not_created') as ManagedCompany['render_deployment_status'],
-    render_last_deploy_id: typeof row.render_last_deploy_id === 'string' ? row.render_last_deploy_id : null,
-    render_last_deploy_at: typeof row.render_last_deploy_at === 'string' ? row.render_last_deploy_at : null,
   };
 }
 
@@ -141,13 +129,12 @@ export async function createCompany(input: {
     is_active: true,
     receptionist_config: input.receptionistConfig,
     integration_status: {},
-    render_deployment_status: 'not_created',
   }).select('*').single();
   return mapCompany(platformData(result, 'create the firm workspace') as Record<string, unknown>);
 }
 
 export async function updateCompany(tenantId: string, changes: Partial<Pick<ManagedCompany,
-  'name' | 'business_type' | 'timezone' | 'is_active' | 'receptionist_config' | 'render_service_id' | 'render_service_url' | 'render_deployment_status' | 'render_last_deploy_id' | 'render_last_deploy_at' | 'integration_status'>>): Promise<ManagedCompany> {
+  'name' | 'business_type' | 'timezone' | 'is_active' | 'receptionist_config' | 'integration_status'>>): Promise<ManagedCompany> {
   const current = await getCompany(tenantId);
   const incomingConfig = changes.receptionist_config;
   const mergedConfig = incomingConfig
@@ -170,9 +157,7 @@ export async function updateCompany(tenantId: string, changes: Partial<Pick<Mana
 
   const payload: Record<string, unknown> = { updated_at: new Date().toISOString() };
   for (const key of [
-    'name', 'business_type', 'timezone', 'is_active',
-    'render_service_id', 'render_service_url', 'render_deployment_status',
-    'render_last_deploy_id', 'render_last_deploy_at', 'integration_status',
+    'name', 'business_type', 'timezone', 'is_active', 'integration_status',
   ] as const) {
     if (changes[key] !== undefined) payload[key] = changes[key];
   }
@@ -191,11 +176,6 @@ export async function updateIntegrationStatus(tenantId: string, provider: string
   const company = await getCompany(tenantId);
   const integration_status = { ...(company.integration_status ?? {}), [provider]: status };
   return updateCompany(tenantId, { integration_status });
-}
-
-export async function updateDeployment(tenantId: string, fields: Partial<Pick<ManagedCompany,
-  'render_service_id' | 'render_service_url' | 'render_deployment_status' | 'render_last_deploy_id' | 'render_last_deploy_at'>>): Promise<ManagedCompany> {
-  return updateCompany(tenantId, fields);
 }
 
 export async function createCallLog(tenantId: string, userId: string | null, transport: 'browser' | 'twilio'): Promise<string> {

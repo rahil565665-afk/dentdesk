@@ -17,21 +17,17 @@ import {
   updateAgentCallLog,
   updateAppointmentStatus,
   updateCompany,
-  updateDeployment,
   updateIntegrationStatus,
   type ManagedCompany,
 } from '../integrations/supabase.js';
-import {
-  assertRenderReady,
-  createRenderAgentService,
-  deleteRenderService,
-  getLatestRenderDeploy,
-  getRenderService,
-  setRenderEnvironmentVariable,
-  triggerRenderDeploy,
-} from '../integrations/render.js';
 import { assertServerConfig, voiceTokenSigningKeyHex } from '../config.js';
-import { connectTenantSupabase, disconnectTenantSupabase, getTenantSupabaseStatus } from '../integrations/tenant-supabase.js';
+import {
+  connectTenantSupabase,
+  disconnectTenantSupabase,
+  getTenantSupabaseStatus,
+  getTenantIntegrationSecret,
+  saveTenantIntegrationSecret,
+} from '../integrations/tenant-supabase.js';
 import { calcomIntegrationStatus, cartesiaIntegrationStatus, type ProviderIntegrationStatus } from '../integrations/provider-status.js';
 
 export const apiRouter = Router();
@@ -39,17 +35,6 @@ export const apiRouter = Router();
 function tenantId(req: Request): string {
   const value = req.params.tenantId;
   return Array.isArray(value) ? value[0] ?? '' : String(value ?? '');
-}
-
-function dashboardOrigin(): string {
-  const origin = (process.env.APP_PUBLIC_URL || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : process.env.RENDER_EXTERNAL_URL) || '').trim().replace(/\/$/, '');
-  try {
-    const url = new URL(origin);
-    if (url.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(url.hostname)) throw new Error('origin');
-    return url.origin;
-  } catch {
-    throw new HttpError(503, 'Set the dashboard HTTPS origin before deploying a firm intake assistant.');
-  }
 }
 
 function nestedRecord(value: unknown): Record<string, unknown> {
@@ -99,8 +84,27 @@ apiRouter.get('/agent/clinic-config', asyncRoute(async (req, res) => {
   const id = await assertAgentBridge(req);
   const company = await getCompany(id);
   if (!company.is_active) throw new HttpError(403, "This firm's intake assistant is inactive.");
+  const [gemini, cartesia, calcom] = await Promise.all([
+    getTenantIntegrationSecret(id, 'gemini'),
+    getTenantIntegrationSecret(id, 'cartesia'),
+    getTenantIntegrationSecret(id, 'calcom'),
+  ]);
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ id: company.id, name: company.name, firm_name: company.name, business_type: company.business_type, timezone: company.timezone, receptionist_config: { ...company.receptionist_config, firm_name: company.name, clinic_name: company.name } });
+  res.json({
+    id: company.id,
+    name: company.name,
+    firm_name: company.name,
+    business_type: company.business_type,
+    timezone: company.timezone,
+    receptionist_config: { ...company.receptionist_config, firm_name: company.name, clinic_name: company.name },
+    // The endpoint is accessible only with a short-lived tenant-scoped agent bridge JWT.
+    // These keys are never sent to the browser and are held only for the active voice session.
+    provider_credentials: {
+      gemini_api_key: gemini?.apiKey || process.env.GEMINI_API_KEY || '',
+      cartesia_api_key: cartesia?.apiKey || process.env.CARTESIA_API_KEY || '',
+      calcom_api_key: calcom?.apiKey || process.env.CALCOM_API_KEY || '',
+    },
+  });
 }));
 
 apiRouter.post('/agent/call-logs', asyncRoute(async (req, res) => {
@@ -220,21 +224,19 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   const cartesiaVoiceId = integration.cartesiaVoiceId || process.env.CARTESIA_VOICE_ID?.trim() || '';
   const calcomApiKey = integration.calcomApiKey || process.env.CALCOM_API_KEY?.trim() || '';
   const voiceOutputMode = input.receptionist_config.voice_output_mode ?? 'cartesia';
-  const supabaseUrl = integration.supabaseUrl;
-  const supabaseSecretKey = integration.supabaseSecretKey;
-  if (!geminiApiKey) {
-    throw new HttpError(400, 'A Gemini API key is required for conversation reasoning. Enter it for this firm or configure GEMINI_API_KEY as a protected dashboard-server default.');
-  }
+  if (!geminiApiKey) throw new HttpError(400, 'A Gemini API key is required for conversation reasoning.');
   if (voiceOutputMode === 'cartesia' && (!cartesiaApiKey || !cartesiaVoiceId)) {
-    throw new HttpError(400, 'Cartesia mode requires both a Cartesia API key and a Cartesia voice ID. Enter both for this firm or configure protected CARTESIA_API_KEY and CARTESIA_VOICE_ID server defaults.');
+    throw new HttpError(400, 'Cartesia mode requires both a Cartesia API key and a Cartesia voice ID. Select Gemini mode or provide both.');
   }
   const hasEventId = integration.calcomEventTypeId !== null;
   const hasEventSlug = Boolean(integration.calcomEventTypeSlug);
   if ((hasEventId && hasEventSlug) || (hasEventSlug && Boolean(integration.calcomUsername) === Boolean(integration.calcomTeamSlug))) {
     throw new HttpError(400, 'Use a numeric Cal.com event type ID, or a slug with exactly one username or team slug.');
   }
-  await assertRenderReady();
-  const origin = dashboardOrigin();
+  if (await getCompanyBySlug(input.slug)) {
+    throw new HttpError(409, 'A firm with this slug already exists. Open the existing firm workspace instead of creating a duplicate.');
+  }
+
   const receptionistConfig: Record<string, unknown> = {
     firm_name: input.name,
     clinic_name: input.name,
@@ -254,65 +256,46 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
       team_slug: integration.calcomTeamSlug || null,
     },
   };
-  const existing = await getCompanyBySlug(input.slug);
-  if (existing?.render_service_id) {
-    throw new HttpError(409, 'A receptionist already exists for this firm slug. Open the existing firm workspace instead of creating a duplicate.');
-  }
-  const company = existing
-    ? await updateCompany(existing.id, {
-        name: input.name,
-        business_type: 'law_firm',
-        timezone: input.timezone,
-        is_active: true,
-        receptionist_config: receptionistConfig,
-        render_deployment_status: 'creating',
-      })
-    : await createCompany({
-        slug: input.slug,
-        name: input.name,
-        businessType: 'law_firm',
-        timezone: input.timezone,
-        receptionistConfig,
-      });
+  const company = await createCompany({
+    slug: input.slug,
+    name: input.name,
+    businessType: 'law_firm',
+    timezone: input.timezone,
+    receptionistConfig,
+  });
+
   const updatedAt = new Date().toISOString();
-  const integrationStatus = {
-    gemini: { configured: true, updatedAt, note: 'Gemini conversation and reasoning key is present in the Render service environment' },
-    cartesia: { configured: Boolean(cartesiaApiKey && cartesiaVoiceId), apiKeyConfigured: Boolean(cartesiaApiKey), voiceIdConfigured: Boolean(cartesiaVoiceId), updatedAt, note: cartesiaApiKey && cartesiaVoiceId ? 'Cartesia Ink speech recognition and Sonic speech output are configured' : 'Not configured; select Gemini speech mode or add a Cartesia key and voice ID' },
-    calcom: { configured: Boolean(calcomApiKey) && (hasEventId || (hasEventSlug && Boolean(integration.calcomUsername || integration.calcomTeamSlug))), apiKeyConfigured: Boolean(calcomApiKey), selectorConfigured: hasEventId || (hasEventSlug && Boolean(integration.calcomUsername || integration.calcomTeamSlug)), updatedAt, note: calcomApiKey && (hasEventId || hasEventSlug) ? 'Render environment variable and event selector present' : 'Optional; configure an API key and event selector to enable scheduling' },
-    supabase: { configured: false, updatedAt, note: 'Verifying firm-owned Supabase project' },
-    twilio: { configured: false, note: 'Not connected' },
-  };
-  let createdServiceId: string | null = null;
+  const hasCalcomSelector = hasEventId || (hasEventSlug && Boolean(integration.calcomUsername || integration.calcomTeamSlug));
   try {
-    await updateDeployment(company.id, { render_deployment_status: 'creating' });
-    await connectTenantSupabase(company.id, supabaseUrl, supabaseSecretKey);
-    integrationStatus.supabase = { configured: true, updatedAt, note: 'Firm-owned Supabase project verified and encrypted in the platform database' };
-    const created = await createRenderAgentService({
-      tenantSlug: input.slug,
-      tenantId: company.id,
-      envVars: {
-        TENANT_ID: company.id,
-        GEMINI_API_KEY: geminiApiKey,
-        CARTESIA_API_KEY: cartesiaApiKey,
-        CALCOM_API_KEY: calcomApiKey,
-        VOICE_TOKEN_SIGNING_SECRET: voiceTokenSigningKeyHex(company.id),
-        DASHBOARD_ORIGIN: origin,
-        TWILIO_ENABLED: 'false',
+    await connectTenantSupabase(company.id, integration.supabaseUrl, integration.supabaseSecretKey);
+    if (geminiApiKey) await saveTenantIntegrationSecret(company.id, 'gemini', { apiKey: geminiApiKey });
+    if (cartesiaApiKey) await saveTenantIntegrationSecret(company.id, 'cartesia', { apiKey: cartesiaApiKey });
+    if (calcomApiKey) await saveTenantIntegrationSecret(company.id, 'calcom', { apiKey: calcomApiKey });
+
+    const integrationStatus = {
+      gemini: { configured: Boolean(geminiApiKey), apiKeyConfigured: Boolean(geminiApiKey), updatedAt, note: 'Gemini credential is encrypted in the platform database and loaded by the shared Vercel voice runtime.' },
+      cartesia: {
+        configured: Boolean(cartesiaApiKey && cartesiaVoiceId),
+        apiKeyConfigured: Boolean(cartesiaApiKey),
+        voiceIdConfigured: Boolean(cartesiaVoiceId),
+        updatedAt,
+        note: cartesiaApiKey && cartesiaVoiceId ? 'Cartesia Ink and Sonic are configured for this firm.' : 'Not configured; use Gemini mode or add a Cartesia key and voice ID.',
       },
-    });
-    createdServiceId = created.service.id;
-    const tenant = await updateCompany(company.id, {
-      render_service_id: created.service.id,
-      render_service_url: created.service.url,
-      render_deployment_status: created.deployId ? 'building' : 'creating',
-      render_last_deploy_id: created.deployId,
-      render_last_deploy_at: created.deployId ? updatedAt : null,
-      integration_status: integrationStatus,
-    });
+      calcom: {
+        configured: Boolean(calcomApiKey && hasCalcomSelector),
+        apiKeyConfigured: Boolean(calcomApiKey),
+        selectorConfigured: hasCalcomSelector,
+        updatedAt,
+        note: calcomApiKey && hasCalcomSelector ? 'Cal.com credentials and event selector are configured.' : 'Optional; configure an API key and event selector to enable scheduling.',
+      },
+      supabase: { configured: true, updatedAt, note: 'Firm-owned Supabase project verified; credentials are encrypted in the platform database.' },
+      twilio: { configured: false, note: 'Phone transport is not implemented or enabled.' },
+    };
+    const tenant = await updateCompany(company.id, { integration_status: integrationStatus });
     res.status(201).json({ tenant });
   } catch (error) {
-    if (createdServiceId) await deleteRenderService(createdServiceId).catch(() => {});
-    await updateDeployment(company.id, { render_deployment_status: 'failed' }).catch(() => {});
+    // Keep failed onboarding records inactive so a partially connected firm cannot be used.
+    await updateCompany(company.id, { is_active: false }).catch(() => {});
     throw error;
   }
 }));
@@ -422,39 +405,34 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
   await requireTenantRole(req, id, ['owner', 'manager']);
   const input = parseBody(integrationUpdateSchema, req.body);
   const company = await getCompany(id);
-  if (!company.render_service_id) throw new HttpError(409, "Deploy this firm's intake assistant before updating its integrations.");
   const existingStatus = configuredStatus(company, input.provider);
+  const existingSecret = await getTenantIntegrationSecret(id, input.provider);
   const updatedAt = new Date().toISOString();
-  let secretChanged = false;
   let nextStatus: ProviderIntegrationStatus = { ...existingStatus };
   const config = { ...company.receptionist_config } as Record<string, unknown>;
 
   if (input.provider === 'gemini') {
-    if (!input.apiKey) throw new HttpError(400, 'Enter a Gemini API key.');
-    await setRenderEnvironmentVariable(company.render_service_id, 'GEMINI_API_KEY', input.apiKey);
-    secretChanged = true;
-    nextStatus = { configured: true, updatedAt, note: 'Configured in the Render service environment' };
-  } else if (input.provider === 'cartesia') {
-    if (input.apiKey) {
-      await setRenderEnvironmentVariable(company.render_service_id, 'CARTESIA_API_KEY', input.apiKey);
-      secretChanged = true;
+    if (!input.apiKey && !existingSecret?.apiKey && !process.env.GEMINI_API_KEY) {
+      throw new HttpError(400, 'Enter a Gemini API key.');
     }
+    if (input.apiKey) await saveTenantIntegrationSecret(id, 'gemini', { apiKey: input.apiKey });
+    nextStatus = { configured: true, apiKeyConfigured: true, updatedAt, note: 'Encrypted in the platform database and loaded by the shared Vercel voice runtime.' };
+  } else if (input.provider === 'cartesia') {
+    if (input.apiKey) await saveTenantIntegrationSecret(id, 'cartesia', { apiKey: input.apiKey });
     if (input.voiceId) {
       const cartesia = nestedRecord(config.cartesia);
       config.cartesia = { ...cartesia, voice_id: input.voiceId };
     }
     if (!input.apiKey && !input.voiceId) throw new HttpError(400, 'Enter a Cartesia API key or voice ID.');
     const voiceId = nestedRecord(config.cartesia).voice_id;
-    nextStatus = cartesiaIntegrationStatus(existingStatus, {
+    const apiKeyConfigured = Boolean(input.apiKey || existingSecret?.apiKey || process.env.CARTESIA_API_KEY);
+    nextStatus = cartesiaIntegrationStatus({ ...existingStatus, apiKeyConfigured }, {
       apiKeyProvided: Boolean(input.apiKey),
       voiceIdConfigured: typeof voiceId === 'string' && Boolean(voiceId.trim()),
       updatedAt,
     });
   } else if (input.provider === 'calcom') {
-    if (input.apiKey) {
-      await setRenderEnvironmentVariable(company.render_service_id, 'CALCOM_API_KEY', input.apiKey);
-      secretChanged = true;
-    }
+    if (input.apiKey) await saveTenantIntegrationSecret(id, 'calcom', { apiKey: input.apiKey });
     const calcom = nestedRecord(config.calcom);
     const hasNewId = typeof input.eventTypeId === 'number' && Number.isInteger(input.eventTypeId) && input.eventTypeId > 0;
     const hasNewSlug = Boolean(input.eventTypeSlug);
@@ -470,9 +448,12 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
       if (Boolean(input.username) === Boolean(input.teamSlug)) throw new HttpError(400, 'Use either a username or team slug.');
       config.calcom = { ...calcom, username: input.username || null, team_slug: input.teamSlug || null };
     }
-    if (!input.apiKey && !hasNewId && !hasNewSlug && !input.username && !input.teamSlug) throw new HttpError(400, 'Enter a Cal.com API key or event selector.');
+    if (!input.apiKey && !hasNewId && !hasNewSlug && !input.username && !input.teamSlug) {
+      throw new HttpError(400, 'Enter a Cal.com API key or event selector.');
+    }
     const resolved = nestedRecord(config.calcom);
-    nextStatus = calcomIntegrationStatus(existingStatus, {
+    const apiKeyConfigured = Boolean(input.apiKey || existingSecret?.apiKey || process.env.CALCOM_API_KEY);
+    nextStatus = calcomIntegrationStatus({ ...existingStatus, apiKeyConfigured }, {
       apiKeyProvided: Boolean(input.apiKey),
       selectorConfigured: Boolean(resolved.event_type_id || (resolved.event_type_slug && (resolved.username || resolved.team_slug))),
       updatedAt,
@@ -482,101 +463,52 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
     const authToken = input.authToken?.trim() ?? '';
     const phoneNumber = input.phoneNumber?.trim() ?? '';
     if (!/^AC[a-zA-Z0-9]{20,64}$/.test(accountSid) || authToken.length < 16 || !/^\+[1-9]\d{7,14}$/.test(phoneNumber)) {
-      throw new HttpError(400, 'Enter a Twilio Account SID, Auth Token and E.164 phone number. Values are stored only; Twilio remains disconnected.');
+      throw new HttpError(400, 'Enter a Twilio Account SID, Auth Token and E.164 phone number. Values are stored only; phone transport remains disabled.');
     }
-    await Promise.all([
-      setRenderEnvironmentVariable(company.render_service_id, 'TWILIO_ACCOUNT_SID', accountSid),
-      setRenderEnvironmentVariable(company.render_service_id, 'TWILIO_AUTH_TOKEN', authToken),
-      setRenderEnvironmentVariable(company.render_service_id, 'TWILIO_PHONE_NUMBER', phoneNumber),
-      setRenderEnvironmentVariable(company.render_service_id, 'TWILIO_ENABLED', 'false'),
-    ]);
-    secretChanged = true;
-    nextStatus = { configured: true, updatedAt, note: 'Credentials stored only; phone transport remains disabled and no Twilio API calls are made' };
+    await saveTenantIntegrationSecret(id, 'twilio', { accountSid, authToken, phoneNumber });
+    nextStatus = { configured: false, updatedAt, note: 'Credentials are encrypted but phone transport is not implemented or enabled.' };
   }
 
-  if (input.provider === 'cartesia' || input.provider === 'calcom') await updateCompany(id, { receptionist_config: config });
-  if (secretChanged) {
-    const deployment = await triggerRenderDeploy(company.render_service_id);
-    await updateDeployment(id, {
-      render_deployment_status: 'building',
-      render_last_deploy_id: deployment.deployId,
-      render_last_deploy_at: updatedAt,
-    });
+  if (input.provider === 'cartesia' || input.provider === 'calcom') {
+    await updateCompany(id, { receptionist_config: config });
   }
   await updateIntegrationStatus(id, input.provider, nextStatus);
-  res.json({ ok: true, provider: input.provider, message: input.provider === 'twilio'
-    ? 'Credentials saved to the Render service. Twilio remains disabled; no Twilio API or phone configuration was used.'
-    : 'Configuration saved server-side. Secret values are not returned.' });
+  res.json({
+    ok: true,
+    provider: input.provider,
+    message: input.provider === 'twilio'
+      ? 'Credentials were encrypted in the platform database. Phone transport remains disabled.'
+      : 'Configuration saved securely. The shared Vercel voice runtime uses the updated credentials on the next call.',
+  });
 }));
 
 apiRouter.get('/tenants/:tenantId/deployment-status', asyncRoute(async (req, res) => {
   const id = tenantId(req);
   await requireTenantRole(req, id);
   const company = await getCompany(id);
-  if (!company.render_service_id) {
-    return res.json({ serviceConfigured: false, published: false, runtimeReady: null, status: company.render_deployment_status ?? 'Not deployed', message: 'No Render service is registered.' });
-  }
-  const [service, deploy] = await Promise.all([
-    getRenderService(company.render_service_id),
-    getLatestRenderDeploy(company.render_service_id),
+  const [tenantSupabase, gemini, cartesia] = await Promise.all([
+    getTenantSupabaseStatus(id),
+    getTenantIntegrationSecret(id, 'gemini'),
+    getTenantIntegrationSecret(id, 'cartesia'),
   ]);
-  const status = deploy?.status ?? company.render_deployment_status ?? 'unknown';
-  await updateDeployment(id, {
-    render_service_url: service.url,
-    render_deployment_status: status === 'live' ? 'live' : status === 'build_failed' || status === 'update_failed' ? 'failed' : service.suspended === 'suspended' ? 'suspended' : 'building',
-    render_last_deploy_id: deploy?.id ?? company.render_last_deploy_id ?? null,
-    render_last_deploy_at: deploy?.updatedAt ?? deploy?.createdAt ?? company.render_last_deploy_at ?? null,
-  });
-  const updatedCompany = await getCompany(id);
+  const config = company.receptionist_config ?? {};
+  const mode = config.voice_output_mode === 'cartesia' ? 'cartesia' : 'native';
+  const cartesiaVoiceId = nestedRecord(config.cartesia).voice_id;
+  const geminiReady = Boolean(gemini?.apiKey || process.env.GEMINI_API_KEY);
+  const cartesiaReady = mode !== 'cartesia'
+    || Boolean((cartesia?.apiKey || process.env.CARTESIA_API_KEY) && typeof cartesiaVoiceId === 'string' && cartesiaVoiceId.trim());
+  const runtimeReady = Boolean(tenantSupabase.configured && geminiReady && cartesiaReady);
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
-    serviceConfigured: true,
-    published: Boolean(service.url),
-    runtimeReady: null,
-    status: service.suspended === 'suspended' ? 'Suspended / waking on request' : status,
-    serviceUrl: service.url,
-    deployId: deploy?.id ?? null,
-    tenant: updatedCompany,
-    message: 'Runtime health is probed only after the user starts a voice test so dashboard refresh does not wake a sleeping Free service.',
+    runtimeAvailable: true,
+    runtimeReady,
+    status: runtimeReady ? 'ready' : 'configuration_required',
+    runtime: 'vercel',
+    tenant: company,
+    message: runtimeReady
+      ? 'This firm is configured to use the shared Vercel voice runtime.'
+      : 'The shared Vercel runtime is deployed. Complete this firm’s database and selected voice-provider configuration to start a session.',
   });
-}));
-
-apiRouter.post('/tenants/:tenantId/redeploy', asyncRoute(async (req, res) => {
-  const id = tenantId(req);
-  await requirePlatformAdmin(req);
-  const company = await getCompany(id);
-  if (!company.render_service_id) throw new HttpError(409, 'This firm has no intake assistant to redeploy.');
-  const result = await triggerRenderDeploy(company.render_service_id);
-  await updateDeployment(id, {
-    render_deployment_status: 'building',
-    render_last_deploy_id: result.deployId,
-    render_last_deploy_at: new Date().toISOString(),
-  });
-  res.json({ ok: true, deployId: result.deployId, message: 'Render redeployment was requested.' });
-}));
-
-apiRouter.delete('/tenants/:tenantId/agent', asyncRoute(async (req, res) => {
-  const id = tenantId(req);
-  await requirePlatformAdmin(req);
-  const company = await getCompany(id);
-  if (!company.render_service_id) throw new HttpError(409, 'This firm has no intake assistant service to remove.');
-  await deleteRenderService(company.render_service_id);
-  await updateDeployment(id, {
-    render_service_id: null,
-    render_service_url: null,
-    render_deployment_status: 'not_created',
-    render_last_deploy_id: null,
-    render_last_deploy_at: null,
-  });
-  const updatedAt = new Date().toISOString();
-  for (const provider of ['gemini', 'cartesia', 'calcom', 'twilio'] as const) {
-    await updateIntegrationStatus(id, provider, {
-      configured: false,
-      updatedAt,
-      note: 'Render agent removed; configure again when creating another service',
-    });
-  }
-  const updatedCompany = await getCompany(id);
-  res.json({ ok: true, tenant: updatedCompany, message: "Render service deleted; the firm's call and consultation history was preserved." });
 }));
 
 apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => {
@@ -585,10 +517,16 @@ apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => 
   await requireTenantRole(req, id);
   const company = await getCompany(id);
   if (!company.is_active) throw new HttpError(409, 'This firm is inactive.');
-  if (!company.render_service_url) throw new HttpError(409, 'This firm has no deployed intake assistant.');
   const receptionist = company.receptionist_config ?? {};
   const voiceOutputMode = receptionist.voice_output_mode === 'cartesia' ? 'cartesia' : 'native';
-  if (voiceOutputMode === 'cartesia' && !configuredStatus(company, 'cartesia').configured) {
+  const [gemini, cartesia] = await Promise.all([
+    getTenantIntegrationSecret(id, 'gemini'),
+    getTenantIntegrationSecret(id, 'cartesia'),
+  ]);
+  if (!gemini?.apiKey && !process.env.GEMINI_API_KEY) {
+    throw new HttpError(409, 'Configure the Gemini API key before starting the voice assistant.');
+  }
+  if (voiceOutputMode === 'cartesia' && (!(cartesia?.apiKey || process.env.CARTESIA_API_KEY) || !nestedRecord(receptionist.cartesia).voice_id)) {
     throw new HttpError(409, 'Configure the Cartesia API key and voice ID before using Cartesia output.');
   }
   const token = await new SignJWT({ tenantId: id, purpose: 'voice', voiceOutputMode })

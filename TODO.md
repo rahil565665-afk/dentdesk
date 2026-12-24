@@ -1,48 +1,35 @@
-# CounselDesk — Release Checklist
+# CounselDesk delivery checklist
 
-## Dashboard and firm management
-- [x] Passcode-protected administrator dashboard with firm inventory, settings, integrations, call activity, usage and deployment status.
-- [x] Vercel-hosted dashboard with one independently provisioned Render/Pipecat agent per firm.
-- [x] Central Platform Supabase registry for firm metadata, memberships, Render deployment metadata and encrypted firm database credentials.
-- [x] Firm-owned Supabase connection flow with server-side verification and AES-256-GCM envelope storage.
-- [x] Responsive, scrollable firm creation dialog with accessible interactions and themed time inputs.
-- [x] Firm setup for practice areas, jurisdictions, greeting, approved intake guidance, FAQs, timezone and consultation hours.
-- [x] Explicit Vercel API rewrites and dispatch routing.
+## Implemented in the shared Vercel architecture
 
-## Legal intake safety
-- [x] Assistant prompt prohibits legal advice, legal opinions, deadline calculations, claims of privilege and promises of representation.
-- [x] Collect opposing-party names for conflict screening before inviting a narrative.
-- [x] Limit pre-screening matter descriptions to high-level, non-confidential summaries.
-- [x] Capture caller-stated urgency and deadlines exactly and escalate imminent deadlines.
-- [x] Require browser approval for consultation booking mutations and attendee-email match for rescheduling/cancellation.
-- [ ] Confirm the final intake script, notice, retention, consent and conflict-screening workflow with each firm's authorized legal/privacy team.
-- [ ] Add a secure firm-approved intake-record/CRM integration before treating this as a full matter-intake system.
+- [x] Vite dashboard and Node API hosted in one Vercel project.
+- [x] One shared Python/FastAPI/Pipecat Vercel Function at /api/voice serves all firms.
+- [x] Firm onboarding creates tenant configuration only; it does not create a separate deployment or service.
+- [x] Tenant-bound short-lived voice tokens and HKDF-SHA256 signing-key derivation shared by Node and Python.
+- [x] Task-local Python tenant context for concurrent voice sessions.
+- [x] Firm Supabase URL/secret encrypted in Platform Supabase; operational data remains in each firm's own database.
+- [x] Gemini, Cartesia and Cal.com keys stored as tenant-specific encrypted provider envelopes.
+- [x] Browser connects to the same-origin Vercel voice endpoint.
+- [x] Vercel Hobby WebSocket duration is configured to 300 seconds and exposed in the UI.
+- [x] Automatic Preview deployments disabled in the Vercel project.
+- [x] CI covers Node build/tests, Python compile/tests and Vercel ASGI entrypoint import.
 
-## Voice and integrations
-- [x] Gemini conversation reasoning in both voice modes.
-- [x] Gemini voice mode with Gemini speech recognition and speech output.
-- [x] Optional Cartesia Ink speech recognition and Cartesia Sonic speech output.
-- [x] Cal.com availability, booking, rescheduling and cancellation adapter.
-- [x] Filter live calendar availability to firm working hours and timezone.
-- [x] Re-check the selected Cal.com slot after browser approval before booking or rescheduling.
-- [x] Metadata-only call and consultation lifecycle events through the signed tenant bridge.
-- [x] Keep central and firm Supabase secrets out of the browser and voice-agent environments.
-- [x] Keep Twilio disabled and disclose that browser handoff does not make a phone call.
-- [ ] Run end-to-end browser voice tests for new enquiry, conflict-screening handoff, deadline escalation, consultation booking, reschedule and cancellation.
-- [ ] Verify one-firm-per-service isolation with at least two separately owned Supabase projects.
+## Production cutover gates
 
-## Deployment and reliability
-- [x] GitHub CI runs dashboard tests, TypeScript build, Python unit tests and a Pipecat application import smoke check.
-- [x] Central platform Supabase schema/migration and Vercel environment requirements are documented.
-- [ ] Configure Production-scoped Platform Supabase, Vercel, Render, Gemini and optional provider credentials.
-- [ ] Export and import any legacy platform registry records before retiring older storage or environment variables.
-- [ ] Test failures/retries for platform Supabase, firm Supabase, Render and Cal.com outages.
-- [ ] Run load and recovery testing before multi-firm production traffic.
-- [ ] Have each firm's counsel review jurisdiction-specific professional, privacy, retention and security obligations.
+- [ ] Apply all Platform Supabase migrations in the dedicated central project.
+- [ ] Configure the required Production-only Vercel environment variables.
+- [ ] Preserve the existing encryption key exactly; verify that existing credential envelopes can be decrypted.
+- [ ] Recover/import existing firms and memberships from the previous registry backup before retiring it.
+- [ ] Re-enter provider keys that are not recoverable from the old per-firm runtime.
+- [ ] Run two-firm isolation tests with distinct Supabase projects.
+- [ ] Run live Gemini voice tests and Cartesia tests if enabled.
+- [ ] Validate microphone permissions, interruptions, disconnect behavior and the Hobby five-minute session limit.
+- [ ] Validate Cal.com availability, booking, rescheduling and cancellation using test calendars.
+- [ ] Confirm only one Production deployment is triggered after code/CI and configuration are ready.
+- [ ] Complete privacy, security, legal and load reviews before enabling real client-facing call operations.
 
-## Explicit limitations
-- The browser demo allows one active voice session per agent process.
-- No phone/PSTN transfer or Twilio Media Streams transport is implemented.
-- Raw audio and complete transcripts are not persisted.
-- Render Free can sleep and is not an always-on production guarantee.
-- A successful CI run is not a live provider credential, deployment or voice-call test.
+## Known limits
+
+- Vercel Hobby's documented function duration maximum is 300 seconds; one voice WebSocket may end at the five-minute platform limit.
+- The app is a browser voice-test and intake workflow; it does not implement PSTN/phone transport.
+- Prior firm data and provider credentials are not automatically migrated without a verified export and the required existing encryption key.

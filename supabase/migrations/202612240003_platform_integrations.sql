@@ -1,5 +1,5 @@
 -- Platform control-plane tables in the central Supabase project.
--- Apply after 202610260001_initial_schema.sql and 202610270002_render_agents.sql.
+-- Apply after 202610260001_initial_schema.sql and 202610270002_company_integrations.sql.
 -- Tenant operational records remain in each firm's own Supabase project.
 
 create table if not exists public.tenant_integrations (

@@ -37,11 +37,6 @@ function row(overrides: Record<string, unknown> = {}) {
       calcom: { event_type_slug: 'consultation', username: 'northstar' },
     },
     integration_status: {},
-    render_service_id: 'srv-123abc',
-    render_service_url: 'https://agent.example.com',
-    render_deployment_status: 'live',
-    render_last_deploy_id: 'dep-123',
-    render_last_deploy_at: '2026-12-24T00:00:00.000Z',
     created_at: '2026-12-20T00:00:00.000Z',
     ...overrides,
   };
@@ -76,8 +71,7 @@ test('platform administrators list firm workspaces from the Platform Supabase re
   });
   assert.equal(companies.length, 1);
   assert.equal(companies[0]?.name, 'North Star Law');
-  assert.equal(companies[0]?.render_service_id, 'srv-123abc');
-  assert.equal(companies[0]?.render_deployment_status, 'live');
+  assert.equal(Object.keys(companies[0]?.integration_status ?? {}).length, 0);
 });
 
 test('company updates preserve nested Cal.com and Cartesia settings', async () => {
