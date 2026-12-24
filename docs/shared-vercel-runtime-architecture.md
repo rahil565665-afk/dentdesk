@@ -82,15 +82,15 @@ The current browser demo is not phone/PSTN transport or a production call-center
 
 ## Existing data cutover
 
-The source repository does not contain a verified export of the old registry or old per-firm provider environments. No previous firm/member records or old provider keys are claimed as migrated.
+The prior Production application used Cloudflare D1 for its registry and Render for per-firm voice processes. On 24 December 2026, the connected Cloudflare account exposed zero D1 databases and zero Worker scripts; no alternate account or export/backup was available through the connected access. Existing tenant rows, memberships, firm Supabase credential envelopes and provider credential envelopes could not be exported. They are **not migrated**.
 
-Before cutover:
-1. Recover the old registry export/backup from the correct source.
-2. Import firms to companies and memberships to tenant_memberships, keeping UUID foreign keys consistent.
-3. Preserve and verify existing encrypted database envelopes with the exact current encryption key before importing.
-4. Re-enter provider keys that were saved only in the old voice runtime; this source does not have those secrets.
-5. Verify each firm has the correct separate Supabase database and integration configuration.
-6. Keep backups until all firm access and data queries have been validated.
+After the central Platform Supabase project is provisioned:
+1. Apply the central migrations listed above.
+2. Recreate each firm workspace in the new dashboard; do not expect old firms to appear automatically.
+3. For every firm, re-enter that firm's own Supabase URL and secret key and verify its schema. This does not modify that firm's database or operational records.
+4. Re-enter the firm's Gemini, Cartesia and Cal.com credentials, because the old encrypted integration envelopes were not recoverable.
+5. Recreate required memberships/roles and test access.
+6. Keep the old Production deployment and provider services intact until the new shared runtime passes two-firm isolation and voice smoke tests.
 
 The last platform migration drops obsolete service/deployment metadata. It does not migrate tenant rows or recover provider keys.
 
