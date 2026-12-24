@@ -196,11 +196,29 @@ export async function writePlatformAuditEvent(
 }
 
 export async function checkPlatformDatabase(): Promise<void> {
-  const { error } = await getPlatformSupabase()
-    .from('companies')
-    .select('id', { head: true, count: 'exact' })
-    .limit(1);
-  if (error) throw databaseFailure('check platform database readiness', error);
+  const db = getPlatformSupabase();
+  const checks = await Promise.all([
+    db.from('companies').select('id', { head: true }).limit(1),
+    db.from('app_users').select('id', { head: true }).limit(1),
+    db.from('tenant_memberships').select('tenant_id', { head: true }).limit(1),
+    db.from('tenant_integrations').select('tenant_id', { head: true }).limit(1),
+    db.from('platform_audit_events').select('id', { head: true }).limit(1),
+  ]);
+  const failedTableIndex = checks.findIndex((result) => result.error);
+  if (failedTableIndex >= 0) {
+    const tables = ['companies', 'app_users', 'tenant_memberships', 'tenant_integrations', 'platform_audit_events'];
+    const result = checks[failedTableIndex]!;
+    throw databaseFailure(`verify platform table ${tables[failedTableIndex]}`, result.error!);
+  }
+
+  // A no-row update probes that the atomic status-merge RPC was installed and
+  // executable by the backend key without changing any company record.
+  const { error: rpcError } = await db.rpc('merge_company_integration_status', {
+    p_tenant_id: '00000000-0000-0000-0000-000000000000',
+    p_provider: 'gemini',
+    p_status: {},
+  });
+  if (rpcError) throw databaseFailure('verify platform integration-status function', rpcError);
 }
 
 export function resetPlatformSupabaseForTests(): void {
