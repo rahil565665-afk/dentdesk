@@ -27,6 +27,12 @@ Apply these SQL migrations in order:
 3. `supabase/migrations/202612230003_platform_integrations.sql`
 4. `supabase/migrations/202612240004_platform_metadata_only.sql`
 
+If the fourth migration reports non-empty legacy operational tables, do not bypass the guard. Export and move the rows into the separate firm projects first:
+- Copy each firm's `call_logs` rows to that firm's `public.call_logs`, preserving UUIDs and timestamps.
+- Copy that firm's `conversation_messages` rows only after the referenced call rows exist, preserving `id`, `call_id`, role, content and created timestamp.
+- Copy `receptionist_appointments` rows to that firm's `public.receptionist_appointments`, preserving booking UID, status, start/end times, attendee fields and call linkage. If the target firm project has no matching call row for `last_call_id`, set that optional reference to null.
+- If any old `tenant_id` is remapped to a new company UUID, apply the same mapping to all three operational tables. Validate counts and referential integrity per firm before re-running migration 0004.
+
 The fourth migration removes the legacy operational tables from the platform project only if they are empty. It aborts if central `call_logs`, `conversation_messages`, or `receptionist_appointments` contain rows; export and migrate any such data to the appropriate firm database before retrying. This guard prevents a metadata-only cutover from silently deleting operational records.
 
 ## Firm data plane
