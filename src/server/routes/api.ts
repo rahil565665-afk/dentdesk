@@ -32,7 +32,7 @@ import {
 } from '../integrations/render.js';
 import { assertServerConfig, voiceTokenSigningKeyHex } from '../config.js';
 import { connectTenantSupabase, disconnectTenantSupabase, getTenantSupabaseStatus } from '../integrations/tenant-supabase.js';
-import { checkPlatformDatabase, savePlatformCompany } from '../integrations/platform-supabase.js';
+import { checkPlatformDatabase } from '../integrations/platform-supabase.js';
 import { calcomIntegrationStatus, cartesiaIntegrationStatus, type ProviderIntegrationStatus } from '../integrations/provider-status.js';
 
 export const apiRouter = Router();
@@ -285,7 +285,7 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   try {
     await updateDeployment(company.id, { render_deployment_status: 'creating' });
     await connectTenantSupabase(company.id, supabaseUrl, supabaseSecretKey);
-    integrationStatus.supabase = { configured: true, updatedAt, note: 'Firm-owned Supabase project verified and encrypted in the control plane' };
+    integrationStatus.supabase = { configured: true, updatedAt, note: 'Firm-owned Supabase project verified and encrypted in the platform Supabase database' };
     const created = await createRenderAgentService({
       tenantSlug: input.slug,
       tenantId: company.id,
@@ -375,8 +375,6 @@ apiRouter.put('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
     url: z.string().trim().min(1).max(300),
     secretKey: z.string().min(1).max(4096),
   }).strict(), req.body);
-  const company = await getCompany(id);
-  await savePlatformCompany(company);
   const status = await connectTenantSupabase(id, input.url, input.secretKey);
   res.setHeader('Cache-Control', 'no-store');
   res.json({ ok: true, supabase: status, message: 'Supabase project verified and connected. The secret key is encrypted and will not be shown again.' });
