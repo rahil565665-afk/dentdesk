@@ -49,7 +49,7 @@ Provider secrets are separately encrypted with `TENANT_CREDENTIAL_ENCRYPTION_KEY
 
 ### Device and browser limitation
 
-The directory and connection cookies are browser-local. A different browser, device, cleared profile, or separate user profile does not automatically know which clinics exist or possess their encrypted connection cookies. The administrator must add/reconnect each clinic there by entering that clinic's own Supabase URL and secret key. This is an intentional consequence of not having a central registry.
+The directory and connection cookies are browser-local. A different browser, device, cleared profile, or separate user profile does not automatically know which clinics exist or possess their encrypted connection cookies. The administrator uses **Connect existing clinic** and enters the clinic's own Supabase URL/key. The API reads the single `dentdesk_firm` record from that project, preserves its existing clinic ID, and issues a new browser-local connection cookie. It refuses projects with no CounselDesk workspace or more than one workspace. This is an intentional consequence of not having a central registry.
 
 ## Tenant authorization and voice isolation
 
@@ -72,7 +72,7 @@ The current product is a browser voice-test and intake workflow, not PSTN/phone 
 The previous Production application used Cloudflare D1 for the clinic directory and Render for per-clinic voice processes. The connected Cloudflare account exposed zero D1 databases and zero Worker scripts; no export was available through that connection. Old directory/configuration rows and provider credentials held only in that registry/runtime could not be recovered.
 
 Each clinic's own Supabase project is separate from that old directory. Existing operational call/consultation records in those projects are not deleted by this correction. For each clinic:
-1. Connect its existing Supabase project in the browser.
+1. Use **Connect existing clinic** in the browser with that clinic's existing Supabase project URL/key; this rediscovers its one workspace row without creating a new ID.
 2. Apply migration 0002 if needed.
 3. Re-enter clinic profile settings that existed only in the old registry.
 4. Re-enter provider keys that cannot be recovered from the old runtime.
