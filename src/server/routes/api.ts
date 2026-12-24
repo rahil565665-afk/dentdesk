@@ -186,7 +186,7 @@ apiRouter.get('/tenants', asyncRoute(async (req, res) => {
 const createTenantSchema = z.object({
   name: z.string().trim().min(1).max(160),
   slug: z.string().trim().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80),
-  timezone: z.string().trim().min(1).max(80).refine((value) => { try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true; } catch { return false; } }, 'Use a valid IANA time zone.'),
+  timezone: z.string().trim().min(1).max(64).refine((value) => { try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true; } catch { return false; } }, 'Use a valid IANA time zone.'),
   receptionist_config: z.object({
     firm_name: z.string().trim().min(1).max(160),
     practice_areas: z.array(z.string().trim().min(1).max(120)).max(30),
@@ -348,7 +348,7 @@ apiRouter.patch('/tenants/:tenantId', asyncRoute(async (req, res) => {
   const schema = z.object({
     name: z.string().trim().min(1).max(160).optional(),
     business_type: z.enum(['law_firm', 'water_leak_repair']).optional(),
-    timezone: z.string().trim().min(1).max(80).refine((value) => { try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true; } catch { return false; } }, 'Use a valid IANA time zone.').optional(),
+    timezone: z.string().trim().min(1).max(64).refine((value) => { try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true; } catch { return false; } }, 'Use a valid IANA time zone.').optional(),
     is_active: z.boolean().optional(),
     receptionist_config: receptionistConfigSchema.optional(),
   }).strict();
