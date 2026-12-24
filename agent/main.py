@@ -627,7 +627,6 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
 
     async def request_human_transfer(params: FunctionCallParams) -> None:
         reason = _clean_text(params.arguments.get("reason", "Prospective client requested help from the firm"), "reason", max_len=250)
-        call_log_state["escalated"] = True
         persisted = await update_browser_call_log(
             call_log_id,
             {
@@ -636,6 +635,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                 "status": "transfer_requested",
             },
         )
+        call_log_state["escalated"] = persisted
         await worker.rtvi.send_server_message({
             "type": "repair.escalation.requested",
             "reason": reason,
