@@ -440,7 +440,7 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
       throw new HttpError(400, 'Enter a Gemini API key.');
     }
     if (input.apiKey) await saveTenantIntegrationSecret(id, 'gemini', { apiKey: input.apiKey });
-    nextStatus = { configured: true, apiKeyConfigured: true, updatedAt, note: 'Encrypted in the platform database and loaded by the shared Vercel voice runtime.' };
+    nextStatus = { configured: true, apiKeyConfigured: true, updatedAt, note: 'Encrypted in this clinic’s own Supabase project and loaded by the shared Vercel voice runtime.' };
   } else if (input.provider === 'cartesia') {
     if (input.apiKey) await saveTenantIntegrationSecret(id, 'cartesia', { apiKey: input.apiKey });
     if (input.voiceId) {
@@ -501,7 +501,7 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
     ok: true,
     provider: input.provider,
     message: input.provider === 'twilio'
-      ? 'Credentials were encrypted in the platform database. Phone transport remains disabled.'
+      ? 'Credentials were encrypted in this clinic’s own Supabase project. Phone transport remains disabled.'
       : 'Configuration saved securely. The shared Vercel voice runtime uses the updated credentials on the next call.',
   });
 }));
