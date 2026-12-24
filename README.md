@@ -21,9 +21,9 @@ Migration 0002 adds the clinic's own `dentdesk_firm` workspace table and `dentde
 
 ### Where clinic connections are kept
 
-The browser keeps a **local, non-secret directory** of connected clinics in its own `localStorage`. It contains workspace identifiers, display names, configuration summaries, and connection status only. It does not contain Supabase URLs, Supabase keys, Gemini keys, Cartesia keys, or Cal.com keys.
+The browser keeps a **local, non-secret directory** of connected clinics in its own `localStorage`. It contains workspace identifiers, display names, configuration summaries, and connection status only. It does not contain Supabase URLs, Supabase keys, Gemini keys, Cartesia keys, or Cal.com keys. Each connection cookie is path-scoped to `/api/tenants/<clinic-id>` so the browser does not send every clinic's cookie with unrelated API requests.
 
-Each clinic's Supabase URL and secret key are encrypted by the Node server using AES-256-GCM. The encrypted connection is returned as an HttpOnly, Secure (on HTTPS), SameSite cookie scoped to that clinic ID. The Node server decrypts it only when handling requests for that clinic. The Python voice runtime does not receive the plaintext Supabase URL or key; it forwards the selected clinic's opaque encrypted connection cookie over the authenticated, same-origin server bridge. The Node API then accesses that clinic's Supabase project.
+Each clinic's Supabase URL and secret key are encrypted by the Node server using AES-256-GCM. The encrypted connection is returned as an HttpOnly, Secure (on HTTPS), SameSite cookie scoped to that clinic ID. The Node server decrypts it only when handling requests for that clinic. The Node API includes the selected clinic's opaque encrypted cookie value as a claim in the short-lived signed voice token. Python validates the token and forwards the encrypted cookie to the Node API over the authenticated bridge. Python does not decrypt it and never receives the plaintext Supabase URL or key.
 
 Provider credentials (Gemini, Cartesia, Cal.com, and retained Twilio fields) are encrypted with AES-256-GCM and stored in the **same clinic's own** `dentdesk_tenant_integrations` table. The Python runtime receives only the active clinic's provider credentials over the short-lived authenticated bridge.
 
