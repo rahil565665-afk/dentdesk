@@ -14,7 +14,7 @@ This is an administrative legal-intake assistant, not an attorney, paralegal, le
 - Python ASGI app: `agent/main.py`.
 - Shared runtime configuration: `PLATFORM_JWT_SIGNING_SECRET` and `APP_PUBLIC_URL`. The legacy `PLATFORM_` token variable is only for JWT signing; it does not refer to a database or registry.
 - Each WebSocket request includes an untrusted clinic UUID and short-lived signed voice token. The runtime checks the UUID, signature, expiry, purpose, tenant claim, and browser Origin.
-- The browser's cookie jar contains a per-clinic opaque encrypted connection cookie. Python selects only the active clinic's cookie and forwards it to the authenticated Node bridge. Python never decrypts the cookie and never receives the plaintext Supabase URL/key.
+- The browser keeps a per-clinic opaque encrypted connection cookie path-scoped to that clinic's API path. Node includes the selected cookie value in the short-lived signed voice token; Python validates the token and forwards the opaque encrypted cookie to the authenticated Node bridge. Python never decrypts it and never receives the plaintext Supabase URL/key.
 - The Node API decrypts the cookie in request-scoped context and connects to that clinic's own Supabase project.
 - Gemini, Cartesia, Cal.com, and retained Twilio keys are encrypted and stored in that clinic's `dentdesk_tenant_integrations` table.
 - Per-request bridge context uses a task-local ContextVar; concurrent voice sessions cannot overwrite one another's clinic connection.
