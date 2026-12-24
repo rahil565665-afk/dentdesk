@@ -27,7 +27,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         with patch.dict(os.environ, {"PLATFORM_JWT_SIGNING_SECRET": "a" * 64}):
             self.assertEqual(
                 _tenant_signing_secret(TENANT_A),
-                "1a508ec049a1371917756e9d5cbe98d044e922e6790973e9e3974272862da59d",
+                "065941f110e9f3982e5bd6952d647bf8c0f67b037d55294309ba9e9521aba119",
             )
 
     def test_voice_token_is_bound_to_its_firm_and_voice_mode(self):

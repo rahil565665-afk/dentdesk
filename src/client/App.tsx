@@ -471,7 +471,7 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
     setSlug(value.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''));
   }
 
-  async function submit(event: React.FormEvent) {  async function submit(event: React.FormEvent) {
+  async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (saving || createdTenant) return;
     setSaving(true);
