@@ -114,11 +114,9 @@ test('reads only the active clinic connection and rejects a different clinic ID'
   await runWithRequestContext(context.req, async () => {
     await connectTenantSupabase(TENANT_A, 'https://abcdefghijklmnopqrst.supabase.co', 'sb_secret_firm-test-key', context.req, context.res);
     const status = await getTenantSupabaseStatus(TENANT_A);
-    assert.deepEqual(status, {
-      configured: true,
-      projectRef: 'abcde…qrst',
-      schemaVersion: 2,
-    });
+    assert.equal(status.configured, true);
+    assert.equal(status.projectRef, 'abcde…qrst');
+    assert.equal(status.schemaVersion, 2);
     assert.equal(typeof status.lastVerifiedAt, 'string');
     const client = await getTenantSupabase(TENANT_A);
     assert.ok(client);
