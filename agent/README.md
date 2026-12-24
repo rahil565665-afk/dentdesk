@@ -48,7 +48,7 @@ The dashboard configuration contains the firm name, practice areas, jurisdiction
 - Capture exact caller-stated urgency and deadlines without calculating or validating them. Escalate imminent deadlines to firm staff.
 - The assistant does not itself run a legal conflict check. It only collects names for authorized firm staff to review.
 
-The browser transcript is session-only. This starter records call and consultation metadata, but does not persist raw audio or the full transcript. A browser handoff is an event only and does not place a telephone call.
+The browser transcript is session-only. This starter records call and consultation metadata, but does not persist raw audio or the full transcript. A handoff records a request flag and reason in call activity when persistence succeeds; it does not notify staff, deliver the caller's message, or place a telephone call.
 
 ## Consultation calendar
 
