@@ -123,19 +123,51 @@ test('discovers exactly one existing clinic from the Supabase project that is co
   assert.equal(requested.length, 2);
 });
 
-test('does not invent a clinic when the connected database has no workspace row', async () => {
+test('does not invent a clinic when a database has no workspace or existing operational records', async () => {
   configure();
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  globalThis.fetch = (async (input: string | URL | Request) => {
     const url = input instanceof Request ? input.url : String(input);
     if (url.includes('/dentdesk_schema_version')) return json([{ version: 2 }]);
     if (url.includes('/dentdesk_firm')) return json([]);
+    if (url.includes('/call_logs') || url.includes('/receptionist_appointments') || url.includes('/conversation_messages')) return json([]);
     throw new Error(`Unexpected request: ${url}`);
   }) as typeof fetch;
 
   await assert.rejects(
     discoverExistingTenantWorkspace('https://abcdefghijklmnopqrst.supabase.co', 'sb_secret_existing-clinic'),
-    { message: /No existing CounselDesk workspace/ },
+    { message: /No CounselDesk workspace or existing clinic records/ },
   );
+});
+
+test('recovers the original clinic ID from existing call records and creates only a profile placeholder', async () => {
+  configure();
+  let insertedProfile: Record<string, unknown> | null = null;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+    if (url.includes('/dentdesk_schema_version')) return json([{ version: 2 }]);
+    if (url.includes('/dentdesk_firm') && method === 'GET') return json([]);
+    if (url.includes('/call_logs')) return json([{ tenant_id: TENANT_A }, { tenant_id: TENANT_A }]);
+    if (url.includes('/receptionist_appointments') || url.includes('/conversation_messages')) return json([]);
+    if (url.includes('/dentdesk_firm') && method === 'POST') {
+      insertedProfile = typeof init?.body === 'string'
+        ? JSON.parse(init.body) as Record<string, unknown>
+        : input instanceof Request ? await input.clone().json() as Record<string, unknown> : null;
+      return json({ id: TENANT_A }, 201);
+    }
+    throw new Error(`Unexpected request: ${method} ${url}`);
+  }) as typeof fetch;
+
+  const result = await discoverExistingTenantWorkspace(
+    'https://abcdefghijklmnopqrst.supabase.co',
+    'sb_secret_existing-clinic',
+  );
+  assert.equal(result.tenantId, TENANT_A);
+  assert.equal(result.schemaVersion, 2);
+  assert.ok(insertedProfile);
+  assert.equal(insertedProfile.id, TENANT_A);
+  assert.equal(insertedProfile.name, 'Clinic abcdef');
+  assert.equal((insertedProfile.receptionist_config as Record<string, unknown>).profile_needs_setup, true);
 });
 
 test('rejects a clinic project containing multiple workspace rows', async () => {
