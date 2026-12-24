@@ -11,6 +11,10 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
+DEFAULT_GEMINI_STT_MODEL = "gemini-3.5-transcribe-live"
+DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts"
+DEFAULT_GEMINI_STT_MODE = "VERBATIM"
+
 DAY_KEYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
