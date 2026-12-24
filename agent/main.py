@@ -36,19 +36,34 @@ from pipecat.transports.websocket.fastapi import (
 )
 from pipecat.workers.runner import WorkerRunner
 
-from calcom import CalComClient, CalComError
-from scheduling import filter_slots_to_working_hours, find_exact_available_slot
-from supabase_config import (
-    TenantConfigError,
-    reset_bridge_context,
-    set_bridge_context,
-    insert_browser_call_log,
-    load_company_config,
-    record_appointment,
-    record_reschedule,
-    update_appointment,
-    update_browser_call_log,
-)
+if __package__:
+    from .calcom import CalComClient, CalComError
+    from .scheduling import filter_slots_to_working_hours, find_exact_available_slot
+    from .supabase_config import (
+        TenantConfigError,
+        reset_bridge_context,
+        set_bridge_context,
+        insert_browser_call_log,
+        load_company_config,
+        record_appointment,
+        record_reschedule,
+        update_appointment,
+        update_browser_call_log,
+    )
+else:
+    from calcom import CalComClient, CalComError
+    from scheduling import filter_slots_to_working_hours, find_exact_available_slot
+    from supabase_config import (
+        TenantConfigError,
+        reset_bridge_context,
+        set_bridge_context,
+        insert_browser_call_log,
+        load_company_config,
+        record_appointment,
+        record_reschedule,
+        update_appointment,
+        update_browser_call_log,
+    )
 
 APP = FastAPI(title="CounselDesk Legal Intake Assistant", docs_url=None, redoc_url=None)
 logging.getLogger("uvicorn.access").disabled = True

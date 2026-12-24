@@ -34,4 +34,4 @@ jobs:
       - run: python -m compileall -q agent api/voice.py
       - run: python -m unittest discover -s agent -p 'test_*.py'
       - run: PYTHONPATH=agent python -c "from main import APP; from calcom import CalComClient; from scheduling import filter_slots_to_working_hours"
-      - run: python -c "import importlib.util; spec = importlib.util.spec_from_file_location('vercel_voice', 'api/voice.py'); module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module); assert hasattr(module, 'app')"
+      - run: python -c "from api.voice import app; assert hasattr(app, 'routes')"

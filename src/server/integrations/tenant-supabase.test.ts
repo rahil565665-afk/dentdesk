@@ -103,7 +103,7 @@ test('verifies firm Supabase and stores only an encrypted envelope in Platform S
 
 test('decrypts the saved firm credential only on the server and queries that firm project', async () => {
   configure();
-  let saved: Record<string, unknown> | null = null;
+  const saved: { current: Record<string, unknown> | null } = { current: null };
   let savedVerified = false;
 
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -250,14 +250,14 @@ test('encrypts firm-specific voice-provider keys and decrypts them only server-s
     const url = input instanceof Request ? input.url : String(input);
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     if (url.includes('/tenant_integrations') && method === 'POST') {
-      saved = typeof init?.body === 'string'
+      saved.current = typeof init?.body === 'string'
         ? JSON.parse(init.body) as Record<string, unknown>
         : input instanceof Request ? await input.clone().json() as Record<string, unknown> : null;
       return new Response(null, { status: 204 });
     }
     if (url.includes('/tenant_integrations') && method === 'GET') {
-      assert.ok(saved);
-      return reply({ ...saved, status: 'connected' });
+      assert.ok(saved.current);
+      return reply({ ...saved.current, status: 'connected' });
     }
     if (url.includes('/platform_audit_events')) return new Response(null, { status: 201 });
     throw new Error(`Unexpected request: ${method} ${url}`);
@@ -265,13 +265,13 @@ test('encrypts firm-specific voice-provider keys and decrypts them only server-s
 
   const tenantId = '00000000-0000-4000-8000-000000000001';
   await saveTenantIntegrationSecret(tenantId, 'gemini', { apiKey: 'gemini-secret-provider-key' });
-  assert.ok(saved);
-  assert.equal(saved.provider, 'gemini');
-  assert.equal(saved.status, 'connected');
-  assert.equal(typeof saved.ciphertext, 'string');
-  assert.equal(typeof saved.nonce, 'string');
-  assert.equal(typeof saved.auth_tag, 'string');
-  assert.equal(JSON.stringify(saved).includes('gemini-secret-provider-key'), false);
+  assert.ok(saved.current);
+  assert.equal(saved.current.provider, 'gemini');
+  assert.equal(saved.current.status, 'connected');
+  assert.equal(typeof saved.current.ciphertext, 'string');
+  assert.equal(typeof saved.current.nonce, 'string');
+  assert.equal(typeof saved.current.auth_tag, 'string');
+  assert.equal(JSON.stringify(saved.current).includes('gemini-secret-provider-key'), false);
 
   const decrypted = await getTenantIntegrationSecret(tenantId, 'gemini');
   assert.deepEqual(decrypted, { apiKey: 'gemini-secret-provider-key' });
