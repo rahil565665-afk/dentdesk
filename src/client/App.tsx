@@ -23,6 +23,7 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showCreate, setShowCreate] = useState(false);
+  const [showConnectExisting, setShowConnectExisting] = useState(false);
   const [navOpen, setNavOpen] = useState(true);
   const [passcode, setPasscode] = useState('');
   const [authenticating, setAuthenticating] = useState(false);
@@ -135,6 +136,15 @@ export function App() {
     return created;
   }
 
+  async function connectExistingClinic(url: string, secretKey: string): Promise<Company> {
+    const connected = await api.connectExistingSupabase(url, secretKey);
+    setTenants((current) => [connected, ...current.filter((tenant) => tenant.id !== connected.id)]);
+    setActiveId(connected.id);
+    setPage('overview');
+    setError('');
+    return connected;
+  }
+
   const pageTitle: Record<Page, string> = { overview: 'Firm overview', voice: 'Voice test lab', firm: 'Firm intake setup', integrations: 'Provider connections', calls: 'Call activity' };
 
   if (loading) return <div className="loading-screen"><div className="spinner" /><span>Loading reception console</span></div>;
@@ -165,12 +175,12 @@ export function App() {
     <main className="main-panel">
       <header className="topbar"><div className="breadcrumbs"><span>Workspace</span><ChevronRight size={14} /><strong>{pageTitle[page]}</strong></div><div className="topbar-right"><span className="topbar-status"><i className="status-dot mint" /> CONSOLE READY</span><button className="help-button" title="Help"><CircleHelp size={16} /></button></div></header>
       <div className="content-scroll">{authStatus && <div className="login-progress dashboard-progress" role="status" aria-live="polite">{authStatus}</div>}
-        <div className="page-heading"><div><div className="eyebrow">{page === 'voice' ? 'BROWSER AUDIO · NO PHONE LINE' : 'MULTI-TENANT RECEPTION'}</div><h1>{pageTitle[page]}</h1><p>{page === 'overview' ? 'A clear view of your law firm, intake assistant, and consultation readiness.' : page === 'voice' ? 'Test the receptionist with your microphone before connecting a phone line.' : page === 'firm' ? 'Configure your intake greeting, practice areas, jurisdictions, conflict-screening workflow, and consultation hours.' : page === 'integrations' ? 'Connect provider accounts without exposing credentials to the browser.' : 'Recent calls, handoff requests, and assistant activity.'}</p></div><div className="heading-actions">{user.isPlatformAdmin && <button className="button primary" onClick={() => setShowCreate(true)}><Plus size={16} /> Add law firm</button>}</div></div>
+        <div className="page-heading"><div><div className="eyebrow">{page === 'voice' ? 'BROWSER AUDIO · NO PHONE LINE' : 'MULTI-TENANT RECEPTION'}</div><h1>{pageTitle[page]}</h1><p>{page === 'overview' ? 'A clear view of your law firm, intake assistant, and consultation readiness.' : page === 'voice' ? 'Test the receptionist with your microphone before connecting a phone line.' : page === 'firm' ? 'Configure your intake greeting, practice areas, jurisdictions, conflict-screening workflow, and consultation hours.' : page === 'integrations' ? 'Connect provider accounts without exposing credentials to the browser.' : 'Recent calls, handoff requests, and assistant activity.'}</p></div><div className="heading-actions">{user.isPlatformAdmin && <><button className="button secondary" onClick={() => setShowConnectExisting(true)}>Connect existing clinic</button><button className="button primary" onClick={() => setShowCreate(true)}><Plus size={16} /> Add law firm</button></>}</div></div>
         {error && <div className="alert error inline-alert">{error}<button onClick={() => setError('')}><X size={14} /></button></div>}
-        {active && <div className="tenant-context"><div className="tenant-monogram">{shortName(active.name)}</div><div className="tenant-context-name"><span>ACTIVE FIRM</span><strong>{active.name}</strong></div><div className="tenant-switcher"><select aria-label="Choose active law firm" value={active.id} onChange={(event) => setActiveId(event.target.value)}>{tenants.map((tenant) => <option key={tenant.id} value={tenant.id}>{tenant.name}</option>)}</select><ChevronDown size={14} /></div><span className={`pill ${active.connectionStatus === 'disconnected' || !active.is_active ? 'paused-pill' : 'active-pill'}`}><i />{active.connectionStatus === 'disconnected' ? 'RECONNECT' : active.is_active ? 'ACTIVE' : 'PAUSED'}</span></div>}
+        {active && <div className="tenant-context"><div className="tenant-monogram">{shortName(active.name)}</div><div className="tenant-context-name"><span>ACTIVE FIRM</span><strong>{active.name}</strong></div><div className="tenant-switcher"><select aria-label="Choose active law firm" value={active.id} onChange={(event) => { const selected = tenants.find((tenant) => tenant.id === event.target.value); setActiveId(event.target.value); if (selected?.connectionStatus === 'disconnected') { setPage('integrations'); setError('Reconnect this clinic by entering its own Supabase project URL and secret key.'); } else setError(''); }}>{tenants.map((tenant) => <option key={tenant.id} value={tenant.id}>{tenant.name}{tenant.connectionStatus === 'disconnected' ? ' · reconnect' : ''}</option>)}</select><ChevronDown size={14} /></div><span className={`pill ${active.connectionStatus === 'disconnected' || !active.is_active ? 'paused-pill' : 'active-pill'}`}><i />{active.connectionStatus === 'disconnected' ? 'RECONNECT' : active.is_active ? 'ACTIVE' : 'PAUSED'}</span></div>}
         {!active && user.isPlatformAdmin && tenantsLoading && <div className="workspace-loading"><span className="spinner" /><span>Loading law firm workspaces…</span></div>}
         {!active && user.isPlatformAdmin && !tenantsLoading && tenantsLoadFailed && <div className="empty-state"><div className="empty-icon"><Activity size={22} /></div><h2>Could not load law firm workspaces</h2><p>Your session is active, but the firm list could not be retrieved. Check your connection and retry.</p><button className="button secondary" onClick={() => void load(false, true)}>Retry loading firms</button></div>}
-        {!active && user.isPlatformAdmin && !tenantsLoading && !tenantsLoadFailed && <div className="empty-state"><div className="empty-icon"><Scale size={22} /></div><h2>Create your first firm intake assistant</h2><p>Each firm's assistant runs inside the same Vercel deployment. Creating a firm adds configuration, not another deployment.</p><button className="button primary" onClick={() => setShowCreate(true)}><Plus size={16} /> Add firm intake assistant</button></div>}
+        {!active && user.isPlatformAdmin && !tenantsLoading && !tenantsLoadFailed && <div className="empty-state"><div className="empty-icon"><Scale size={22} /></div><h2>Create your first firm intake assistant</h2><p>Each firm's assistant runs inside the same Vercel deployment. Creating a firm adds configuration, not another deployment.</p><div className="modal-actions"><button className="button primary" onClick={() => setShowConnectExisting(true)}>Connect existing clinic</button><button className="button secondary" onClick={() => setShowCreate(true)}><Plus size={16} /> Add new clinic</button></div></div>}
         {active && page === 'overview' && <Overview tenant={active} go={setPage} />}
         {active && page === 'voice' && voiceTenant && <React.Suspense fallback={<div className="loading-screen"><div className="spinner" /><span>Loading voice test tools</span></div>}><VoiceTester tenant={voiceTenant} /></React.Suspense>}
         {active && page === 'firm' && <FirmSetup tenant={active} onUpdate={(next) => setTenants((items) => items.map((item) => item.id === next.id ? next : item))} />}
@@ -178,6 +188,11 @@ export function App() {
         {active && page === 'calls' && <CallActivity tenant={active} />}
       </div>
     </main>
+    {showConnectExisting && <ConnectExistingClinicModal
+      onClose={() => setShowConnectExisting(false)}
+      onConnect={connectExistingClinic}
+      onOpenWorkspace={() => setShowConnectExisting(false)}
+    />}
     {showCreate && <CreateFirmModal
       onClose={() => setShowCreate(false)}
       onCreate={createTenant}
@@ -391,6 +406,97 @@ function WorkingHoursEditor({ value, onChange }: { value: Record<string, { enabl
     return <div className="working-hours-row" key={day.key}><label className="working-hours-day"><input type="checkbox" checked={hours.enabled} onChange={(event) => onChange({ ...value, [day.key]: { ...hours, enabled: event.target.checked } })} /><span>{day.label}</span></label><input aria-label={day.label + ' opening time'} type="time" value={hours.start} disabled={!hours.enabled} onChange={(event) => onChange({ ...value, [day.key]: { ...hours, start: event.target.value } })} /><span>to</span><input aria-label={day.label + ' closing time'} type="time" value={hours.end} disabled={!hours.enabled} onChange={(event) => onChange({ ...value, [day.key]: { ...hours, end: event.target.value } })} /></div>;
   })}</div>;
 }
+function ConnectExistingClinicModal({ onClose, onConnect, onOpenWorkspace }: {
+  onClose: () => void;
+  onConnect: (url: string, secretKey: string) => Promise<Company>;
+  onOpenWorkspace: () => void;
+}) {
+  const [url, setUrl] = useState('');
+  const [secretKey, setSecretKey] = useState('');
+  const [error, setError] = useState('');
+  const [connecting, setConnecting] = useState(false);
+  const [connected, setConnected] = useState<Company | null>(null);
+  const mountedRef = React.useRef(true);
+  const closeRef = React.useRef<() => void>(() => undefined);
+
+  function requestClose() {
+    if (connecting) return;
+    if ((url || secretKey) && !connected && !window.confirm('Close without connecting this clinic? The entered connection details will be discarded.')) return;
+    onClose();
+  }
+  closeRef.current = requestClose;
+
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    mountedRef.current = true;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      mountedRef.current = false;
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (connecting || connected) return;
+    setConnecting(true);
+    setError('');
+    try {
+      const tenant = await onConnect(url.trim(), secretKey);
+      if (mountedRef.current) setConnected(tenant);
+    } catch (cause) {
+      if (mountedRef.current) setError(cause instanceof Error ? cause.message : 'Could not connect this clinic. Check its Supabase URL, key and migrations.');
+    } finally {
+      if (mountedRef.current) setConnecting(false);
+    }
+  }
+
+  return <div className="modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget) requestClose(); }}>
+    <section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="connect-existing-title" aria-busy={connecting}>
+      <div className="modal-head">
+        <div>
+          <div className="eyebrow">EXISTING CLINIC</div>
+          <h2 id="connect-existing-title">{connected ? 'Clinic connected' : 'Connect an existing clinic'}</h2>
+        </div>
+        <button type="button" className="icon-button" onClick={requestClose} disabled={connecting} aria-label="Close"><X size={18} /></button>
+      </div>
+      {!connected ? <>
+        <p>Enter the Supabase project URL and secret key for a clinic that already has CounselDesk migrations applied. The app finds its existing workspace record and adds it to this browser only. It does not create a new clinic or use a central registry.</p>
+        {error && <div className="alert error">{error}</div>}
+        <form onSubmit={(event) => void submit(event)}>
+          <label className="form-field"><span>Clinic Supabase project URL</span><input required type="url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://your-project-ref.supabase.co" autoComplete="url" /></label>
+          <label className="form-field"><span>Clinic Supabase secret key (backend-only)</span><input required type="password" autoComplete="new-password" value={secretKey} onChange={(event) => setSecretKey(event.target.value)} placeholder="sb_secret_… or service_role JWT" /></label>
+          <div className="privacy-note"><ShieldCheck size={16} /><span>The app looks for exactly one CounselDesk workspace in this clinic's own database. It stores the connection as an encrypted HttpOnly cookie in this browser; the key is not saved in localStorage.</span></div>
+          <div className="modal-actions">
+            <button type="button" className="button ghost" onClick={requestClose} disabled={connecting}>Cancel</button>
+            <button type="submit" className="button primary" disabled={connecting || !url.trim() || !secretKey}>{connecting && <span className="button-spinner" aria-hidden="true" />}{connecting ? 'Verifying clinic…' : 'Connect clinic'}</button>
+          </div>
+          {connecting && <div className="login-progress" role="status" aria-live="polite">Verifying this project's schema and locating its existing clinic workspace.</div>}
+        </form>
+      </> : <>
+        <div className="privacy-note"><ShieldCheck size={16} /><span>{connected.name} was found in its own Supabase project and connected to this browser.</span></div>
+        <div className="readiness-list">
+          <div className="readiness-row"><span className="provider-name">Clinic</span><span className="readiness-state ok"><i />{connected.name}</span></div>
+          <div className="readiness-row"><span className="provider-name">Project</span><span className="readiness-state">{(connected as Company & { supabase?: { projectRef?: string } }).supabase?.projectRef ?? 'Verified'}</span></div>
+          <div className="readiness-row"><span className="provider-name">Directory</span><span className="readiness-state">This browser only</span></div>
+        </div>
+        <div className="modal-actions">
+          <button type="button" className="button primary" onClick={onOpenWorkspace}>Open clinic workspace</button>
+          <button type="button" className="button ghost" onClick={onClose}>Close</button>
+        </div>
+      </>}
+    </section>
+  </div>;
+}
+
 function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
   onClose: () => void;
   onCreate: (input: {
@@ -587,7 +693,7 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
           <WorkingHoursEditor value={workingHours} onChange={setWorkingHours} />
           <div className="privacy-note legal-intake-note"><Scale size={16} /><span>This is an intake and scheduling assistant, not a lawyer. It must not provide legal advice or promise representation. Do not share confidential matter details until the firm confirms its conflict check and engagement process.</span></div>
           <div className="eyebrow">REQUIRED FIRM DATABASE</div>
-          <div className="privacy-note"><ShieldCheck size={16} /><span>Each firm must use its own Supabase project. Before continuing, run the <a href="https://github.com/rahil565665-afk/dentdesk/blob/main/supabase/tenant-migrations/0001_dentdesk_operational_schema.sql" target="_blank" rel="noreferrer">CounselDesk firm database migration</a> in that project’s SQL Editor.</span></div>
+          <div className="privacy-note"><ShieldCheck size={16} /><span>Each firm must use its own Supabase project. Before continuing, run <a href="https://github.com/rahil565665-afk/dentdesk/blob/main/supabase/tenant-migrations/0001_dentdesk_operational_schema.sql" target="_blank" rel="noreferrer">migration 0001 (operational tables)</a> and <a href="https://github.com/rahil565665-afk/dentdesk/blob/main/supabase/tenant-migrations/0002_dentdesk_workspace_and_integrations.sql" target="_blank" rel="noreferrer">migration 0002 (clinic workspace and integrations)</a> in that project’s SQL Editor. No shared Supabase project is used.</span></div>
           <label className="form-field"><span>Supabase project URL</span><input required type="url" value={supabaseUrl} onChange={(event) => setSupabaseUrl(event.target.value)} placeholder="https://your-project-ref.supabase.co" /></label>
           {secretField('Supabase secret key (backend-only)', supabaseSecretKey, setSupabaseSecretKey, true)}
           <div className="eyebrow">VOICE PROVIDERS</div>
