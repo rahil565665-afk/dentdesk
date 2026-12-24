@@ -62,7 +62,15 @@ No `CONTROL_PLANE_API_URL`, `CONTROL_PLANE_SERVICE_TOKEN`, Cloudflare Worker, D1
 
 ## Migration and production rollout
 
-If the previous Cloudflare D1 deployment contains firm metadata, export the rows from that database and import them into the matching `public.companies`, `public.tenant_integrations`, `public.tenant_memberships` and `public.platform_audit_events` tables before retiring it. Encrypted integration envelopes are only usable with the exact prior `TENANT_CREDENTIAL_ENCRYPTION_KEY`; preserve that key until envelopes are re-encrypted. Do not create a new empty platform database and silently point production at it if existing firm records may be present.
+If the previous Cloudflare D1 deployment contains firm metadata, export the rows before retiring it and import them into the new platform Supabase project in this order:
+
+1. D1 `platform_users` → PostgreSQL `public.app_users`. Preserve UUIDs, email, display name, admin/active flags and timestamps. The new schema requires `manus_open_id`; assign a stable migration-only value such as `legacy-d1:<old-user-id>` for rows that do not have one.
+2. D1 `tenants` → PostgreSQL `public.companies`. Convert `is_active` from 0/1 to boolean, parse `receptionist_config` and `integration_status` as JSON/JSONB, and map `voice_service_id`, `voice_service_url`, `voice_deployment_status`, `voice_last_deploy_id`, and `voice_last_deploy_at` to the corresponding `render_*` columns.
+3. D1 `tenant_memberships` → PostgreSQL `public.tenant_memberships`, preserving tenant/user UUIDs and role values.
+4. D1 `tenant_integrations` → PostgreSQL `public.tenant_integrations`, preserving provider, status, ciphertext, nonce, auth tag, key version, masked project reference, schema version and timestamps. **Do not decrypt/re-encrypt or rotate the old key during the data copy.** Version-1 envelopes created by the old Worker used AES-256-GCM without additional authenticated data. This release can decrypt those legacy v1 envelopes and upgrades them to tenant-bound v2 envelopes automatically on first use. Keep the original `TENANT_CREDENTIAL_ENCRYPTION_KEY` configured until every migrated v1 row has been used/upgraded or intentionally reconnected.
+5. D1 `platform_audit_events` → PostgreSQL `public.platform_audit_events`. Parse `details` as JSONB; preserve valid UUID IDs and actor IDs where possible.
+
+Validate row counts and representative firm/service records before switching the production Vercel environment. Keep an export backup of D1 and the original encryption key until the production data and encrypted credential connections have been verified. The old Worker/D1 database should only be retired after that verification. Do not create a new empty platform database and silently point production at it if existing firm records may be present.
 
 Before production:
 - Verify platform database migrations and `/api/health` using the actual deployed Vercel runtime.
