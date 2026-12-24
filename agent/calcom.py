@@ -131,7 +131,16 @@ class CalComClient:
             raise CalComError("Cal.com returned an incomplete response")
         return payload
 
-    async def available_slots(self, start: datetime, end: datetime, time_zone: str) -> Any:
+    async def available_slots(
+        self,
+        start: datetime,
+        end: datetime,
+        time_zone: str,
+        *,
+        booking_uid_to_reschedule: str | None = None,
+    ) -> Any:
+        if start.tzinfo is None or end.tzinfo is None or end <= start:
+            raise CalComError("The Cal.com availability range must contain valid timezone-aware dates")
         query: dict[str, Any] = {
             **self._event_params(),
             "start": start.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
@@ -139,6 +148,8 @@ class CalComClient:
             "timeZone": time_zone,
             "format": "range",
         }
+        if booking_uid_to_reschedule:
+            query["bookingUidToReschedule"] = booking_uid_to_reschedule
         payload = await self._request("GET", "/slots", version="2024-09-04", params=query)
         # Return only Cal.com's availability data; never return request credentials/config.
         return payload["data"]

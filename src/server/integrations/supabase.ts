@@ -1,7 +1,8 @@
-import { randomUUID } from 'node:crypto';
 import type { AppUser, Company } from '../types.js';
 import type { ProviderIntegrationStatus } from './provider-status.js';
-import { getTenantSupabase, getControlPlaneTenant, getControlPlaneMembership, listControlPlaneTenants, syncTenantMetadata } from './tenant-supabase.js';
+import { getPlatformSupabase } from './platform-supabase.js';
+import { getTenantSupabase } from './tenant-supabase.js';
+import { HttpError } from '../http.js';
 
 export interface RenderCompanyFields {
   render_service_id?: string | null;
@@ -20,59 +21,129 @@ function unwrap<T>(result: { data: T | null; error: { message: string } | null }
   return result.data;
 }
 
-export async function getMembership(tenantId: string, userId: string): Promise<{ role: string } | null> {
-  return getControlPlaneMembership(tenantId, userId);
+function platformData<T>(
+  result: { data: T | null; error: { message: string; code?: string } | null },
+  operation: string,
+): T {
+  if (result.error) {
+    console.error('[platform-db] database operation failed', {
+      operation,
+      code: result.error.code ?? 'unknown',
+    });
+    if (result.error.code === '23505') {
+      throw new HttpError(409, 'A firm with this slug already exists in the platform database.');
+    }
+    throw new HttpError(
+      503,
+      `The platform database could not ${operation}. Verify the platform Supabase connection and apply all platform migrations.`,
+    );
+  }
+  if (result.data === null) {
+    throw new HttpError(503, `The platform database returned no data while trying to ${operation}.`);
+  }
+  return result.data;
 }
-
 
 function parseJsonRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
-  if (typeof value === 'string') { try { const parsed: unknown = JSON.parse(value); return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {}; } catch { return {}; } }
+  if (typeof value === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+    } catch {
+      return {};
+    }
+  }
   return {};
 }
 
-function mapControlPlaneTenant(row: Record<string, unknown>): ManagedCompany {
+function mapCompany(row: Record<string, unknown>): ManagedCompany {
   return {
-    id: String(row.id ?? ''), slug: String(row.slug ?? ''), name: String(row.name ?? ''),
-    business_type: row.business_type === 'water_leak_repair' ? 'law_firm' : String(row.business_type ?? ''), is_active: row.is_active === true || row.is_active === 1,
-    timezone: String(row.timezone ?? 'UTC'), receptionist_config: parseJsonRecord(row.receptionist_config) as Company['receptionist_config'],
+    id: String(row.id ?? ''),
+    slug: String(row.slug ?? ''),
+    name: String(row.name ?? ''),
+    business_type: row.business_type === 'water_leak_repair' ? 'law_firm' : String(row.business_type ?? ''),
+    is_active: row.is_active === true || row.is_active === 1,
+    timezone: String(row.timezone ?? 'UTC'),
+    receptionist_config: parseJsonRecord(row.receptionist_config) as Company['receptionist_config'],
     created_at: typeof row.created_at === 'string' ? row.created_at : undefined,
     integration_status: parseJsonRecord(row.integration_status) as ManagedCompany['integration_status'],
-    render_service_id: typeof row.voice_service_id === 'string' ? row.voice_service_id : null,
-    render_service_url: typeof row.voice_service_url === 'string' ? row.voice_service_url : null,
-    render_deployment_status: (typeof row.voice_deployment_status === 'string' ? row.voice_deployment_status : 'not_created') as ManagedCompany['render_deployment_status'],
-    render_last_deploy_id: typeof row.voice_last_deploy_id === 'string' ? row.voice_last_deploy_id : null,
-    render_last_deploy_at: typeof row.voice_last_deploy_at === 'string' ? row.voice_last_deploy_at : null,
+    render_service_id: typeof row.render_service_id === 'string' ? row.render_service_id : null,
+    render_service_url: typeof row.render_service_url === 'string' ? row.render_service_url : null,
+    render_deployment_status: (typeof row.render_deployment_status === 'string' ? row.render_deployment_status : 'not_created') as ManagedCompany['render_deployment_status'],
+    render_last_deploy_id: typeof row.render_last_deploy_id === 'string' ? row.render_last_deploy_id : null,
+    render_last_deploy_at: typeof row.render_last_deploy_at === 'string' ? row.render_last_deploy_at : null,
   };
+}
+
+export async function getMembership(tenantId: string, userId: string): Promise<{ role: string } | null> {
+  const result = await getPlatformSupabase()
+    .from('tenant_memberships')
+    .select('role')
+    .eq('tenant_id', tenantId)
+    .eq('user_id', userId)
+    .maybeSingle();
+  if (result.error) {
+    console.error('[platform-db] membership lookup failed', { code: result.error.code ?? 'unknown' });
+    throw new HttpError(503, 'Could not verify firm membership in the platform database.');
+  }
+  return result.data ? { role: String(result.data.role) } : null;
 }
 
 export async function listCompanies(user: AppUser): Promise<ManagedCompany[]> {
-  const rows = await listControlPlaneTenants();
-  if (user.is_platform_admin) return rows.map(mapControlPlaneTenant);
-  const memberships = await Promise.all(rows.map(async (row) => ({ row, membership: await getMembership(String(row.id), user.id) })));
-  return memberships.filter((entry) => entry.membership).map((entry) => mapControlPlaneTenant(entry.row));
+  const db = getPlatformSupabase();
+  if (user.is_platform_admin) {
+    const result = await db.from('companies').select('*').order('created_at', { ascending: false }).limit(500);
+    const rows = platformData(result, 'list law-firm workspaces');
+    return (rows as Record<string, unknown>[]).map(mapCompany);
+  }
+
+  const membershipResult = await db.from('tenant_memberships').select('tenant_id').eq('user_id', user.id).limit(500);
+  const memberships = platformData(membershipResult, 'load firm memberships') as Array<{ tenant_id: string }>;
+  const tenantIds = memberships.map((membership) => membership.tenant_id).filter((id): id is string => typeof id === 'string' && id.length > 0);
+  if (!tenantIds.length) return [];
+  const companyResult = await db.from('companies').select('*').in('id', tenantIds).order('created_at', { ascending: false }).limit(500);
+  const rows = platformData(companyResult, 'list your firm workspaces');
+  return (rows as Record<string, unknown>[]).map(mapCompany);
 }
 
 export async function getCompany(tenantId: string): Promise<ManagedCompany> {
-  return mapControlPlaneTenant(await getControlPlaneTenant(tenantId));
+  const result = await getPlatformSupabase().from('companies').select('*').eq('id', tenantId).maybeSingle();
+  if (result.error) {
+    console.error('[platform-db] firm lookup failed', { code: result.error.code ?? 'unknown' });
+    throw new HttpError(503, 'Could not load this firm from the platform database.');
+  }
+  if (!result.data) throw new HttpError(404, 'Firm workspace not found.');
+  return mapCompany(result.data as Record<string, unknown>);
 }
 
 export async function getCompanyBySlug(slug: string): Promise<ManagedCompany | null> {
-  const rows = await listControlPlaneTenants();
-  const row = rows.find((candidate) => candidate.slug === slug);
-  return row ? mapControlPlaneTenant(row) : null;
+  const result = await getPlatformSupabase().from('companies').select('*').eq('slug', slug).maybeSingle();
+  if (result.error) {
+    console.error('[platform-db] firm slug lookup failed', { code: result.error.code ?? 'unknown' });
+    throw new HttpError(503, 'Could not look up the firm in the platform database.');
+  }
+  return result.data ? mapCompany(result.data as Record<string, unknown>) : null;
 }
 
 export async function createCompany(input: {
-  slug: string; name: string; businessType: string; timezone: string; receptionistConfig: Record<string, unknown>;
+  slug: string;
+  name: string;
+  businessType: string;
+  timezone: string;
+  receptionistConfig: Record<string, unknown>;
 }): Promise<ManagedCompany> {
-  const company: ManagedCompany = {
-    id: randomUUID(), slug: input.slug, name: input.name, business_type: input.businessType,
-    timezone: input.timezone, is_active: true, receptionist_config: input.receptionistConfig as Company['receptionist_config'],
-    integration_status: {}, render_deployment_status: 'not_created',
-  };
-  await syncTenantMetadata(company);
-  return company;
+  const result = await getPlatformSupabase().from('companies').insert({
+    slug: input.slug,
+    name: input.name,
+    business_type: input.businessType,
+    timezone: input.timezone,
+    is_active: true,
+    receptionist_config: input.receptionistConfig,
+    integration_status: {},
+    render_deployment_status: 'not_created',
+  }).select('*').single();
+  return mapCompany(platformData(result, 'create the firm workspace') as Record<string, unknown>);
 }
 
 export async function updateCompany(tenantId: string, changes: Partial<Pick<ManagedCompany,
@@ -96,9 +167,24 @@ export async function updateCompany(tenantId: string, changes: Partial<Pick<Mana
     : changes.name
       ? { ...current.receptionist_config, firm_name: changes.name, clinic_name: changes.name }
       : current.receptionist_config;
-  const updated = { ...current, ...changes, receptionist_config: mergedConfig };
-  await syncTenantMetadata(updated);
-  return updated;
+
+  const payload: Record<string, unknown> = { updated_at: new Date().toISOString() };
+  for (const key of [
+    'name', 'business_type', 'timezone', 'is_active',
+    'render_service_id', 'render_service_url', 'render_deployment_status',
+    'render_last_deploy_id', 'render_last_deploy_at', 'integration_status',
+  ] as const) {
+    if (changes[key] !== undefined) payload[key] = changes[key];
+  }
+  payload.receptionist_config = mergedConfig;
+
+  const result = await getPlatformSupabase()
+    .from('companies')
+    .update(payload)
+    .eq('id', tenantId)
+    .select('*')
+    .single();
+  return mapCompany(platformData(result, 'update the firm workspace') as Record<string, unknown>);
 }
 
 export async function updateIntegrationStatus(tenantId: string, provider: string, status: ProviderIntegrationStatus): Promise<ManagedCompany> {
@@ -160,9 +246,10 @@ export async function recordReschedule(tenantId: string, oldUid: string, newUid:
   const db = await getTenantSupabase(tenantId);
   const previous = await db.from('receptionist_appointments').select('*').eq('tenant_id', tenantId).eq('cal_booking_uid', oldUid).maybeSingle();
   if (previous.error) throw new Error(`Could not load prior booking: ${previous.error.message}`);
+  if (!previous.data) throw new Error('The prior consultation record was not found.');
   const updated = await db.from('receptionist_appointments').update({ status: 'rescheduled', updated_at: new Date().toISOString() }).eq('tenant_id', tenantId).eq('cal_booking_uid', oldUid);
   if (updated.error) throw new Error(`Could not update prior booking: ${updated.error.message}`);
-  if (newUid && previous.data) {
+  if (newUid) {
     const result = await db.from('receptionist_appointments').upsert({
       tenant_id: tenantId, cal_booking_uid: newUid, status: 'accepted', starts_at: start,
       ends_at: null, appointment_type: previous.data.appointment_type, attendee_name: previous.data.attendee_name,

@@ -8,7 +8,7 @@ These are the upstream provider references used by the CounselDesk voice agent. 
 - Audio and transcription capabilities: https://ai.google.dev/gemini-api/docs/live-api/capabilities
 - Function calling: https://ai.google.dev/gemini-api/docs/live-api/tools
 
-Gemini is always used for conversation reasoning. In **Gemini voice mode**, Pipecat's `GeminiSTTService` performs speech recognition and `GeminiTTSService` generates speech output. The Gemini API key is required for every firm because it powers the conversation model.
+Gemini is always used for conversation reasoning. In **Gemini voice mode**, Pipecat's `GeminiSTTService` performs speech recognition and `GeminiTTSService` generates speech output. The configured speech-recognition model defaults to `gemini-transcribe-live-1`; confirm account availability and quotas before enabling production traffic. The default text reasoning model is `gemini-2.5-flash`, and the default speech model is `gemini-3.8-flash-lite-tts`. The Gemini API key is required for every firm because it powers conversation reasoning in both voice modes.
 
 ## Cartesia
 
