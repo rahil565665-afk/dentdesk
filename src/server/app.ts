@@ -4,6 +4,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { sessionMiddleware, login, logout, assertTrustedOrigin } from './auth/passcode.js';
 import { apiRouter } from './routes/api.js';
 import { safeErrorMessage } from './http.js';
+import { runWithRequestContext } from './request-context.js';
 
 export const app = express();
 app.disable('x-powered-by');
@@ -18,7 +19,7 @@ app.use((req: Request, _res: Response, next: NextFunction) => {
     try { cookies[name] = decodeURIComponent(part.slice(separator + 1).trim()); } catch { /* Ignore malformed cookies. */ }
   }
   req.cookies = cookies;
-  next();
+  runWithRequestContext(req, next);
 });
 app.use(sessionMiddleware);
 app.post('/api/auth/login', (req, res, next) => { void login(req, res).catch(next); });
