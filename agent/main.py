@@ -829,7 +829,17 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         await websocket.close(code=1013, reason="This voice runtime instance is busy. Please retry.")
         return
     _active_voice_sessions += 1
-    context_token = set_bridge_context(tenant_id, signing_secret, dashboard_origin)
+    cookie_name = f"counseldesk_tenant_{tenant_id}="
+    tenant_cookie = ""
+    for cookie_part in websocket.headers.get("cookie", "").split(";"):
+        candidate = cookie_part.strip()
+        if candidate.startswith(cookie_name):
+            tenant_cookie = candidate
+            break
+    if not tenant_cookie:
+        await websocket.close(code=1008, reason="Firm database connection is missing; reconnect this firm in the dashboard")
+        return
+    context_token = set_bridge_context(tenant_id, signing_secret, dashboard_origin, tenant_cookie)
     try:
         await websocket.accept()
         call_log_id = await insert_browser_call_log(tenant_id)
