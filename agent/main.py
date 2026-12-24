@@ -454,7 +454,16 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                     "message": "That consultation time changed or is no longer available. Nothing was booked; check live availability again.",
                 })
                 return
-            result = await booking_client.create_booking(name=name, email=email, start=start, time_zone=zone_name)
+            duration_seconds = int((slot[1] - slot[0]).total_seconds())
+            if duration_seconds <= 0 or duration_seconds % 60:
+                raise CalComError("Cal.com returned a slot with an invalid duration")
+            result = await booking_client.create_booking(
+                name=name,
+                email=email,
+                start=start,
+                time_zone=zone_name,
+                length_in_minutes=duration_seconds // 60,
+            )
             booking_uid = result.get("uid")
             starts_at = result.get("start")
             logged = False
@@ -529,7 +538,15 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                     "message": "That consultation time changed or is no longer available. Nothing was rescheduled; check live availability again.",
                 })
                 return
-            result = await require_cal().reschedule_booking(uid, email=email, new_start=start)
+            duration_seconds = int((slot[1] - slot[0]).total_seconds())
+            if duration_seconds <= 0 or duration_seconds % 60:
+                raise CalComError("Cal.com returned a slot with an invalid duration")
+            result = await require_cal().reschedule_booking(
+                uid,
+                email=email,
+                new_start=start,
+                length_in_minutes=duration_seconds // 60,
+            )
             new_uid = result.get("uid")
             new_start_value = result.get("start")
             logged = False

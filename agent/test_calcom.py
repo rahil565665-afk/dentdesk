@@ -134,6 +134,7 @@ class CalComAvailabilityTests(unittest.TestCase):
         self.assertEqual(captured["path"], "/bookings/booking-123/cancel")
         self.assertEqual(captured["version"], "2026-02-25")
         self.assertEqual(captured["body"]["cancellationReason"], "Client requested cancellation")
+        self.assertIs(captured["body"]["cancelSubsequentBookings"], False)
         self.assertEqual(result["status"], "cancelled")
 
     def test_get_booking_and_attendee_identity_require_exact_email_match(self):

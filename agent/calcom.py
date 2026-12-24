@@ -222,7 +222,10 @@ class CalComClient:
             "POST",
             f"/bookings/{booking_uid}/cancel",
             version="2026-02-25",
-            json_body={"cancellationReason": reason},
+            json_body={
+                "cancellationReason": reason,
+                "cancelSubsequentBookings": False,
+            },
         )
         return self._booking_summary(payload["data"])
 
