@@ -195,7 +195,7 @@ const createTenantSchema = z.object({
     greeting: z.string().trim().min(1).max(800),
     knowledge_base: z.string().trim().min(1).max(16000),
     voice_output_mode: z.enum(['native', 'cartesia']).optional(),
-    working_hours: z.record(z.string(), z.object({ enabled: z.boolean(), start: z.string().regex(/^([01]\\d|2[0-3]):[0-5]\\d$/), end: z.string().regex(/^([01]\\d|2[0-3]):[0-5]\\d$/) }).refine((hours) => !hours.enabled || hours.start < hours.end, 'Closing time must be after opening time.')).optional(),
+    working_hours: z.record(z.string(), z.object({ enabled: z.boolean(), start: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/), end: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/) }).refine((hours) => !hours.enabled || hours.start < hours.end, 'Closing time must be after opening time.')).optional(),
   }).strict(),
   integrations: z.object({
     geminiApiKey: z.string().trim().max(4096),
