@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { createServerSupabaseClient } from './supabase-server-client.js';
 import { HttpError } from '../http.js';
 
 type PlatformCompany = {
@@ -56,9 +57,8 @@ export function getPlatformSupabase(): SupabaseClient {
   if (!cachedClient || cachedClient.fingerprint !== fingerprint) {
     cachedClient = {
       fingerprint,
-      client: createClient(url, secretKey, {
-        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-        global: { headers: { 'X-Client-Info': 'counseldesk-platform-server' } },
+      client: createServerSupabaseClient(url, secretKey, {
+        'X-Client-Info': 'counseldesk-platform-server',
       }),
     };
   }
