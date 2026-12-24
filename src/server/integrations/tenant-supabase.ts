@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { encryptTenantCredential, decryptTenantCredential } from './credential-encryption.js';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { HttpError } from '../http.js';
 import { getPlatformSupabase, writePlatformAuditEvent } from './platform-supabase.js';
@@ -15,46 +15,9 @@ type StoredIntegration = {
   last_verified_at?: string;
 };
 
-function encryptionKey(): Buffer {
-  const value = process.env.TENANT_CREDENTIAL_ENCRYPTION_KEY?.trim() ?? '';
-  if (!/^[0-9a-f]{64}$/i.test(value)) {
-    throw new HttpError(503, 'TENANT_CREDENTIAL_ENCRYPTION_KEY must be configured as a 32-byte key encoded in 64 hexadecimal characters.');
-  }
-  return Buffer.from(value, 'hex');
-}
-
-function encrypt(value: string, tenantId: string): { ciphertext: string; nonce: string; authTag: string; keyVersion: number } {
-  const nonce = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', encryptionKey(), nonce);
-  // Version 2 binds the envelope to one firm and provider. Version 1 is the
-  // legacy Cloudflare format, which used AES-GCM without additional data.
-  cipher.setAAD(Buffer.from(`counseldesk:${tenantId}:supabase:credential:v2`, 'utf8'));
-  const ciphertext = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
-  return {
-    ciphertext: ciphertext.toString('base64url'),
-    nonce: nonce.toString('base64url'),
-    authTag: cipher.getAuthTag().toString('base64url'),
-    keyVersion: 2,
-  };
-}
-
-function decrypt(
-  row: { ciphertext: string; nonce: string; authTag: string; keyVersion: number },
-  tenantId: string,
-): string {
+function decrypt(row: { ciphertext: string; nonce: string; authTag: string; keyVersion: number }, tenantId: string): string {
   try {
-    if (row.keyVersion !== 1 && row.keyVersion !== 2) {
-      throw new Error('Unsupported credential envelope version');
-    }
-    const decipher = createDecipheriv('aes-256-gcm', encryptionKey(), Buffer.from(row.nonce, 'base64url'));
-    if (row.keyVersion === 2) {
-      decipher.setAAD(Buffer.from(`counseldesk:${tenantId}:supabase:credential:v2`, 'utf8'));
-    }
-    decipher.setAuthTag(Buffer.from(row.authTag, 'base64url'));
-    return Buffer.concat([
-      decipher.update(Buffer.from(row.ciphertext, 'base64url')),
-      decipher.final(),
-    ]).toString('utf8');
+    return decryptTenantCredential(row, tenantId);
   } catch {
     throw new HttpError(503, 'The saved firm Supabase connection cannot be decrypted. Check the original credential encryption key and do not rotate it until every legacy envelope has been upgraded.');
   }
@@ -138,7 +101,7 @@ export async function connectTenantSupabase(
 
   // Store a fresh authenticated envelope in the platform database. Neither the
   // plaintext Supabase key nor its Authorization header is sent to a firm agent.
-  const envelope = encrypt(JSON.stringify({ url, secretKey }), tenantId);
+  const envelope = encryptTenantCredential(JSON.stringify({ url, secretKey }), tenantId);
   const now = new Date().toISOString();
   const maskedProjectRef = `${projectRef.slice(0, 5)}…${projectRef.slice(-4)}`;
   const { error } = await getPlatformSupabase()
