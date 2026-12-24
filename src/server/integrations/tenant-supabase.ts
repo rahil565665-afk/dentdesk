@@ -127,6 +127,30 @@ export function validateSupabaseUrl(raw: string): { url: string; projectRef: str
   return { url: parsed.origin, projectRef: match[1]!.toLowerCase() };
 }
 
+export async function discoverExistingTenantWorkspace(
+  rawUrl: string,
+  rawKey: string,
+): Promise<{ tenantId: string; projectRef: string; schemaVersion: number }> {
+  const secretKey = rawKey.trim();
+  if (!secretKey || secretKey.length > 3000 || /[\\r\\n]/.test(secretKey) || secretKey.startsWith('sb_publishable_')) {
+    throw new HttpError(400, 'Enter a Supabase project secret/service-role key, not a publishable or anon key.');
+  }
+  const { url, projectRef } = validateSupabaseUrl(rawUrl);
+  const schemaVersion = await verifyFirmProject(url, secretKey);
+  const client = createServerSupabaseClient(url, secretKey);
+  const result = await client.from('dentdesk_firm').select('id').limit(2);
+  if (result.error) {
+    console.error('[tenant-db] existing workspace discovery failed', { code: result.error.code ?? 'unknown' });
+    throw new HttpError(400, 'This project does not contain a readable CounselDesk workspace. Apply both clinic migrations and retry.');
+  }
+  const rows = result.data ?? [];
+  if (rows.length === 0) throw new HttpError(404, 'No existing CounselDesk workspace was found in this project. Use Add law firm to create a new clinic.');
+  if (rows.length !== 1) throw new HttpError(409, 'This Supabase project contains more than one CounselDesk workspace. Each clinic must use its own Supabase project.');
+  const tenantId = String((rows[0] as Record<string, unknown>).id ?? '');
+  if (!UUID_RE.test(tenantId)) throw new HttpError(503, 'The CounselDesk workspace in this project has an invalid identifier.');
+  return { tenantId: tenantId.toLowerCase(), projectRef, schemaVersion };
+}
+
 async function verifyFirmProject(url: string, secretKey: string): Promise<number> {
   let response: Response;
   try {
