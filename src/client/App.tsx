@@ -257,7 +257,7 @@ function Overview({ tenant, go, canManage, onUpdate }: { tenant: ExtendedCompany
     { id: 'gemini', label: 'Gemini Live', value: integrations.gemini?.configured },
     { id: 'cartesia', label: 'Cartesia voice', value: integrations.cartesia?.configured },
     { id: 'calcom', label: 'Cal.com', value: integrations.calcom?.configured },
-    { id: 'supabase', label: 'Central Supabase store', value: integrations.supabase?.configured },
+    { id: 'supabase', label: 'Firm-owned database', value: integrations.supabase?.configured },
   ];
   const ready = checks.filter((item) => item.value).length;
   const yesNo = (value: boolean | null) => value === null ? 'Not reported' : value ? 'Yes' : 'No';
