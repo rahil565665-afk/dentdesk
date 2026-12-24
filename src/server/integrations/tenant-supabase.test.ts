@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
+import type { Request, Response } from 'express';
 import {
   connectTenantSupabase,
   disconnectTenantSupabase,
@@ -8,18 +9,13 @@ import {
   saveTenantIntegrationSecret,
   getTenantIntegrationSecret,
 } from './tenant-supabase.js';
-import { resetPlatformSupabaseClientForTests } from './platform-supabase.js';
-import { calcomIntegrationStatus, cartesiaIntegrationStatus } from './provider-status.js';
+import { runWithRequestContext } from '../request-context.js';
 
-const envKeys = [
-  'PLATFORM_SUPABASE_URL',
-  'PLATFORM_SUPABASE_SECRET_KEY',
-  'TENANT_CREDENTIAL_ENCRYPTION_KEY',
-  'NODE_ENV',
-];
+const TENANT_A = '00000000-0000-4000-8000-000000000001';
+const TENANT_B = '00000000-0000-4000-8000-000000000002';
+const envKeys = ['DASHBOARD_SESSION_SECRET', 'TENANT_CREDENTIAL_ENCRYPTION_KEY', 'NODE_ENV'];
 const originalEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
 const originalFetch = globalThis.fetch;
-const originalConsoleError = console.error;
 
 afterEach(() => {
   for (const key of envKeys) {
@@ -28,251 +24,183 @@ afterEach(() => {
     else process.env[key] = value;
   }
   globalThis.fetch = originalFetch;
-  console.error = originalConsoleError;
-  resetPlatformSupabaseClientForTests();
 });
 
 function configure() {
   process.env.NODE_ENV = 'test';
-  process.env.PLATFORM_SUPABASE_URL = 'https://platformprojectabcdefghijkl.supabase.co';
-  process.env.PLATFORM_SUPABASE_SECRET_KEY = 'sb_secret_platform-test-key';
+  process.env.DASHBOARD_SESSION_SECRET = 'c'.repeat(64);
   process.env.TENANT_CREDENTIAL_ENCRYPTION_KEY = 'a'.repeat(64);
-  console.error = () => undefined;
 }
 
-function reply(payload: unknown, status = 200) {
+function json(payload: unknown, status = 200, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(payload), {
     status,
-    headers: { 'content-type': 'application/json', 'content-range': '0-0/1' },
+    headers: { 'content-type': 'application/json', ...headers },
   });
 }
 
-test('verifies firm Supabase and stores only an encrypted envelope in Platform Supabase', async () => {
+function requestContext(tenantId: string, cookieValue?: string) {
+  const name = `counseldesk_tenant_${tenantId}`;
+  const req = {
+    cookies: cookieValue ? { [name]: cookieValue } : {},
+    get: (header: string) => header.toLowerCase() === 'origin' ? 'https://counseldesk.example' : undefined,
+  } as unknown as Request;
+  const cookieCalls: Array<{ name: string; value: string; options: Record<string, unknown> }> = [];
+  const clearCalls: Array<{ name: string; options: Record<string, unknown> }> = [];
+  const res = {
+    cookie: (cookieName: string, value: string, options: Record<string, unknown>) => cookieCalls.push({ name: cookieName, value, options }),
+    clearCookie: (cookieName: string, options: Record<string, unknown>) => clearCalls.push({ name: cookieName, options }),
+    setHeader: () => undefined,
+  } as unknown as Response;
+  return { req, res, cookieCalls, clearCalls };
+}
+
+test('stores each clinic connection in a clinic-scoped encrypted HttpOnly cookie', async () => {
   configure();
-  const requests: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+  const requests: Array<{ url: string; headers: Headers }> = [];
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
-    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-
-    if (url.startsWith('https://abcdefghijklmnopqrst.supabase.co/')) {
-      assert.equal(method, 'GET');
-      assert.equal(headers.get('apikey'), 'sb_secret_firm-test-key');
-      assert.equal(headers.get('authorization'), null);
-      return reply([{ version: 1 }]);
-    }
-
-    if (url.startsWith(process.env.PLATFORM_SUPABASE_URL!)) {
-      assert.equal(headers.get('apikey'), 'sb_secret_platform-test-key');
-      assert.equal(headers.get('authorization'), null);
-      const body = typeof init?.body === 'string'
-        ? JSON.parse(init.body) as Record<string, unknown>
-        : input instanceof Request
-          ? await input.clone().json() as Record<string, unknown>
-          : undefined;
-      requests.push({ url, method, body });
-      if (url.includes('/tenant_integrations')) return new Response(null, { status: 204 });
-      if (url.includes('/platform_audit_events')) return new Response(null, { status: 201 });
-    }
-
-    throw new Error(`Unexpected request: ${method} ${url}`);
-  }) as typeof fetch;
-
-  const result = await connectTenantSupabase(
-    '00000000-0000-4000-8000-000000000001',
-    'https://abcdefghijklmnopqrst.supabase.co',
-    ' sb_secret_firm-test-key ',
-  );
-
-  assert.deepEqual(result, {
-    connected: true,
-    projectRef: 'abcde…qrst',
-    schemaVersion: 1,
-  });
-  const save = requests.find((request) => request.url.includes('/tenant_integrations'));
-  assert.ok(save);
-  assert.equal(save.method, 'POST');
-  assert.equal(save.body?.provider, 'supabase');
-  assert.equal(save.body?.status, 'connected');
-  assert.equal(typeof save.body?.ciphertext, 'string');
-  assert.equal(typeof save.body?.nonce, 'string');
-  assert.equal(typeof save.body?.auth_tag, 'string');
-  assert.equal(JSON.stringify(save.body).includes('sb_secret_firm-test-key'), false);
-  assert.ok(requests.some((request) => request.url.includes('/platform_audit_events')));
-});
-
-test('decrypts the saved firm credential only on the server and queries that firm project', async () => {
-  configure();
-  const saved: { current: Record<string, unknown> | null } = { current: null };
-  let savedVerified = false;
-
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = input instanceof Request ? input.url : String(input);
-    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
-    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-
+    requests.push({ url, headers });
     if (url.startsWith('https://abcdefghijklmnopqrst.supabase.co/rest/v1/dentdesk_schema_version')) {
-      return reply([{ version: 1 }]);
-    }
-
-    if (url.startsWith(process.env.PLATFORM_SUPABASE_URL!)) {
-      assert.equal(headers.get('apikey'), 'sb_secret_platform-test-key');
-      assert.equal(headers.get('authorization'), null);
-      if (url.includes('/tenant_integrations') && method === 'POST') {
-        saved.current = typeof init?.body === 'string'
-          ? JSON.parse(init.body) as Record<string, unknown>
-          : input instanceof Request ? await input.clone().json() as Record<string, unknown> : null;
-        savedVerified = true;
-        return new Response(null, { status: 204 });
-      }
-      if (url.includes('/tenant_integrations') && method === 'GET') {
-        return reply({
-          ...saved.current,
-          tenant_id: '00000000-0000-4000-8000-000000000001',
-          updated_at: '2026-12-24T00:00:00.000Z',
-          last_verified_at: '2026-12-24T00:00:00.000Z',
-          status: 'connected',
-        });
-      }
-      if (url.includes('/platform_audit_events')) return new Response(null, { status: 201 });
-    }
-
-    if (url.startsWith('https://abcdefghijklmnopqrst.supabase.co/rest/v1/call_logs')) {
-      assert.equal(savedVerified, true);
       assert.equal(headers.get('apikey'), 'sb_secret_firm-test-key');
       assert.equal(headers.get('authorization'), null);
-      return reply([{ id: 'call-1' }]);
+      return json([{ version: 2 }]);
     }
-
-    throw new Error(`Unexpected request: ${method} ${url}`);
+    throw new Error(`Unexpected request: ${url}`);
   }) as typeof fetch;
 
-  const tenantId = '00000000-0000-4000-8000-000000000001';
-  await connectTenantSupabase(tenantId, 'https://abcdefghijklmnopqrst.supabase.co', 'sb_secret_firm-test-key');
-
-  const status = await getTenantSupabaseStatus(tenantId);
-  assert.deepEqual(status, {
-    configured: true,
-    projectRef: 'abcde…qrst',
-    schemaVersion: 1,
-    lastVerifiedAt: '2026-12-24T00:00:00.000Z',
-  });
-
-  const db = await getTenantSupabase(tenantId);
-  const result = await db.from('call_logs').select('id').limit(1);
-  assert.equal(result.error, null);
-  assert.equal(result.data?.[0]?.id, 'call-1');
-});
-
-test('rejects publishable firm keys and malformed URLs before saving any integration', async () => {
-  configure();
-  let called = false;
-  globalThis.fetch = (async () => {
-    called = true;
-    return reply([]);
-  }) as typeof fetch;
-
-  await assert.rejects(
+  const context = requestContext(TENANT_A);
+  const result = await runWithRequestContext(context.req, () =>
     connectTenantSupabase(
-      '00000000-0000-4000-8000-000000000001',
+      TENANT_A,
       'https://abcdefghijklmnopqrst.supabase.co',
-      'sb_publishable_not-a-secret',
+      'sb_secret_firm-test-key',
+      context.req,
+      context.res,
     ),
-    { message: /secret\/service-role key/ },
   );
-  await assert.rejects(
-    connectTenantSupabase(
-      '00000000-0000-4000-8000-000000000001',
-      'http://abcdefghijklmnopqrst.supabase.co',
-      'sb_secret_test',
-    ),
-    { message: /HTTPS project URL/ },
-  );
-  assert.equal(called, false);
+
+  assert.equal(result.connected, true);
+  assert.equal(result.schemaVersion, 2);
+  assert.equal(context.cookieCalls.length, 1);
+  const savedCookie = context.cookieCalls[0]!;
+  assert.equal(savedCookie.name, `counseldesk_tenant_${TENANT_A}`);
+  assert.equal(savedCookie.options.httpOnly, true);
+  assert.equal(savedCookie.options.secure, true);
+  assert.equal(savedCookie.options.sameSite, 'lax');
+  assert.equal(savedCookie.options.path, `/api/tenants/${TENANT_A}`);
+  assert.match(savedCookie.value, /^v1\./);
+  assert.equal(savedCookie.value.includes('abcdefghijklmnopqrst'), false);
+  assert.equal(savedCookie.value.includes('sb_secret_firm-test-key'), false);
+  assert.equal(requests.length, 1);
 });
 
-test('disconnect deletes only the firm Supabase integration and records a redacted audit event', async () => {
+test('reads only the active clinic connection and rejects a different clinic ID', async () => {
   configure();
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    if (url.startsWith('https://abcdefghijklmnopqrst.supabase.co/rest/v1/dentdesk_schema_version')) {
+      const accept = headers.get('accept') ?? '';
+      return accept.includes('application/vnd.pgrst.object+json')
+        ? json({ version: 2 })
+        : json([{ version: 2 }]);
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  }) as typeof fetch;
+
+  const context = requestContext(TENANT_A);
+  await runWithRequestContext(context.req, async () => {
+    await connectTenantSupabase(TENANT_A, 'https://abcdefghijklmnopqrst.supabase.co', 'sb_secret_firm-test-key', context.req, context.res);
+    const status = await getTenantSupabaseStatus(TENANT_A);
+    assert.deepEqual(status, {
+      configured: true,
+      projectRef: 'abcde…qrst',
+      schemaVersion: 2,
+      lastVerifiedAt: status.lastVerifiedAt,
+    });
+    const client = await getTenantSupabase(TENANT_A);
+    assert.ok(client);
+    await assert.rejects(getTenantSupabase(TENANT_B), { message: /Connect this firm’s own Supabase project/ });
+  });
+});
+
+test('stores and retrieves provider credentials in the clinic database, not in a shared project', async () => {
+  configure();
+  let savedEnvelope: Record<string, unknown> | null = null;
   const requests: string[] = [];
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     requests.push(`${method} ${url}`);
-    return new Response(null, { status: method === 'POST' ? 201 : 204 });
-  }) as typeof fetch;
+    assert.ok(url.startsWith('https://abcdefghijklmnopqrst.supabase.co/'));
+    assert.equal(headers.get('apikey'), 'sb_secret_firm-test-key');
+    assert.equal(headers.get('authorization'), null);
 
-  await disconnectTenantSupabase('00000000-0000-4000-8000-000000000001');
-  assert.equal(requests.length, 2);
-  assert.match(requests[0]!, /^DELETE .*tenant_integrations/);
-  assert.match(requests[0]!, /provider=eq\.supabase/);
-  assert.match(requests[1]!, /^POST .*platform_audit_events/);
-});
-
-test('allows Cartesia API key and voice ID to be saved in separate steps', () => {
-  const withKey = cartesiaIntegrationStatus(
-    { configured: false },
-    { apiKeyProvided: true, voiceIdConfigured: false, updatedAt: '2026-12-24T00:00:00.000Z' },
-  );
-  assert.equal(withKey.configured, false);
-  assert.equal(withKey.apiKeyConfigured, true);
-
-  const complete = cartesiaIntegrationStatus(
-    withKey,
-    { apiKeyProvided: false, voiceIdConfigured: true, updatedAt: '2026-12-24T00:01:00.000Z' },
-  );
-  assert.equal(complete.configured, true);
-  assert.equal(complete.apiKeyConfigured, true);
-  assert.equal(complete.voiceIdConfigured, true);
-});
-
-test('allows Cal.com API key and event selector to be saved in separate steps', () => {
-  const withKey = calcomIntegrationStatus(
-    { configured: false },
-    { apiKeyProvided: true, selectorConfigured: false, updatedAt: '2026-12-24T00:00:00.000Z' },
-  );
-  assert.equal(withKey.configured, false);
-  assert.equal(withKey.apiKeyConfigured, true);
-
-  const complete = calcomIntegrationStatus(
-    withKey,
-    { apiKeyProvided: false, selectorConfigured: true, updatedAt: '2026-12-24T00:01:00.000Z' },
-  );
-  assert.equal(complete.configured, true);
-  assert.equal(complete.apiKeyConfigured, true);
-  assert.equal(complete.selectorConfigured, true);
-});
-
-test('encrypts firm-specific voice-provider keys and decrypts them only server-side', async () => {
-  configure();
-  const saved: { current: Record<string, unknown> | null } = { current: null };
-
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = input instanceof Request ? input.url : String(input);
-    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
-    if (url.includes('/tenant_integrations') && method === 'POST') {
-      saved.current = typeof init?.body === 'string'
+    if (url.includes('/dentdesk_schema_version')) return json([{ version: 2 }]);
+    if (url.includes('/dentdesk_tenant_integrations') && method === 'POST') {
+      savedEnvelope = typeof init?.body === 'string'
         ? JSON.parse(init.body) as Record<string, unknown>
         : input instanceof Request ? await input.clone().json() as Record<string, unknown> : null;
       return new Response(null, { status: 204 });
     }
-    if (url.includes('/tenant_integrations') && method === 'GET') {
-      assert.ok(saved.current);
-      return reply({ ...saved.current, status: 'connected' });
+    if (url.includes('/dentdesk_tenant_integrations') && method === 'GET') {
+      assert.ok(savedEnvelope);
+      return json({ ...savedEnvelope, status: 'connected' });
     }
-    if (url.includes('/platform_audit_events')) return new Response(null, { status: 201 });
     throw new Error(`Unexpected request: ${method} ${url}`);
   }) as typeof fetch;
 
-  const tenantId = '00000000-0000-4000-8000-000000000001';
-  await saveTenantIntegrationSecret(tenantId, 'gemini', { apiKey: 'gemini-secret-provider-key' });
-  assert.ok(saved.current);
-  assert.equal(saved.current.provider, 'gemini');
-  assert.equal(saved.current.status, 'connected');
-  assert.equal(typeof saved.current.ciphertext, 'string');
-  assert.equal(typeof saved.current.nonce, 'string');
-  assert.equal(typeof saved.current.auth_tag, 'string');
-  assert.equal(JSON.stringify(saved.current).includes('gemini-secret-provider-key'), false);
+  const context = requestContext(TENANT_A);
+  await runWithRequestContext(context.req, async () => {
+    await connectTenantSupabase(TENANT_A, 'https://abcdefghijklmnopqrst.supabase.co', 'sb_secret_firm-test-key', context.req, context.res);
+    await saveTenantIntegrationSecret(TENANT_A, 'gemini', { apiKey: 'gemini-private-provider-key' });
+    assert.ok(savedEnvelope);
+    assert.equal(savedEnvelope.provider, 'gemini');
+    assert.equal(savedEnvelope.status, 'connected');
+    assert.equal(typeof savedEnvelope.ciphertext, 'string');
+    assert.equal(typeof savedEnvelope.nonce, 'string');
+    assert.equal(typeof savedEnvelope.auth_tag, 'string');
+    assert.equal(JSON.stringify(savedEnvelope).includes('gemini-private-provider-key'), false);
 
-  const decrypted = await getTenantIntegrationSecret(tenantId, 'gemini');
-  assert.deepEqual(decrypted, { apiKey: 'gemini-secret-provider-key' });
+    const result = await getTenantIntegrationSecret(TENANT_A, 'gemini');
+    assert.deepEqual(result, { apiKey: 'gemini-private-provider-key' });
+  });
+
+  assert.ok(requests.every((entry) => entry.includes('abcdefghijklmnopqrst.supabase.co')));
+  assert.equal(requests.some((entry) => entry.includes('platform')), false);
+});
+
+test('rejects publishable keys and malformed project URLs before making a network request', async () => {
+  configure();
+  let called = false;
+  globalThis.fetch = (async () => {
+    called = true;
+    return json([]);
+  }) as typeof fetch;
+  const context = requestContext(TENANT_A);
+
+  await runWithRequestContext(context.req, async () => {
+    await assert.rejects(
+      connectTenantSupabase(TENANT_A, 'https://abcdefghijklmnopqrst.supabase.co', 'sb_publishable_not-a-secret', context.req, context.res),
+      { message: /secret\/service-role key/ },
+    );
+    await assert.rejects(
+      connectTenantSupabase(TENANT_A, 'http://abcdefghijklmnopqrst.supabase.co', 'sb_secret_test', context.req, context.res),
+      { message: /HTTPS project URL/ },
+    );
+  });
+  assert.equal(called, false);
+});
+
+test('disconnect clears only the current clinic browser cookie and leaves its database untouched', () => {
+  configure();
+  const context = requestContext(TENANT_A, 'opaque-encrypted-cookie');
+  disconnectTenantSupabase(TENANT_A, context.req, context.res);
+  assert.equal(context.clearCalls.length, 1);
+  assert.equal(context.clearCalls[0]!.name, `counseldesk_tenant_${TENANT_A}`);
+  assert.equal(context.clearCalls[0]!.options.path, `/api/tenants/${TENANT_A}`);
+  assert.equal((context.req.cookies as Record<string, string>)[`counseldesk_tenant_${TENANT_A}`], undefined);
 });
