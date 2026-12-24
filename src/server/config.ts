@@ -1,6 +1,5 @@
 import { hkdfSync, randomBytes } from 'node:crypto';
 import type { CookieOptions } from 'express';
-import { assertPlatformSupabaseConfig } from './integrations/platform-supabase.js';
 
 export const PORT = Number(process.env.PORT ?? process.env.API_PORT ?? 3000);
 export const SESSION_COOKIE = 'dentdesk_admin_session';
@@ -61,5 +60,4 @@ export function assertServerConfig(): void {
   }
   sessionSecretBytes();
   platformJwtSecretBytes();
-  assertPlatformSupabaseConfig();
 }
