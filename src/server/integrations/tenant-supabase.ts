@@ -275,7 +275,7 @@ export async function saveTenantIntegrationSecret(
   if (!SECRET_INTEGRATION_PROVIDERS.has(provider)) throw new HttpError(400, 'The requested provider integration is not supported.');
   const safeValues: Record<string, string> = {};
   for (const [key, value] of Object.entries(values)) {
-    if (!/^[a-z][a-zA-Z0-9_]{0,63}$/.test(key) || typeof value !== 'string' || value.length > 4096 || /[\\r\\n]/.test(value)) {
+    if (!/^[a-z][a-zA-Z0-9_]{0,63}$/.test(key) || typeof value !== 'string' || value.length > 4096 || /[\r\n]/.test(value)) {
       throw new HttpError(400, 'The provider integration contains an invalid credential field.');
     }
     if (value.trim()) safeValues[key] = value.trim();
