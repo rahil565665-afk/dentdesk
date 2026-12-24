@@ -15,8 +15,14 @@ function directoryEntry(company: Company): LocalDirectoryEntry {
     business_type: company.business_type,
     is_active: company.is_active,
     timezone: company.timezone,
-    receptionist_config: company.receptionist_config ?? {},
-    integration_status: (company as Company & { integration_status?: Record<string, unknown> }).integration_status ?? {},
+    receptionist_config: {
+      firm_name: company.name,
+      clinic_name: company.name,
+      practice_areas: Array.isArray(company.receptionist_config?.practice_areas) ? company.receptionist_config.practice_areas : [],
+      jurisdictions: Array.isArray(company.receptionist_config?.jurisdictions) ? company.receptionist_config.jurisdictions : [],
+      voice_output_mode: company.receptionist_config?.voice_output_mode === 'cartesia' ? 'cartesia' : 'native',
+    },
+    integration_status: {},
     created_at: company.created_at,
   };
 }
