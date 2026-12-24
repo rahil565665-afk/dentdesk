@@ -163,6 +163,20 @@ export async function savePlatformCompany(company: PlatformCompany): Promise<voi
   if (error) throw databaseFailure('save firm workspace settings', error);
 }
 
+export async function mergePlatformIntegrationStatus(
+  tenantId: string,
+  provider: string,
+  status: Record<string, unknown>,
+): Promise<void> {
+  const { data, error } = await getPlatformSupabase().rpc('merge_company_integration_status', {
+    p_tenant_id: tenantId,
+    p_provider: provider,
+    p_status: status,
+  });
+  if (error) throw databaseFailure('update provider integration status', error);
+  if (data !== true) throw new HttpError(404, 'Firm workspace not found.');
+}
+
 export async function writePlatformAuditEvent(
   tenantId: string,
   eventType: string,
