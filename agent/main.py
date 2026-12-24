@@ -628,7 +628,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
     async def request_human_transfer(params: FunctionCallParams) -> None:
         reason = _clean_text(params.arguments.get("reason", "Prospective client requested help from the firm"), "reason", max_len=250)
         call_log_state["escalated"] = True
-        await update_browser_call_log(
+        persisted = await update_browser_call_log(
             call_log_id,
             {
                 "transfer_requested": True,
@@ -636,10 +636,24 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                 "status": "transfer_requested",
             },
         )
-        await worker.rtvi.send_server_message(
-            {"type": "repair.escalation.requested", "tenantId": tenant_id, "reason": reason}
-        )
-        await params.result_callback({"ok": True, "message": "The browser escalation event was sent. No phone call was placed."})
+        await worker.rtvi.send_server_message({
+            "type": "repair.escalation.requested",
+            "reason": reason,
+            "requestRecorded": persisted,
+            "staffNotified": False,
+            "phoneTransferred": False,
+        })
+        await params.result_callback({
+            "ok": persisted,
+            "requestRecorded": persisted,
+            "staffNotified": False,
+            "phoneTransferred": False,
+            "message": (
+                "The handoff request was saved in this firm's call activity. No staff member was notified and no phone transfer occurred."
+                if persisted
+                else "The handoff request could not be confirmed in call activity. No staff member was notified and no phone transfer occurred."
+            ),
+        })
 
     async def finish_call(params: FunctionCallParams) -> None:
         """Request a graceful browser close after the spoken goodbye completes."""
