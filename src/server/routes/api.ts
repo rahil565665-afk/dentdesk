@@ -87,7 +87,7 @@ async function assertAgentBridge(req: Request): Promise<string> {
 
 const agentAppointmentSchema = z.object({
   bookingUid: z.string().trim().regex(/^[A-Za-z0-9_-]{6,128}$/),
-  status: z.enum(['accepted', 'pending', 'cancelled', 'rescheduled', 'rejected', 'unknown']),
+  status: z.enum(['accepted', 'pending', 'awaiting_host', 'cancelled', 'rescheduled', 'rejected', 'unknown']),
   startsAt: z.string().datetime({ offset: true }),
   endsAt: z.string().datetime({ offset: true }).nullable().optional(),
   appointmentType: z.string().trim().min(1).max(160),
@@ -145,7 +145,7 @@ apiRouter.patch('/agent/appointments/:bookingUid', asyncRoute(async (req, res) =
   const id = await assertAgentBridge(req);
   const bookingUid = typeof req.params.bookingUid === 'string' ? req.params.bookingUid : '';
   if (!/^[A-Za-z0-9_-]{6,128}$/.test(bookingUid)) throw new HttpError(400, 'Booking identifier is invalid.');
-  const input = parseBody(z.object({ status: z.enum(['accepted', 'pending', 'cancelled', 'rescheduled', 'rejected', 'unknown']) }).strict(), req.body);
+  const input = parseBody(z.object({ status: z.enum(['accepted', 'pending', 'awaiting_host', 'cancelled', 'rescheduled', 'rejected', 'unknown']) }).strict(), req.body);
   await updateAppointmentStatus(id, bookingUid, input.status);
   res.json({ ok: true });
 }));
