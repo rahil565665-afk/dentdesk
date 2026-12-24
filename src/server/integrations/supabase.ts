@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { AppUser, Company } from '../types.js';
 import type { ProviderIntegrationStatus } from './provider-status.js';
 import { getTenantSupabase } from './tenant-supabase.js';
-import { getPlatformCompany, getPlatformCompanyBySlug, getPlatformMembership, listPlatformCompanies, savePlatformCompany } from './platform-supabase.js';
+import { getPlatformCompany, getPlatformCompanyBySlug, getPlatformMembership, listPlatformCompanies, savePlatformCompany, updatePlatformCompany, type PlatformCompanyPatch } from './platform-supabase.js';
 
 export interface RenderCompanyFields {
   render_service_id?: string | null;
@@ -97,7 +97,9 @@ export async function updateCompany(tenantId: string, changes: Partial<Pick<Mana
       ? { ...current.receptionist_config, firm_name: changes.name, clinic_name: changes.name }
       : current.receptionist_config;
   const updated = { ...current, ...changes, receptionist_config: mergedConfig };
-  await savePlatformCompany(updated);
+  const patch: PlatformCompanyPatch = { ...changes };
+  if (incomingConfig || changes.name) patch.receptionist_config = mergedConfig;
+  await updatePlatformCompany(tenantId, patch);
   return updated;
 }
 
