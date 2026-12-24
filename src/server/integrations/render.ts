@@ -50,7 +50,10 @@ function repoDetails(): { repo: string; branch: string; region: string } {
   }
   const branch = process.env.RENDER_BRANCH?.trim() || 'main';
   if (!/^[A-Za-z0-9._/-]{1,120}$/.test(branch) || branch.includes('..')) throw new HttpError(503, 'The configured Render branch name is invalid.');
-  const region = process.env.RENDER_REGION?.trim() || 'singapore';
+  const region = process.env.RENDER_REGION?.trim() || 'ohio';
+  if (!['oregon', 'ohio', 'virginia', 'frankfurt', 'singapore'].includes(region)) {
+    throw new HttpError(503, 'RENDER_REGION must be one of oregon, ohio, virginia, frankfurt, or singapore.');
+  }
   if (!['frankfurt', 'oregon', 'ohio', 'singapore', 'virginia'].includes(region)) throw new HttpError(503, 'The configured Render region is invalid.');
   return { repo: `${url.origin}${repoPath}`, branch, region };
 }
