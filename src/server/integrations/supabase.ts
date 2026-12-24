@@ -65,7 +65,11 @@ export async function createCompany(input: {
   timezone: string;
   receptionistConfig: Record<string, unknown>;
 }): Promise<ManagedCompany> {
-  const result = await (await getTenantSupabase(input.id)).from('dentdesk_firm').insert({
+  const db = await getTenantSupabase(input.id);
+  const existing = await db.from('dentdesk_firm').select('id').limit(1);
+  if (existing.error) throw new HttpError(503, 'Could not inspect the clinic’s own Supabase project before creating its workspace.');
+  if ((existing.data ?? []).length) throw new HttpError(409, 'This Supabase project already has a clinic workspace. Use Connect existing clinic instead of creating a second clinic.');
+  const result = await db.from('dentdesk_firm').insert({
     id: input.id,
     slug: input.slug,
     name: input.name,
