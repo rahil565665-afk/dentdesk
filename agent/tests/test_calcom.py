@@ -155,6 +155,20 @@ class CalComClientTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(CalComError, "Attendee identity does not match"):
                 await self.client.require_attendee_identity("booking_123456", "caller@example.com")
 
+    async def test_active_calcom_statuses_are_accepted_case_insensitively(self):
+        for status in ("accepted", "ACCEPTED", "pending", "awaiting_host"):
+            payload = {
+                "status": "success",
+                "data": {
+                    "uid": "booking_123456",
+                    "status": status,
+                    "attendees": [{"email": "caller@example.com"}],
+                },
+            }
+            fake = FakeHttpClient([FakeResponse(200, payload)])
+            with patch("agent.calcom.httpx.AsyncClient", return_value=fake):
+                await self.client.require_attendee_identity("booking_123456", "caller@example.com")
+
     async def test_conflict_response_is_reported_as_slot_unavailable(self):
         fake = FakeHttpClient([FakeResponse(409, {"status": "error"})])
         with patch("agent.calcom.httpx.AsyncClient", return_value=fake):
