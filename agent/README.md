@@ -1,5 +1,7 @@
 # CounselDesk shared Pipecat voice runtime
 
+> **Production status — checked 24 December 2026:** The live Vercel Production deployment is still the previous release (commit `15ecef9bd2ad17b1ae8763f2adee98509bdbdfab`); PR #16 is not merged or deployed. This document describes the intended shared Vercel Python runtime after that cutover, not the currently running per-firm Render services.
+
 The Python/FastAPI service in agent/main.py is imported by api/voice.py and deployed as **one Vercel Python Function** alongside the Vite dashboard and Node API. Every firm shares this runtime. Firm onboarding stores configuration and encrypted credentials; it does not create a separate service or deployment.
 
 The pipeline streams browser microphone audio over Pipecat's protobuf WebSocket transport. Gemini handles conversation reasoning in both speech modes. Gemini mode uses Gemini speech recognition/output; Cartesia mode uses Cartesia Ink speech recognition and Cartesia Sonic speech output.
