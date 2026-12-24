@@ -26,6 +26,10 @@ app.post('/api/auth/login', (req, res, next) => { void login(req, res).catch(nex
 app.post('/api/auth/logout', (req, res, next) => { try { logout(req, res); } catch (error) { next(error); } });
 app.use('/api', (req, _res, next) => {
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && req.path !== '/auth/login' && req.path !== '/auth/logout') {
+    // Python's private server-to-server bridge has no browser Origin header.
+    // Its /agent/* handlers independently require a short-lived, tenant-bound
+    // HS256 bearer token. Every browser-facing write route still needs Origin.
+    if (req.path.startsWith('/agent/')) { next(); return; }
     try { assertTrustedOrigin(req); } catch (error) { next(error); return; }
   }
   next();
