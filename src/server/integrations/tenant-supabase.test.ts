@@ -149,6 +149,14 @@ test('verifies sb_secret keys as apikey and stores only an encrypted platform en
         headers: { 'content-type': 'application/json' },
       });
     }
+    if (/\/rest\/v1\/(call_logs|conversation_messages|receptionist_appointments)\?/.test(url)) {
+      assert.equal(headers.get('apikey'), tenantKey);
+      assert.equal(headers.get('authorization'), null);
+      return new Response('[]', {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
     assert.equal(headers.get('apikey'), platformKey);
     assert.match(url, /platformproject12345\.supabase\.co\/rest\/v1\/(tenant_integrations|platform_audit_events)/);
     assert.equal(body.includes(tenantKey), false);
@@ -179,7 +187,38 @@ test('verifies sb_secret keys as apikey and stores only an encrypted platform en
   assert.equal(result.connected, true);
   assert.equal(result.schemaVersion, 1);
   assert.equal(result.projectRef, 'abcde…qrst');
-  assert.equal(requests.length, 3);
+  assert.equal(requests.length, 6);
+});
+
+test('rejects a partially migrated firm schema before saving credentials', async () => {
+  configure();
+  let platformWrites = 0;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const headers = new Headers(init?.headers);
+    if (url.includes('/rest/v1/dentdesk_schema_version')) {
+      assert.equal(headers.get('apikey'), 'sb_secret_tenant-test-key');
+      return new Response('[{"version":1}]', { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.includes('/rest/v1/call_logs?') || url.includes('/rest/v1/conversation_messages?')) {
+      return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.includes('/rest/v1/receptionist_appointments?')) {
+      return new Response('{"code":"PGRST205","message":"table not found"}', { status: 404 });
+    }
+    platformWrites += 1;
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+
+  await assert.rejects(
+    connectTenantSupabase(
+      '00000000-0000-4000-8000-000000000001',
+      'https://abcdefghijklmnopqrst.supabase.co',
+      'sb_secret_tenant-test-key',
+    ),
+    { message: /missing or has an outdated receptionist_appointments table/ },
+  );
+  assert.equal(platformWrites, 0);
 });
 
 test('rejects a Supabase project with an invalid key without persisting anything', async () => {
