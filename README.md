@@ -99,8 +99,9 @@ Apply the platform migrations in order using the platform project's SQL Editor:
 1. `supabase/migrations/202610260001_initial_schema.sql`
 2. `supabase/migrations/202610270002_render_agents.sql`
 3. `supabase/migrations/202612230003_platform_integrations.sql`
+4. `supabase/migrations/202612240004_platform_metadata_only.sql`
 
-Then configure `PLATFORM_SUPABASE_URL` and `PLATFORM_SUPABASE_SECRET_KEY` as protected Vercel environment variables. The platform key must be a backend-only Supabase secret key (or legacy `service_role` key). The dashboard verifies the platform database on `/api/health`; a green health response includes a successful database query.
+The fourth migration refuses to drop any non-empty legacy call, transcript or appointment tables. If it aborts, export and migrate those records to the appropriate firm-owned Supabase projects before retrying. Then configure `PLATFORM_SUPABASE_URL` and `PLATFORM_SUPABASE_SECRET_KEY` as protected Vercel environment variables. The platform key must be a backend-only Supabase secret key (or legacy `service_role` key). The dashboard verifies the platform database on `/api/health`; a green health response includes a successful database query.
 
 The old Cloudflare Worker/D1 control plane is no longer used by the application. Do not configure a Worker URL, D1 binding or Worker service token. The old D1 account was not accessible through the connected Cloudflare account, so its data could not be transferred automatically. See [the platform migration guide](docs/per-agent-supabase-architecture.md#migration-and-production-rollout) for the exact row mapping and legacy encrypted-credential handling before switching production.
 
