@@ -101,7 +101,7 @@ Apply the platform migrations in order using the platform project's SQL Editor:
 
 Then configure `PLATFORM_SUPABASE_URL` and `PLATFORM_SUPABASE_SECRET_KEY` as protected Vercel environment variables. The platform key must be a backend-only Supabase secret key (or legacy `service_role` key). The dashboard verifies the platform database on `/api/health`; a green health response includes a successful database query.
 
-The old Cloudflare Worker/D1 control plane is no longer used by the application. Do not configure a Worker URL, D1 binding or Worker service token. If an older deployment has data in D1, export and migrate its firm metadata before retiring that database; the current connected Cloudflare account did not expose the previous Worker or D1 database for an automated data transfer.
+The old Cloudflare Worker/D1 control plane is no longer used by the application. Do not configure a Worker URL, D1 binding or Worker service token. The old D1 account was not accessible through the connected Cloudflare account, so its data could not be transferred automatically. See [the platform migration guide](docs/per-agent-supabase-architecture.md#migration-and-production-rollout) for the exact row mapping and legacy encrypted-credential handling before switching production.
 
 ## Firm Supabase setup
 
