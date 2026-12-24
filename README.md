@@ -1,6 +1,6 @@
 # CounselDesk — Legal Intake Assistant
 
-CounselDesk is a passcode-protected, multi-firm dashboard for configuring and testing a dedicated AI voice-intake assistant for each law firm. It is built with React, Express, Python/FastAPI, and Pipecat. The browser tester streams microphone audio over an authenticated WebSocket. Gemini handles conversation reasoning. Gemini voice mode uses Gemini speech recognition and speech output; Cartesia voice mode uses Cartesia Ink for speech recognition and Cartesia Sonic for speech output.
+CounselDesk is an administrator-only, passcode-protected multi-firm evaluation dashboard for configuring and testing a dedicated AI voice-intake assistant for each law firm. It currently uses one shared platform-admin passcode; individual firm-user accounts, invitations and tenant-scoped role enforcement are not implemented. It is built with React, Express, Python/FastAPI, and Pipecat. The browser tester streams microphone audio over an authenticated WebSocket. Gemini handles conversation reasoning. Gemini voice mode uses Gemini speech recognition and speech output; Cartesia voice mode uses Cartesia Ink for speech recognition and Cartesia Sonic for speech output.
 
 The application supports preliminary enquiry intake, firm-approved information and FAQs, practice-area and jurisdiction context, consultation scheduling, call activity, integration configuration, and a browser voice-test lab. Each firm receives an independent Render-hosted agent and its own Supabase project. Cal.com is an optional external consultation-calendar integration. Every firm has its own IANA timezone and weekly consultation hours.
 
@@ -46,6 +46,7 @@ Do not test this application with live confidential matter details until the law
 - **Cal.com:** optional external consultation calendar. Booking mutations require browser approval.
 - **Supabase:** one dedicated project per firm. Apply the firm schema migration in that firm's project.
 - **Platform Supabase:** dedicated platform-owned database for firm metadata, encrypted integration envelopes and redacted audit events. It is separate from each firm's operational database.
+- **Authentication limitation:** one shared platform-admin passcode currently grants access to all firms. Do not give it to firm clients or treat the app as a multi-user production SaaS until individual identity and tenant-scoped authorization are implemented.
 - **Render:** one Python/Pipecat web service per firm.
 - **Twilio:** credential fields may be retained for future work, but `TWILIO_ENABLED=false`. The app does not call Twilio, configure webhooks, provision phone numbers or transfer telephone calls.
 
@@ -58,7 +59,7 @@ Do not test this application with live confidential matter details until the law
 - A Render account/API key and permission for Render to clone the private GitHub repository.
 - A Gemini API key for conversation reasoning. Cartesia mode additionally requires a Cartesia API key and voice ID; Gemini mode uses Gemini for speech recognition and speech output. Cal.com is optional.
 
-Keep `DASHBOARD_ADMIN_PASSCODE`, signing secrets, Render API keys, platform Supabase secret keys, encryption keys, Gemini/Cartesia keys, and firm Supabase keys out of source control. Never put a secret in a browser-exposed `NEXT_PUBLIC_*` or `VITE_*` variable.
+Keep `DASHBOARD_ADMIN_PASSCODE`, signing secrets, Render API keys, platform Supabase secret keys, encryption keys, Gemini/Cartesia keys, and firm Supabase keys out of source control. The shared passcode is for a trusted platform operator only; it currently grants platform-wide access. Never put a secret in a browser-exposed `NEXT_PUBLIC_*` or `VITE_*` variable.
 
 ## Local dashboard setup
 
