@@ -164,10 +164,11 @@ test('recovers the original clinic ID from existing call records and creates onl
   );
   assert.equal(result.tenantId, TENANT_A);
   assert.equal(result.schemaVersion, 2);
-  assert.ok(insertedProfile);
-  assert.equal(insertedProfile.id, TENANT_A);
-  assert.equal(insertedProfile.name, 'Clinic abcdef');
-  assert.equal((insertedProfile.receptionist_config as Record<string, unknown>).profile_needs_setup, true);
+  const savedProfile = insertedProfile as unknown as Record<string, unknown>;
+  assert.ok(savedProfile);
+  assert.equal(savedProfile.id, TENANT_A);
+  assert.equal(savedProfile.name, 'Clinic abcdef');
+  assert.equal((savedProfile.receptionist_config as Record<string, unknown>).profile_needs_setup, true);
 });
 
 test('rejects a clinic project containing multiple workspace rows', async () => {
