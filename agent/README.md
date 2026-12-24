@@ -39,7 +39,7 @@ The local Vite server proxies `/api/voice` WebSocket traffic to port 10000. The 
 
 ## Clinic Supabase setup
 
-In each clinic's own Supabase SQL Editor, apply both migrations from `supabase/tenant-migrations/` in order. Enter that clinic's project URL and secret key in the dashboard. A different browser or device must reconnect each clinic independently; the local directory and encrypted connection cookies are not centrally synchronized.
+In each clinic's own Supabase SQL Editor, apply both migrations from `supabase/tenant-migrations/` in order. Enter that clinic's project URL and secret key in the dashboard. A different browser or device uses Connect existing clinic with the clinic's own project URL/key. The API finds the existing workspace row in that database and preserves the clinic ID; the local directory and encrypted connection cookies are not centrally synchronized.
 
 ## Tests
 
