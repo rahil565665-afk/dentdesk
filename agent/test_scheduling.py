@@ -49,9 +49,10 @@ class SchedulingTests(unittest.TestCase):
             "America/New_York",
             HOURS,
         ))
+        # 23:30 to 00:30 in New York crosses the local calendar day.
         self.assertFalse(slot_within_working_hours(
-            datetime(2026, 6, 1, 23, 30, tzinfo=timezone.utc),
-            datetime(2026, 6, 2, 0, 30, tzinfo=timezone.utc),
+            datetime(2026, 6, 2, 3, 30, tzinfo=timezone.utc),
+            datetime(2026, 6, 2, 4, 30, tzinfo=timezone.utc),
             "America/New_York",
             HOURS,
         ))

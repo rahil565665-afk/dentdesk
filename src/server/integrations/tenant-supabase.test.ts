@@ -49,7 +49,7 @@ test('verifies firm Supabase and stores only an encrypted envelope in Platform S
   configure();
   const requests: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = String(input);
+    const url = input instanceof Request ? input.url : String(input);
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
 
@@ -105,7 +105,7 @@ test('decrypts the saved firm credential only on the server and queries that fir
   let savedVerified = false;
 
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = String(input);
+    const url = input instanceof Request ? input.url : String(input);
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
 
@@ -193,7 +193,7 @@ test('disconnect deletes only the firm Supabase integration and records a redact
   configure();
   const requests: string[] = [];
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = String(input);
+    const url = input instanceof Request ? input.url : String(input);
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     requests.push(`${method} ${url}`);
     return new Response(null, { status: method === 'POST' ? 201 : 204 });

@@ -41,6 +41,10 @@ test('rejects unsafe platform Supabase URLs and publishable API keys', () => {
   assert.throws(assertPlatformSupabaseConfig, { message: /server-side Supabase secret\/service-role key/ });
 });
 
+function requestUrl(input: string | URL | Request): string {
+  return input instanceof Request ? input.url : String(input);
+}
+
 test('uses the platform Supabase secret key as apikey without a Bearer header', async () => {
   configure();
   let called = false;

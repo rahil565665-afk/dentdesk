@@ -448,10 +448,10 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                 await params.result_callback({"ok": False, "message": "Booking was not approved in the browser."})
                 return
             latest_slot = await find_bookable_slot(start)
-            if latest_slot is None:
+            if latest_slot != slot:
                 await params.result_callback({
                     "ok": False,
-                    "message": "That consultation time is no longer available. Nothing was booked; check live availability again.",
+                    "message": "That consultation time changed or is no longer available. Nothing was booked; check live availability again.",
                 })
                 return
             result = await booking_client.create_booking(name=name, email=email, start=start, time_zone=zone_name)
@@ -523,10 +523,10 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                 return
             await require_cal().require_attendee_identity(uid, email)
             latest_slot = await find_bookable_slot(start, booking_uid_to_reschedule=uid)
-            if latest_slot is None:
+            if latest_slot != slot:
                 await params.result_callback({
                     "ok": False,
-                    "message": "That consultation time is no longer available. Nothing was rescheduled; check live availability again.",
+                    "message": "That consultation time changed or is no longer available. Nothing was rescheduled; check live availability again.",
                 })
                 return
             result = await require_cal().reschedule_booking(uid, email=email, new_start=start)
