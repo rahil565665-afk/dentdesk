@@ -18,14 +18,14 @@
 
 - [ ] Apply all Platform Supabase migrations in the dedicated central project.
 - [ ] Configure the required Production-only Vercel environment variables.
-- [ ] Preserve the existing encryption key exactly; verify that existing credential envelopes can be decrypted.
-- [ ] Recover/import existing firms and memberships from the previous registry backup before retiring it.
+- [ ] Preserve the existing encryption key exactly for the new registry; old credential envelopes were not recoverable for decryption/import.
+- [x] Attempted registry recovery through the connected Cloudflare account: zero D1 databases and zero Worker scripts were visible. Existing tenant/membership/integration rows could not be migrated; recreate firms and re-enter credentials after cutover.
 - [ ] Re-enter provider keys that are not recoverable from the old per-firm runtime.
 - [ ] Run two-firm isolation tests with distinct Supabase projects.
 - [ ] Run live Gemini voice tests and Cartesia tests if enabled.
 - [ ] Validate microphone permissions, interruptions, disconnect behavior and the Hobby five-minute session limit.
 - [ ] Validate Cal.com availability, booking, rescheduling and cancellation using test calendars.
-- [ ] Confirm only one Production deployment is triggered after code/CI and configuration are ready.
+- [ ] After registry setup and smoke tests, trigger one new Production deployment; do not use the canceled build as a release.
 - [ ] Complete privacy, security, legal and load reviews before enabling real client-facing call operations.
 
 ## Known limits
