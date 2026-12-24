@@ -48,6 +48,19 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
             self.assertEqual(_voice_claims_from_token(token, TENANT_A), ("cartesia", "v1.abc.def.ghi"))
             self.assertIsNone(_voice_claims_from_token(token, TENANT_B))
             self.assertIsNone(_voice_claims_from_token("not-a-token", TENANT_A))
+            invalid_connection = jwt.encode(
+                {
+                    "tenantId": TENANT_A,
+                    "purpose": "voice",
+                    "voiceOutputMode": "native",
+                    "tenantConnection": "plaintext-secret",
+                    "iat": int(time.time()),
+                    "exp": int(time.time()) + 90,
+                },
+                key,
+                algorithm="HS256",
+            )
+            self.assertIsNone(_voice_claims_from_token(invalid_connection, TENANT_A))
 
     def test_firm_provider_credentials_are_returned_only_in_the_agent_config_object(self):
         row = {
