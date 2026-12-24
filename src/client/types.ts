@@ -3,6 +3,9 @@ export interface Company {
   slug: string;
   name: string;
   agentUrl?: string;
+  connectionStatus?: 'connected' | 'disconnected';
+  created_at?: string;
+  integration_status?: Record<string, unknown>;
   business_type: string;
   is_active: boolean;
   timezone: string;
