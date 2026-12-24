@@ -152,7 +152,7 @@ export async function discoverExistingTenantWorkspace(
 }
 
 async function verifyFirmProject(url: string, secretKey: string): Promise<number> {
-  let response: Response;
+  let response: globalThis.Response;
   try {
     response = await fetch(`${url}/rest/v1/dentdesk_schema_version?select=version&order=version.desc&limit=1`, {
       // New sb_secret_* keys are API keys, not JWTs. Send them only in apikey.
