@@ -1,41 +1,86 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
+import type { Request, Response } from 'express';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { HttpError } from '../http.js';
-import { getPlatformSupabase, recordPlatformAuditEvent } from './platform-supabase.js';
+import { sessionSigningKey } from '../config.js';
+import { currentRequest } from '../request-context.js';
 import { createServerSupabaseClient } from './supabase-server-client.js';
 
-type StoredIntegration = {
-  ciphertext: string;
-  nonce: string;
-  auth_tag: string;
-  key_version: number;
-  masked_project_ref: string;
-  schema_version: number;
-  status: string;
-  updated_at?: string;
-  last_verified_at?: string;
+type TenantConnection = {
+  tenantId: string;
+  url: string;
+  secretKey: string;
+  projectRef: string;
+  schemaVersion: number;
+  verifiedAt: string;
 };
+type CachedClient = { cookieFingerprint: string; client: SupabaseClient; connection: TenantConnection };
 
-const clients = new Map<string, { version: string; client: SupabaseClient }>();
+const clients = new Map<string, CachedClient>();
+const SECRET_INTEGRATION_PROVIDERS = new Set(['gemini', 'cartesia', 'calcom', 'twilio']);
+const COOKIE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-function platformStoreFailure(operation: string, error: { code?: string; message?: string }): HttpError {
-  console.error('[platform-db] tenant integration operation failed', {
-    operation,
-    code: error.code ?? 'unknown',
-  });
-  if (error.code === '42P01' || error.code === 'PGRST205') {
-    return new HttpError(
-      503,
-      'The platform database is missing the tenant_integrations table. Apply the latest platform Supabase migration before connecting firm data.',
-    );
-  }
-  return new HttpError(
-    503,
-    `The platform database could not ${operation}. Check the platform Supabase credentials and migration status.`,
-  );
+export function tenantConnectionCookieName(tenantId: string): string {
+  if (!UUID_RE.test(tenantId)) throw new HttpError(400, 'Firm identifier is invalid.');
+  return `counseldesk_tenant_${tenantId.toLowerCase()}`;
 }
 
-function encryptionKey(): Buffer {
+function secureRequest(req?: Request): boolean {
+  return Boolean(req?.get('origin')?.startsWith('https://') || process.env.APP_PUBLIC_URL?.startsWith('https://') || process.env.VERCEL_URL);
+}
+
+function cookieKey(tenantId: string): Buffer {
+  return Buffer.from(hkdfSync(
+    'sha256',
+    sessionSigningKey(),
+    Buffer.from(tenantId.toLowerCase(), 'utf8'),
+    Buffer.from('counseldesk-tenant-connection-cookie-v1', 'utf8'),
+    32,
+  ));
+}
+
+function encryptConnection(connection: TenantConnection): string {
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', cookieKey(connection.tenantId), nonce);
+  cipher.setAAD(Buffer.from(`tenant:${connection.tenantId.toLowerCase()}`, 'utf8'));
+  const ciphertext = Buffer.concat([
+    cipher.update(JSON.stringify(connection), 'utf8'),
+    cipher.final(),
+  ]);
+  return [
+    'v1',
+    nonce.toString('base64url'),
+    ciphertext.toString('base64url'),
+    cipher.getAuthTag().toString('base64url'),
+  ].join('.');
+}
+
+function decryptConnection(tenantId: string, encoded: string): TenantConnection {
+  try {
+    const [version, nonceValue, ciphertextValue, authTagValue, ...extra] = encoded.split('.');
+    if (version !== 'v1' || !nonceValue || !ciphertextValue || !authTagValue || extra.length) throw new Error('format');
+    const nonce = Buffer.from(nonceValue, 'base64url');
+    const ciphertext = Buffer.from(ciphertextValue, 'base64url');
+    const decipher = createDecipheriv('aes-256-gcm', cookieKey(tenantId), nonce);
+    decipher.setAAD(Buffer.from(`tenant:${tenantId.toLowerCase()}`, 'utf8'));
+    decipher.setAuthTag(Buffer.from(authTagValue, 'base64url'));
+    const parsed = JSON.parse(Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8')) as TenantConnection;
+    if (
+      parsed.tenantId?.toLowerCase() !== tenantId.toLowerCase() ||
+      typeof parsed.url !== 'string' ||
+      typeof parsed.secretKey !== 'string' ||
+      typeof parsed.projectRef !== 'string' ||
+      !Number.isInteger(parsed.schemaVersion) ||
+      parsed.schemaVersion < 2
+    ) throw new Error('claims');
+    return parsed;
+  } catch {
+    throw new HttpError(401, 'This firm’s Supabase connection is unavailable or expired. Reconnect the firm’s own Supabase project.');
+  }
+}
+
+function credentialEncryptionKey(): Buffer {
   const value = process.env.TENANT_CREDENTIAL_ENCRYPTION_KEY?.trim() ?? '';
   if (!/^[0-9a-f]{64}$/i.test(value)) {
     throw new HttpError(503, 'TENANT_CREDENTIAL_ENCRYPTION_KEY must be configured as 64 hexadecimal characters.');
@@ -43,9 +88,9 @@ function encryptionKey(): Buffer {
   return Buffer.from(value, 'hex');
 }
 
-function encrypt(value: string): { ciphertext: string; nonce: string; authTag: string; keyVersion: number } {
+function encryptSecret(value: string): { ciphertext: string; nonce: string; authTag: string; keyVersion: number } {
   const nonce = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', encryptionKey(), nonce);
+  const cipher = createCipheriv('aes-256-gcm', credentialEncryptionKey(), nonce);
   const ciphertext = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
   return {
     ciphertext: ciphertext.toString('base64url'),
@@ -55,37 +100,24 @@ function encrypt(value: string): { ciphertext: string; nonce: string; authTag: s
   };
 }
 
-function decrypt(row: { ciphertext: string; nonce: string; authTag: string }): string {
+function decryptSecret(row: { ciphertext: string; nonce: string; authTag: string }): string {
   try {
-    const decipher = createDecipheriv('aes-256-gcm', encryptionKey(), Buffer.from(row.nonce, 'base64url'));
+    const decipher = createDecipheriv('aes-256-gcm', credentialEncryptionKey(), Buffer.from(row.nonce, 'base64url'));
     decipher.setAuthTag(Buffer.from(row.authTag, 'base64url'));
     return Buffer.concat([
       decipher.update(Buffer.from(row.ciphertext, 'base64url')),
       decipher.final(),
     ]).toString('utf8');
   } catch {
-    throw new HttpError(503, 'The saved firm Supabase connection cannot be decrypted. Check the credential encryption key.');
+    throw new HttpError(503, 'The saved provider credential cannot be decrypted. Check TENANT_CREDENTIAL_ENCRYPTION_KEY.');
   }
 }
 
 export function validateSupabaseUrl(raw: string): { url: string; projectRef: string } {
   let parsed: URL;
-  try {
-    parsed = new URL(raw.trim());
-  } catch {
-    throw new HttpError(400, 'Enter a valid Supabase project URL.');
-  }
-  const match = /^([a-z0-9]{20})\.supabase\.co$/i.exec(parsed.hostname);
-  if (
-    parsed.protocol !== 'https:' ||
-    !match ||
-    parsed.port ||
-    parsed.username ||
-    parsed.password ||
-    parsed.pathname !== '/' ||
-    parsed.search ||
-    parsed.hash
-  ) {
+  try { parsed = new URL(raw.trim()); } catch { throw new HttpError(400, 'Enter a valid Supabase project URL.'); }
+  const match = /^([a-z0-9]{20})\\.supabase\\.co$/i.exec(parsed.hostname);
+  if (parsed.protocol !== 'https:' || !match || parsed.port || parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) {
     throw new HttpError(400, 'Use the HTTPS project URL from Supabase (https://your-project-ref.supabase.co).');
   }
   return { url: parsed.origin, projectRef: match[1]!.toLowerCase() };
@@ -94,9 +126,8 @@ export function validateSupabaseUrl(raw: string): { url: string; projectRef: str
 async function verifyFirmProject(url: string, secretKey: string): Promise<number> {
   let response: Response;
   try {
-    response = await fetch(`${url}/rest/v1/dentdesk_schema_version?select=version&limit=1`, {
-      // Current sb_secret_* keys are not JWTs. The API key belongs only in apikey;
-      // legacy service_role JWT keys are also accepted as the apikey value.
+    response = await fetch(`${url}/rest/v1/dentdesk_schema_version?select=version&order=version.desc&limit=1`, {
+      // New sb_secret_* keys are API keys, not JWTs. Send them only in apikey.
       headers: { apikey: secretKey, accept: 'application/json' },
       signal: AbortSignal.timeout(8000),
       redirect: 'error',
@@ -104,22 +135,20 @@ async function verifyFirmProject(url: string, secretKey: string): Promise<number
   } catch {
     throw new HttpError(503, 'Could not reach this firm Supabase project. Check the project URL and network access, then retry.');
   }
-
   if (!response.ok) {
     if (response.status === 401 || response.status === 403) {
-      throw new HttpError(400, 'Supabase rejected this key. Use the project secret key (sb_secret_*) or legacy service_role key, not the publishable/anon key.');
+      throw new HttpError(400, 'Supabase rejected this key. Use the project secret key (sb_secret_*) or legacy service_role key, not a publishable/anon key.');
     }
     if (response.status === 404) {
-      throw new HttpError(400, 'The DentDesk schema-version endpoint was not found. Apply the firm database migration, then retry.');
+      throw new HttpError(400, 'The firm database is missing the CounselDesk workspace migration. Apply both tenant migrations, then reconnect.');
     }
-    throw new HttpError(502, `Firm Supabase project verification failed with HTTP ${response.status}. Check the project URL, key and migration.`);
+    throw new HttpError(502, `Firm Supabase project verification failed with HTTP ${response.status}. Check its URL, key and migrations.`);
   }
-
   const rows: unknown = await response.json().catch(() => null);
   const row = Array.isArray(rows) ? rows[0] as Record<string, unknown> | undefined : undefined;
   const version = Number(row?.version);
-  if (!Number.isInteger(version) || version < 1) {
-    throw new HttpError(400, 'The firm DentDesk schema version is missing or invalid. Apply the current firm database migration.');
+  if (!Number.isInteger(version) || version < 2) {
+    throw new HttpError(400, 'Apply supabase/tenant-migrations/0002_dentdesk_workspace_and_integrations.sql in this firm’s project, then reconnect.');
   }
   return version;
 }
@@ -128,52 +157,61 @@ export async function connectTenantSupabase(
   tenantId: string,
   rawUrl: string,
   rawKey: string,
-): Promise<{ connected: boolean; projectRef: string; schemaVersion: number }> {
+  req: Request,
+  res: Response,
+): Promise<{ connected: boolean; projectRef: string; schemaVersion: number; lastVerifiedAt: string }> {
   const secretKey = rawKey.trim();
-  if (!secretKey || secretKey.length > 4096 || /[\r\n]/.test(secretKey) || secretKey.startsWith('sb_publishable_')) {
+  if (!secretKey || secretKey.length > 3000 || /[\\r\\n]/.test(secretKey) || secretKey.startsWith('sb_publishable_')) {
     throw new HttpError(400, 'Enter a Supabase project secret/service-role key, not a publishable or anon key.');
   }
-
   const { url, projectRef } = validateSupabaseUrl(rawUrl);
   const schemaVersion = await verifyFirmProject(url, secretKey);
-  const envelope = encrypt(JSON.stringify({ url, secretKey }));
-  const now = new Date().toISOString();
-  const result = await getPlatformSupabase().from('tenant_integrations').upsert({
-    tenant_id: tenantId,
-    provider: 'supabase',
-    status: 'connected',
-    ciphertext: envelope.ciphertext,
-    nonce: envelope.nonce,
-    auth_tag: envelope.authTag,
-    key_version: envelope.keyVersion,
-    masked_project_ref: `${projectRef.slice(0, 5)}…${projectRef.slice(-4)}`,
-    schema_version: schemaVersion,
-    last_verified_at: now,
-    updated_at: now,
-  }, { onConflict: 'tenant_id,provider' });
-  if (result.error) throw platformStoreFailure('save the encrypted firm Supabase connection', result.error);
+  const verifiedAt = new Date().toISOString();
+  const connection: TenantConnection = { tenantId, url, secretKey, projectRef, schemaVersion, verifiedAt };
+  const cookieValue = encryptConnection(connection);
+  if (Buffer.byteLength(cookieValue, 'utf8') > 3600) {
+    throw new HttpError(400, 'This Supabase key is too large to store safely in a browser connection cookie.');
+  }
 
-  clients.delete(tenantId);
-  await recordPlatformAuditEvent(tenantId, 'firm_supabase_connected', {
-    projectRef: `${projectRef.slice(0, 5)}…${projectRef.slice(-4)}`,
-    schemaVersion,
+  const name = tenantConnectionCookieName(tenantId);
+  res.cookie(name, cookieValue, {
+    httpOnly: true,
+    secure: secureRequest(req),
+    sameSite: 'lax',
+    path: '/',
+    maxAge: COOKIE_MAX_AGE_MS,
   });
+  // Make the newly issued connection available to other operations in this request.
+  req.cookies = { ...(req.cookies ?? {}), [name]: cookieValue };
+  const client = createServerSupabaseClient(url, secretKey);
+  clients.set(tenantId, {
+    cookieFingerprint: createHash('sha256').update(cookieValue).digest('hex'),
+    client,
+    connection,
+  });
+  res.setHeader('Cache-Control', 'no-store');
   return {
     connected: true,
     projectRef: `${projectRef.slice(0, 5)}…${projectRef.slice(-4)}`,
     schemaVersion,
+    lastVerifiedAt: verifiedAt,
   };
 }
 
-export async function disconnectTenantSupabase(tenantId: string): Promise<void> {
-  const result = await getPlatformSupabase()
-    .from('tenant_integrations')
-    .delete()
-    .eq('tenant_id', tenantId)
-    .eq('provider', 'supabase');
-  if (result.error) throw platformStoreFailure('disconnect the firm Supabase project', result.error);
-  clients.delete(tenantId);
-  await recordPlatformAuditEvent(tenantId, 'firm_supabase_disconnected');
+export async function getTenantSupabase(tenantId: string): Promise<SupabaseClient> {
+  const req = currentRequest();
+  const cookieValue = req?.cookies?.[tenantConnectionCookieName(tenantId)];
+  if (!cookieValue || typeof cookieValue !== 'string') {
+    throw new HttpError(409, 'Connect this firm’s own Supabase project in Provider Connections before using this workspace.');
+  }
+  const fingerprint = createHash('sha256').update(cookieValue).digest('hex');
+  const cached = clients.get(tenantId);
+  if (cached?.cookieFingerprint === fingerprint) return cached.client;
+
+  const connection = decryptConnection(tenantId, cookieValue);
+  const client = createServerSupabaseClient(connection.url, connection.secretKey);
+  clients.set(tenantId, { cookieFingerprint: fingerprint, client, connection });
+  return client;
 }
 
 export async function getTenantSupabaseStatus(tenantId: string): Promise<{
@@ -182,129 +220,90 @@ export async function getTenantSupabaseStatus(tenantId: string): Promise<{
   schemaVersion?: number;
   lastVerifiedAt?: string;
 }> {
-  const result = await getPlatformSupabase()
-    .from('tenant_integrations')
-    .select('status,masked_project_ref,schema_version,last_verified_at')
-    .eq('tenant_id', tenantId)
-    .eq('provider', 'supabase')
-    .maybeSingle();
-  if (result.error) throw platformStoreFailure('read the firm Supabase connection status', result.error);
-  const row = result.data as Record<string, unknown> | null;
-  if (!row || row.status !== 'connected') return { configured: false };
+  const req = currentRequest();
+  const cookieValue = req?.cookies?.[tenantConnectionCookieName(tenantId)];
+  if (!cookieValue || typeof cookieValue !== 'string') return { configured: false };
+  const connection = decryptConnection(tenantId, cookieValue);
   return {
     configured: true,
-    projectRef: String(row.masked_project_ref ?? ''),
-    schemaVersion: Number(row.schema_version ?? 0),
-    lastVerifiedAt: typeof row.last_verified_at === 'string' ? row.last_verified_at : undefined,
+    projectRef: `${connection.projectRef.slice(0, 5)}…${connection.projectRef.slice(-4)}`,
+    schemaVersion: connection.schemaVersion,
+    lastVerifiedAt: connection.verifiedAt,
   };
 }
 
-export async function getTenantSupabase(tenantId: string): Promise<SupabaseClient> {
-  const result = await getPlatformSupabase()
-    .from('tenant_integrations')
-    .select('ciphertext,nonce,auth_tag,key_version,masked_project_ref,schema_version,status,updated_at,last_verified_at')
-    .eq('tenant_id', tenantId)
-    .eq('provider', 'supabase')
-    .maybeSingle();
-  if (result.error) throw platformStoreFailure('load the firm Supabase connection', result.error);
-
-  const row = result.data as StoredIntegration | null;
-  if (!row || row.status !== 'connected') {
-    throw new HttpError(409, 'Connect and verify this firm’s Supabase project before using call and consultation records.');
-  }
-
-  const version = `${row.key_version}:${row.updated_at ?? row.last_verified_at ?? ''}`;
-  const cached = clients.get(tenantId);
-  if (cached?.version === version) return cached.client;
-
-  const config = JSON.parse(decrypt({
-    ciphertext: row.ciphertext,
-    nonce: row.nonce,
-    authTag: row.auth_tag,
-  })) as { url: string; secretKey: string };
-  const client = createServerSupabaseClient(config.url, config.secretKey);
-  clients.set(tenantId, { version, client });
-  return client;
-}
-
-export function invalidateTenantSupabase(tenantId: string): void {
+export function disconnectTenantSupabase(tenantId: string, req: Request, res: Response): void {
+  const name = tenantConnectionCookieName(tenantId);
+  res.clearCookie(name, {
+    httpOnly: true,
+    secure: secureRequest(req),
+    sameSite: 'lax',
+    path: '/',
+  });
+  if (req.cookies) delete req.cookies[name];
   clients.delete(tenantId);
 }
 
-
-const SECRET_INTEGRATION_PROVIDERS = new Set(['gemini', 'cartesia', 'calcom', 'twilio']);
-
-/** Store provider credentials as AES-256-GCM envelopes in the private platform database. */
 export async function saveTenantIntegrationSecret(
   tenantId: string,
   provider: string,
   values: Record<string, string>,
 ): Promise<void> {
-  if (!SECRET_INTEGRATION_PROVIDERS.has(provider)) {
-    throw new HttpError(400, 'The requested provider integration is not supported.');
-  }
+  if (!SECRET_INTEGRATION_PROVIDERS.has(provider)) throw new HttpError(400, 'The requested provider integration is not supported.');
   const safeValues: Record<string, string> = {};
   for (const [key, value] of Object.entries(values)) {
-    if (!/^[a-z][a-zA-Z0-9_]{0,63}$/.test(key) || typeof value !== 'string' || value.length > 4096 || /[\r\n]/.test(value)) {
+    if (!/^[a-z][a-zA-Z0-9_]{0,63}$/.test(key) || typeof value !== 'string' || value.length > 4096 || /[\\r\\n]/.test(value)) {
       throw new HttpError(400, 'The provider integration contains an invalid credential field.');
     }
     if (value.trim()) safeValues[key] = value.trim();
   }
   if (!Object.keys(safeValues).length) return;
-  const envelope = encrypt(JSON.stringify(safeValues));
+  const envelope = encryptSecret(JSON.stringify(safeValues));
   const now = new Date().toISOString();
-  const result = await getPlatformSupabase().from('tenant_integrations').upsert({
-    tenant_id: tenantId,
+  const result = await (await getTenantSupabase(tenantId)).from('dentdesk_tenant_integrations').upsert({
     provider,
     status: 'connected',
     ciphertext: envelope.ciphertext,
     nonce: envelope.nonce,
     auth_tag: envelope.authTag,
     key_version: envelope.keyVersion,
-    masked_project_ref: null,
-    schema_version: null,
     last_verified_at: now,
     updated_at: now,
-  }, { onConflict: 'tenant_id,provider' });
-  if (result.error) throw platformStoreFailure('save the encrypted provider integration', result.error);
-  await recordPlatformAuditEvent(tenantId, 'provider_integration_updated', { provider });
+  }, { onConflict: 'provider' });
+  if (result.error) {
+    console.error('[tenant-db] provider credential write failed', { provider, code: result.error.code ?? 'unknown' });
+    throw new HttpError(503, 'Could not save this provider credential in the firm’s own Supabase project.');
+  }
 }
 
-/** Decrypt one firm/provider credential envelope for a trusted server-side voice request only. */
 export async function getTenantIntegrationSecret(
   tenantId: string,
   provider: string,
 ): Promise<Record<string, string> | null> {
   if (!SECRET_INTEGRATION_PROVIDERS.has(provider)) return null;
-  const result = await getPlatformSupabase()
-    .from('tenant_integrations')
+  const result = await (await getTenantSupabase(tenantId))
+    .from('dentdesk_tenant_integrations')
     .select('ciphertext,nonce,auth_tag,status')
-    .eq('tenant_id', tenantId)
     .eq('provider', provider)
     .maybeSingle();
-  if (result.error) throw platformStoreFailure('load the encrypted provider integration', result.error);
+  if (result.error) throw new HttpError(503, 'Could not load this provider connection from the firm’s own Supabase project.');
   const row = result.data as { ciphertext?: string; nonce?: string; auth_tag?: string; status?: string } | null;
   if (!row || row.status !== 'connected' || !row.ciphertext || !row.nonce || !row.auth_tag) return null;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(decrypt({ ciphertext: row.ciphertext, nonce: row.nonce, authTag: row.auth_tag }));
+    parsed = JSON.parse(decryptSecret({ ciphertext: row.ciphertext, nonce: row.nonce, authTag: row.auth_tag }));
   } catch {
-    throw new HttpError(503, 'The saved provider integration cannot be decrypted. Check the credential encryption key.');
+    throw new HttpError(503, 'The saved provider credential cannot be decrypted. Check TENANT_CREDENTIAL_ENCRYPTION_KEY.');
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new HttpError(503, 'The saved provider integration is invalid.');
-  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new HttpError(503, 'The saved provider integration is invalid.');
   return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
 }
 
-/** Delete a firm/provider envelope without affecting its operational call history. */
 export async function deleteTenantIntegrationSecret(tenantId: string, provider: string): Promise<void> {
   if (!SECRET_INTEGRATION_PROVIDERS.has(provider)) return;
-  const result = await getPlatformSupabase()
-    .from('tenant_integrations')
+  const result = await (await getTenantSupabase(tenantId))
+    .from('dentdesk_tenant_integrations')
     .delete()
-    .eq('tenant_id', tenantId)
     .eq('provider', provider);
-  if (result.error) throw platformStoreFailure('remove the encrypted provider integration', result.error);
-  await recordPlatformAuditEvent(tenantId, 'provider_integration_removed', { provider });
+  if (result.error) throw new HttpError(503, 'Could not remove this provider connection from the firm’s own Supabase project.');
 }
