@@ -1,8 +1,10 @@
 """Tenant-scoped data bridge for the shared Vercel-hosted Pipecat voice runtime.
 
-The shared runtime never receives the central Supabase secret key. Each active
-WebSocket request uses task-local tenant context and a short-lived HS256 token
-so it can call only the matching dashboard bridge endpoints.
+Each clinic has its own Supabase project. The shared Python runtime receives
+only the selected clinic's opaque encrypted browser connection cookie and
+forwards it to the Node API bridge; it never receives a plaintext Supabase URL
+or key. Task-local context and a short-lived HS256 token bind requests to one
+clinic.
 """
 
 from __future__ import annotations
