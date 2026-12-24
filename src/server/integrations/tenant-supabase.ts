@@ -132,7 +132,7 @@ export async function discoverExistingTenantWorkspace(
   rawKey: string,
 ): Promise<{ tenantId: string; projectRef: string; schemaVersion: number }> {
   const secretKey = rawKey.trim();
-  if (!secretKey || secretKey.length > 3000 || /[\\r\\n]/.test(secretKey) || secretKey.startsWith('sb_publishable_')) {
+  if (!secretKey || secretKey.length > 3000 || /[\r\n]/.test(secretKey) || secretKey.startsWith('sb_publishable_')) {
     throw new HttpError(400, 'Enter a Supabase project secret/service-role key, not a publishable or anon key.');
   }
   const { url, projectRef } = validateSupabaseUrl(rawUrl);
