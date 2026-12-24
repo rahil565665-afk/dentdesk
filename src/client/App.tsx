@@ -400,7 +400,7 @@ function CallActivity({ tenant }: { tenant: Company }) {
   const [rows, setRows] = useState<any[]>([]);
   const [error, setError] = useState('');
   useEffect(() => { void api.calls(tenant.id).then(setRows).catch((cause) => setError(cause.message)); }, [tenant.id]);
-  return <><div className="panel call-list-panel"><div className="panel-head"><div><div className="eyebrow">CALL HISTORY</div><h2>Recent sessions</h2></div><span className="mini-badge">{rows.length} RECORDS</span></div>{error && <div className="alert error">{error}</div>}<CallTable rows={rows} /></div><div className="privacy-note full-note"><ShieldCheck size={16} /><span>Conversation text can contain personal information. Raw browser audio is not recorded. Define retention and consent before using real prospective-client and consultation data.</span></div></>;
+  return <><div className="panel call-list-panel"><div className="panel-head"><div><div className="eyebrow">CALL HISTORY</div><h2>Recent sessions</h2></div><span className="mini-badge">{rows.length} RECORDS</span></div>{error && <div className="alert error">{error}</div>}<CallTable rows={rows} /></div><div className="privacy-note full-note"><ShieldCheck size={16} /><span>Raw browser audio is not recorded. Live transcript text stays in the active browser session and is not saved as a transcript or structured intake record. The firm database stores call metadata, handoff-request reason and confirmed consultation details only. A handoff request does not notify staff or transfer a call. Do not use this browser demo to collect real client-confidential information; implement and test an approved intake-storage and staff-notification workflow first.</span></div></>;
 }
 
 function CallTable({ rows }: { rows: any[] }) {
