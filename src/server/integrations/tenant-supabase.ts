@@ -23,9 +23,10 @@ function encryptionKey(): Buffer {
   return Buffer.from(value, 'hex');
 }
 
-function encrypt(value: string): { ciphertext: string; nonce: string; authTag: string; keyVersion: number } {
+function encrypt(value: string, tenantId: string): { ciphertext: string; nonce: string; authTag: string; keyVersion: number } {
   const nonce = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', encryptionKey(), nonce);
+  cipher.setAAD(Buffer.from(`counseldesk:${tenantId}:supabase:credential:v1`, 'utf8'));
   const ciphertext = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
   return {
     ciphertext: ciphertext.toString('base64url'),
@@ -35,9 +36,10 @@ function encrypt(value: string): { ciphertext: string; nonce: string; authTag: s
   };
 }
 
-function decrypt(row: { ciphertext: string; nonce: string; authTag: string }): string {
+function decrypt(row: { ciphertext: string; nonce: string; authTag: string }, tenantId: string): string {
   try {
     const decipher = createDecipheriv('aes-256-gcm', encryptionKey(), Buffer.from(row.nonce, 'base64url'));
+    decipher.setAAD(Buffer.from(`counseldesk:${tenantId}:supabase:credential:v1`, 'utf8'));
     decipher.setAuthTag(Buffer.from(row.authTag, 'base64url'));
     return Buffer.concat([
       decipher.update(Buffer.from(row.ciphertext, 'base64url')),
@@ -126,7 +128,7 @@ export async function connectTenantSupabase(
 
   // Store a fresh authenticated envelope in the platform database. Neither the
   // plaintext Supabase key nor its Authorization header is sent to a firm agent.
-  const envelope = encrypt(JSON.stringify({ url, secretKey }));
+  const envelope = encrypt(JSON.stringify({ url, secretKey }), tenantId);
   const now = new Date().toISOString();
   const maskedProjectRef = `${projectRef.slice(0, 5)}…${projectRef.slice(-4)}`;
   const { error } = await getPlatformSupabase()
@@ -207,7 +209,7 @@ export async function getTenantSupabase(tenantId: string): Promise<SupabaseClien
     ciphertext: row.ciphertext,
     nonce: row.nonce,
     authTag: row.auth_tag,
-  })) as { url: string; secretKey: string };
+  }, tenantId)) as { url: string; secretKey: string };
   const validated = validateSupabaseUrl(config.url);
   if (!config.secretKey || config.secretKey.length > 4096) {
     throw new HttpError(503, 'The saved firm Supabase credential is invalid. Reconnect this firm’s database.');
