@@ -35,7 +35,14 @@ from pipecat.transports.websocket.fastapi import (
 from pipecat.workers.runner import WorkerRunner
 
 from calcom import CalComClient, CalComError
-from voice_logic import assert_slot_within_firm_hours, slot_rows
+from pipecat.transcriptions.language import Language
+from voice_logic import (
+    DEFAULT_GEMINI_STT_MODEL,
+    DEFAULT_GEMINI_TTS_MODEL,
+    DEFAULT_GEMINI_STT_MODE,
+    assert_slot_within_firm_hours,
+    slot_rows,
+)
 
 from supabase_config import (
     TenantConfigError,
@@ -703,7 +710,9 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
         stt = GeminiSTTService(
             api_key=gemini_key,
             settings=GeminiSTTService.Settings(
-                model=os.getenv("GEMINI_STT_MODEL", "gemini-transcribe-live-1"),
+                model=os.getenv("GEMINI_STT_MODEL", DEFAULT_GEMINI_STT_MODEL),
+                languages=[Language.EN_US],
+                mode=DEFAULT_GEMINI_STT_MODE,
                 adaptation_phrases=[
                     "CounselDesk", "law firm", "attorney", "lawyer", "legal matter", "court date",
                     "filing deadline", "jurisdiction", "consultation", "conflict check",
@@ -725,7 +734,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
         tts = GeminiTTSService(
             api_key=gemini_key,
             settings=GeminiTTSService.Settings(
-                model=os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts"),
+                model=os.getenv("GEMINI_TTS_MODEL", DEFAULT_GEMINI_TTS_MODEL),
                 voice=os.getenv("GEMINI_TTS_VOICE", "Kore"),
                 language="en-US",
                 prompt="Speak clearly and naturally as a calm, friendly legal-intake assistant for a law firm. Use a moderate pace and brief pauses. Never sound as though you are giving legal advice.",
