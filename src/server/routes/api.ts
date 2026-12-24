@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Router, type Request } from 'express';
 import { decodeJwt, jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
@@ -8,9 +9,7 @@ import {
   createCompany,
   createCallLog,
   getCompany,
-  getCompanyBySlug,
   getUsageSummary,
-  listCompanies,
   listRecentCalls,
   recordAppointment,
   recordReschedule,
@@ -23,8 +22,11 @@ import {
 import { assertServerConfig, voiceTokenSigningKeyHex } from '../config.js';
 import {
   connectTenantSupabase,
+  discoverExistingTenantWorkspace,
   disconnectTenantSupabase,
   getTenantSupabaseStatus,
+  getTenantSupabase,
+  getTenantSupabaseConnectionCookie,
   getTenantIntegrationSecret,
   saveTenantIntegrationSecret,
 } from '../integrations/tenant-supabase.js';
@@ -183,11 +185,6 @@ apiRouter.get('/session', asyncRoute(async (req, res) => {
 apiRouter.post('/auth/login', asyncRoute(async (req, res) => { await login(req, res); }));
 apiRouter.post('/auth/logout', asyncRoute(async (req, res) => { logout(req, res); }));
 
-apiRouter.get('/tenants', asyncRoute(async (req, res) => {
-  const user = await requirePlatformAdmin(req);
-  res.json({ tenants: await listCompanies(user) });
-}));
-
 const createTenantSchema = z.object({
   name: z.string().trim().min(1).max(160),
   slug: z.string().trim().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80),
@@ -211,9 +208,30 @@ const createTenantSchema = z.object({
     calcomUsername: z.string().trim().max(160),
     calcomTeamSlug: z.string().trim().max(160),
     supabaseUrl: z.string().trim().min(1).max(300),
-    supabaseSecretKey: z.string().min(1).max(4096),
+    supabaseSecretKey: z.string().min(1).max(3000),
   }).strict(),
 }).strict();
+
+apiRouter.post('/tenants/connect-existing', asyncRoute(async (req, res) => {
+  await requirePlatformAdmin(req);
+  const input = parseBody(z.object({
+    url: z.string().trim().min(1).max(300),
+    secretKey: z.string().min(1).max(3000),
+  }).strict(), req.body);
+  const discovered = await discoverExistingTenantWorkspace(input.url, input.secretKey);
+  await connectTenantSupabase(discovered.tenantId, input.url, input.secretKey, req, res);
+  const tenant = await getCompany(discovered.tenantId);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    tenant,
+    supabase: {
+      configured: true,
+      projectRef: discovered.projectRef,
+      schemaVersion: discovered.schemaVersion,
+      lastVerifiedAt: new Date().toISOString(),
+    },
+  });
+}));
 
 apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   await requirePlatformAdmin(req);
@@ -233,10 +251,22 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   if ((hasEventId && hasEventSlug) || (hasEventSlug && Boolean(integration.calcomUsername) === Boolean(integration.calcomTeamSlug))) {
     throw new HttpError(400, 'Use a numeric Cal.com event type ID, or a slug with exactly one username or team slug.');
   }
-  if (await getCompanyBySlug(input.slug)) {
-    throw new HttpError(409, 'A firm with this slug already exists. Open the existing firm workspace instead of creating a duplicate.');
+
+  const priorClinic = await (async () => {
+    try {
+      return await discoverExistingTenantWorkspace(integration.supabaseUrl, integration.supabaseSecretKey);
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 404 && error.message.startsWith('No CounselDesk workspace or existing clinic records')) {
+        return null;
+      }
+      throw error;
+    }
+  })();
+  if (priorClinic) {
+    throw new HttpError(409, `This Supabase project already belongs to clinic ${priorClinic.tenantId}. Use “Connect existing clinic” to preserve its original ID and records. Each clinic must use a separate Supabase project.`);
   }
 
+  const id = randomUUID();
   const receptionistConfig: Record<string, unknown> = {
     firm_name: input.name,
     clinic_name: input.name,
@@ -256,24 +286,26 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
       team_slug: integration.calcomTeamSlug || null,
     },
   };
-  const company = await createCompany({
-    slug: input.slug,
-    name: input.name,
-    businessType: 'law_firm',
-    timezone: input.timezone,
-    receptionistConfig,
-  });
 
-  const updatedAt = new Date().toISOString();
-  const hasCalcomSelector = hasEventId || (hasEventSlug && Boolean(integration.calcomUsername || integration.calcomTeamSlug));
   try {
-    await connectTenantSupabase(company.id, integration.supabaseUrl, integration.supabaseSecretKey);
-    if (geminiApiKey) await saveTenantIntegrationSecret(company.id, 'gemini', { apiKey: geminiApiKey });
-    if (cartesiaApiKey) await saveTenantIntegrationSecret(company.id, 'cartesia', { apiKey: cartesiaApiKey });
-    if (calcomApiKey) await saveTenantIntegrationSecret(company.id, 'calcom', { apiKey: calcomApiKey });
+    const supabase = await connectTenantSupabase(id, integration.supabaseUrl, integration.supabaseSecretKey, req, res);
+    const company = await createCompany({
+      id,
+      slug: input.slug,
+      name: input.name,
+      businessType: 'law_firm',
+      timezone: input.timezone,
+      receptionistConfig,
+    });
 
+    if (geminiApiKey) await saveTenantIntegrationSecret(id, 'gemini', { apiKey: geminiApiKey });
+    if (cartesiaApiKey) await saveTenantIntegrationSecret(id, 'cartesia', { apiKey: cartesiaApiKey });
+    if (calcomApiKey) await saveTenantIntegrationSecret(id, 'calcom', { apiKey: calcomApiKey });
+
+    const updatedAt = new Date().toISOString();
+    const hasCalcomSelector = hasEventId || (hasEventSlug && Boolean(integration.calcomUsername || integration.calcomTeamSlug));
     const integrationStatus = {
-      gemini: { configured: Boolean(geminiApiKey), apiKeyConfigured: Boolean(geminiApiKey), updatedAt, note: 'Gemini credential is encrypted in the platform database and loaded by the shared Vercel voice runtime.' },
+      gemini: { configured: Boolean(geminiApiKey), apiKeyConfigured: Boolean(geminiApiKey), updatedAt, note: 'Gemini credentials are encrypted in this firm’s own Supabase project.' },
       cartesia: {
         configured: Boolean(cartesiaApiKey && cartesiaVoiceId),
         apiKeyConfigured: Boolean(cartesiaApiKey),
@@ -288,14 +320,15 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
         updatedAt,
         note: calcomApiKey && hasCalcomSelector ? 'Cal.com credentials and event selector are configured.' : 'Optional; configure an API key and event selector to enable scheduling.',
       },
-      supabase: { configured: true, updatedAt, note: 'Firm-owned Supabase project verified; credentials are encrypted in the platform database.' },
+      supabase: { configured: true, updatedAt, note: 'This firm’s own Supabase project is verified and connected.' },
       twilio: { configured: false, note: 'Phone transport is not implemented or enabled.' },
     };
-    const tenant = await updateCompany(company.id, { integration_status: integrationStatus });
-    res.status(201).json({ tenant });
+    const tenant = await updateCompany(id, { integration_status: integrationStatus });
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(201).json({ tenant: { ...tenant, supabase: { configured: true, projectRef: supabase.projectRef, schemaVersion: supabase.schemaVersion, lastVerifiedAt: supabase.lastVerifiedAt } } });
   } catch (error) {
-    // Keep failed onboarding records inactive so a partially connected firm cannot be used.
-    await updateCompany(company.id, { is_active: false }).catch(() => {});
+    // Do not leave a browser connection behind when workspace setup fails.
+    disconnectTenantSupabase(id, req, res);
     throw error;
   }
 }));
@@ -357,19 +390,49 @@ apiRouter.put('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
   await requireTenantRole(req, id, ['owner']);
   const input = parseBody(z.object({
     url: z.string().trim().min(1).max(300),
-    secretKey: z.string().min(1).max(4096),
+    secretKey: z.string().min(1).max(3000),
+    workspace: z.object({
+      id: z.string().uuid(),
+      slug: z.string().trim().min(1).max(80),
+      name: z.string().trim().min(1).max(160),
+      business_type: z.string().trim().min(1).max(80),
+      is_active: z.boolean(),
+      timezone: z.string().trim().min(1).max(80),
+      receptionist_config: z.record(z.string(), z.unknown()),
+      integration_status: z.record(z.string(), z.unknown()).optional(),
+    }).strict(),
   }).strict(), req.body);
-  await getCompany(id);
-  const status = await connectTenantSupabase(id, input.url, input.secretKey);
+  if (input.workspace.id !== id) throw new HttpError(400, 'The workspace metadata does not match the clinic being reconnected.');
+
+  let previousCompany: ManagedCompany | null = null;
+  try { previousCompany = await getCompany(id); } catch { /* The old browser connection may have expired; use the non-secret local workspace copy. */ }
+  const status = await connectTenantSupabase(id, input.url, input.secretKey, req, res);
+  const db = await getTenantSupabase(id);
+  const existing = await db.from('dentdesk_firm').select('id').eq('id', id).maybeSingle();
+  if (existing.error) throw new HttpError(503, 'Could not check the workspace record in the newly connected Supabase project.');
+  if (!existing.data) {
+    const source = previousCompany ?? input.workspace as ManagedCompany;
+    await createCompany({
+      id,
+      slug: source.slug,
+      name: source.name,
+      businessType: source.business_type,
+      timezone: source.timezone,
+      receptionistConfig: previousCompany
+        ? source.receptionist_config
+        : { ...source.receptionist_config, profile_needs_setup: true },
+    });
+    await updateCompany(id, { integration_status: source.integration_status ?? {} });
+  }
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ ok: true, supabase: status, message: 'Supabase project verified and connected. The secret key is encrypted and will not be shown again.' });
+  res.json({ ok: true, supabase: status, message: 'This clinic’s own Supabase project is connected. Its connection is kept in an encrypted HttpOnly cookie in this browser; no central database is used.' });
 }));
 
 apiRouter.delete('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
   const id = tenantId(req);
   await requireTenantRole(req, id, ['owner']);
-  await disconnectTenantSupabase(id);
-  res.json({ ok: true, message: 'Firm Supabase connection disconnected.' });
+  disconnectTenantSupabase(id, req, res);
+  res.json({ ok: true, message: 'This browser has disconnected from the firm’s Supabase project. No database or records were deleted.' });
 }));
 
 apiRouter.get('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => {
@@ -416,7 +479,7 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
       throw new HttpError(400, 'Enter a Gemini API key.');
     }
     if (input.apiKey) await saveTenantIntegrationSecret(id, 'gemini', { apiKey: input.apiKey });
-    nextStatus = { configured: true, apiKeyConfigured: true, updatedAt, note: 'Encrypted in the platform database and loaded by the shared Vercel voice runtime.' };
+    nextStatus = { configured: true, apiKeyConfigured: true, updatedAt, note: 'Encrypted in this clinic’s own Supabase project and loaded by the shared Vercel voice runtime.' };
   } else if (input.provider === 'cartesia') {
     if (input.apiKey) await saveTenantIntegrationSecret(id, 'cartesia', { apiKey: input.apiKey });
     if (input.voiceId) {
@@ -477,7 +540,7 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
     ok: true,
     provider: input.provider,
     message: input.provider === 'twilio'
-      ? 'Credentials were encrypted in the platform database. Phone transport remains disabled.'
+      ? 'Credentials were encrypted in this clinic’s own Supabase project. Phone transport remains disabled.'
       : 'Configuration saved securely. The shared Vercel voice runtime uses the updated credentials on the next call.',
   });
 }));
@@ -529,7 +592,8 @@ apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => 
   if (voiceOutputMode === 'cartesia' && (!(cartesia?.apiKey || process.env.CARTESIA_API_KEY) || !nestedRecord(receptionist.cartesia).voice_id)) {
     throw new HttpError(409, 'Configure the Cartesia API key and voice ID before using Cartesia output.');
   }
-  const token = await new SignJWT({ tenantId: id, purpose: 'voice', voiceOutputMode })
+  const tenantConnection = getTenantSupabaseConnectionCookie(id);
+  const token = await new SignJWT({ tenantId: id, purpose: 'voice', voiceOutputMode, tenantConnection })
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuedAt()
     .setExpirationTime('3m')

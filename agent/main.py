@@ -102,7 +102,7 @@ def _tenant_signing_secret(tenant_id: str) -> str:
     return derived.hex()
 
 
-def _voice_mode_from_token(token: str | None, tenant_id: str) -> str | None:
+def _voice_claims_from_token(token: str | None, tenant_id: str) -> tuple[str, str] | None:
     if not token or not tenant_id:
         return None
     try:
@@ -121,7 +121,14 @@ def _voice_mode_from_token(token: str | None, tenant_id: str) -> str | None:
     if claims.get("tenantId") != tenant_id or claims.get("purpose") != "voice":
         return None
     mode = claims.get("voiceOutputMode", "native")
-    return mode if mode in {"native", "cartesia"} else None
+    tenant_connection = claims.get("tenantConnection")
+    if mode not in {"native", "cartesia"} or not isinstance(tenant_connection, str):
+        return None
+    if not re.fullmatch(r"v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", tenant_connection):
+        return None
+    if len(tenant_connection) > 3600:
+        return None
+    return mode, tenant_connection
 
 
 def _valid_origin(websocket: WebSocket) -> bool:
@@ -820,16 +827,18 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     except ValueError:
         await websocket.close(code=1011, reason="Voice runtime is not configured")
         return
-    voice_mode = _voice_mode_from_token(token, tenant_id)
+    voice_claims = _voice_claims_from_token(token, tenant_id)
     dashboard_origin = _dashboard_origin()
-    if not _valid_origin(websocket) or voice_mode is None:
+    if not _valid_origin(websocket) or voice_claims is None:
         await websocket.close(code=1008, reason="Unauthorized")
         return
     if _active_voice_sessions >= _MAX_VOICE_SESSIONS_PER_INSTANCE:
         await websocket.close(code=1013, reason="This voice runtime instance is busy. Please retry.")
         return
     _active_voice_sessions += 1
-    context_token = set_bridge_context(tenant_id, signing_secret, dashboard_origin)
+    voice_mode, encrypted_connection = voice_claims
+    tenant_cookie = f"counseldesk_tenant_{tenant_id}={encrypted_connection}"
+    context_token = set_bridge_context(tenant_id, signing_secret, dashboard_origin, tenant_cookie)
     try:
         await websocket.accept()
         call_log_id = await insert_browser_call_log(tenant_id)

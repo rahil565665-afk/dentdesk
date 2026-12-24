@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import jwt
 
-from main import APP, _tenant_signing_secret, _voice_mode_from_token
+from main import APP, _tenant_signing_secret, _voice_claims_from_token
 from supabase_config import (
     TenantConfigError,
     _bridge_settings,
@@ -38,15 +38,29 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
                     "tenantId": TENANT_A,
                     "purpose": "voice",
                     "voiceOutputMode": "cartesia",
+                    "tenantConnection": "v1.abc.def.ghi",
                     "iat": int(time.time()),
                     "exp": int(time.time()) + 90,
                 },
                 key,
                 algorithm="HS256",
             )
-            self.assertEqual(_voice_mode_from_token(token, TENANT_A), "cartesia")
-            self.assertIsNone(_voice_mode_from_token(token, TENANT_B))
-            self.assertIsNone(_voice_mode_from_token("not-a-token", TENANT_A))
+            self.assertEqual(_voice_claims_from_token(token, TENANT_A), ("cartesia", "v1.abc.def.ghi"))
+            self.assertIsNone(_voice_claims_from_token(token, TENANT_B))
+            self.assertIsNone(_voice_claims_from_token("not-a-token", TENANT_A))
+            invalid_connection = jwt.encode(
+                {
+                    "tenantId": TENANT_A,
+                    "purpose": "voice",
+                    "voiceOutputMode": "native",
+                    "tenantConnection": "plaintext-secret",
+                    "iat": int(time.time()),
+                    "exp": int(time.time()) + 90,
+                },
+                key,
+                algorithm="HS256",
+            )
+            self.assertIsNone(_voice_claims_from_token(invalid_connection, TENANT_A))
 
     def test_firm_provider_credentials_are_returned_only_in_the_agent_config_object(self):
         row = {
@@ -77,6 +91,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
                 tenant_id,
                 key,
                 "https://counseldesk.example",
+                "counseldesk_tenant_" + tenant_id + "=v1.abc.def.ghi",
             )
             try:
                 await asyncio.sleep(0)
@@ -91,8 +106,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
             )
 
         first, second = asyncio.run(run())
-        self.assertEqual(first, (TENANT_A, "a" * 64, "https://counseldesk.example"))
-        self.assertEqual(second, (TENANT_B, "b" * 64, "https://counseldesk.example"))
+        self.assertEqual(first, (TENANT_A, "a" * 64, "https://counseldesk.example", "counseldesk_tenant_" + TENANT_A + "=v1.abc.def.ghi"))
+        self.assertEqual(second, (TENANT_B, "b" * 64, "https://counseldesk.example", "counseldesk_tenant_" + TENANT_B + "=v1.abc.def.ghi"))
 
     def test_shared_asgi_app_exposes_root_and_deployment_websocket_paths(self):
         paths = {

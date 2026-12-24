@@ -4,6 +4,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { sessionMiddleware, login, logout, assertTrustedOrigin } from './auth/passcode.js';
 import { apiRouter } from './routes/api.js';
 import { safeErrorMessage } from './http.js';
+import { runWithRequestContext } from './request-context.js';
 
 export const app = express();
 app.disable('x-powered-by');
@@ -18,13 +19,17 @@ app.use((req: Request, _res: Response, next: NextFunction) => {
     try { cookies[name] = decodeURIComponent(part.slice(separator + 1).trim()); } catch { /* Ignore malformed cookies. */ }
   }
   req.cookies = cookies;
-  next();
+  runWithRequestContext(req, next);
 });
 app.use(sessionMiddleware);
 app.post('/api/auth/login', (req, res, next) => { void login(req, res).catch(next); });
 app.post('/api/auth/logout', (req, res, next) => { try { logout(req, res); } catch (error) { next(error); } });
 app.use('/api', (req, _res, next) => {
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && req.path !== '/auth/login' && req.path !== '/auth/logout') {
+    // Python's private server-to-server bridge has no browser Origin header.
+    // Its /agent/* handlers independently require a short-lived, tenant-bound
+    // HS256 bearer token. Every browser-facing write route still needs Origin.
+    if (req.path.startsWith('/agent/')) { next(); return; }
     try { assertTrustedOrigin(req); } catch (error) { next(error); return; }
   }
   next();

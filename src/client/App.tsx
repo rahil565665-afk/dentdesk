@@ -23,6 +23,7 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showCreate, setShowCreate] = useState(false);
+  const [showConnectExisting, setShowConnectExisting] = useState(false);
   const [navOpen, setNavOpen] = useState(true);
   const [passcode, setPasscode] = useState('');
   const [authenticating, setAuthenticating] = useState(false);
@@ -48,7 +49,12 @@ export function App() {
           .then((data) => {
             if (requestId !== tenantRequestRef.current) return;
             setTenants(data);
+            const selected = data.find((tenant) => tenant.id === activeId) ?? data[0];
             setActiveId((current) => data.some((tenant) => tenant.id === current) ? current : data[0]?.id ?? '');
+            if (selected?.connectionStatus === 'disconnected') {
+              setPage('integrations');
+              setError('Reconnect this clinic’s own Supabase project. No central Supabase project is used.');
+            }
           })
           .catch((cause) => {
             if (requestId !== tenantRequestRef.current) return;
@@ -130,13 +136,22 @@ export function App() {
     return created;
   }
 
+  async function connectExistingClinic(url: string, secretKey: string): Promise<Company> {
+    const connected = await api.connectExistingSupabase(url, secretKey);
+    setTenants((current) => [connected, ...current.filter((tenant) => tenant.id !== connected.id)]);
+    setActiveId(connected.id);
+    setPage('overview');
+    setError('');
+    return connected;
+  }
+
   const pageTitle: Record<Page, string> = { overview: 'Firm overview', voice: 'Voice test lab', firm: 'Firm intake setup', integrations: 'Provider connections', calls: 'Call activity' };
 
   if (loading) return <div className="loading-screen"><div className="spinner" /><span>Loading reception console</span></div>;
 
-  if (!user) return <main className="login-wrap"><div className="login-card"><div className="brand-symbol"><Scale size={25} /></div><div className="eyebrow">COUNSELDESK · LEGAL INTAKE OPERATIONS</div><h1>A thoughtful first response,<br /><em>for every new matter.</em></h1><p>Enter your workspace passcode to configure your firm's intake assistant, test its call experience, and review enquiry activity.</p>{error && <div className="alert error">{error}</div>}<form onSubmit={(event) => void signIn(event)} aria-busy={authenticating}><label className="form-field"><span>Workspace passcode</span><input type="password" autoComplete="current-password" value={passcode} onChange={(event) => setPasscode(event.target.value)} disabled={authenticating} required /></label><button type="submit" className="button primary wide" disabled={authenticating || !passcode}>{authenticating && <span className="button-spinner" aria-hidden="true" />}{authenticating ? 'Signing in…' : 'Continue'}{!authenticating && <ChevronRight size={17} />}</button></form>{authStatus && <div className="login-progress" role="status" aria-live="polite">{authStatus}</div>}<div className="login-note"><ShieldCheck size={15} /> Secure passcode sign-in · Firm access is role-controlled</div></div><div className="login-aside"><span className="mini-label">LEGAL INTAKE CONSOLE</span><div className="signal-wave"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div><div className="aside-title">Every matter starts<br />with listening.</div><div className="aside-copy">New enquiries, consultation scheduling, and a smooth handoff to your legal team.</div></div></main>;
+  if (!user) return <main className="login-wrap"><div className="login-card"><div className="brand-symbol"><Scale size={25} /></div><div className="eyebrow">COUNSELDESK · LEGAL INTAKE OPERATIONS</div><h1>A thoughtful first response,<br /><em>for every new matter.</em></h1><p>Enter your workspace passcode to configure your firm's intake assistant, test its call experience, and review enquiry activity.</p>{error && <div className="alert error">{error}</div>}<form onSubmit={(event) => void signIn(event)} aria-busy={authenticating}><label className="form-field"><span>Workspace passcode</span><input type="password" autoComplete="current-password" value={passcode} onChange={(event) => setPasscode(event.target.value)} disabled={authenticating} required /></label><button type="submit" className="button primary wide" disabled={authenticating || !passcode}>{authenticating && <span className="button-spinner" aria-hidden="true" />}{authenticating ? 'Signing in…' : 'Continue'}{!authenticating && <ChevronRight size={17} />}</button></form>{authStatus && <div className="login-progress" role="status" aria-live="polite">{authStatus}</div>}<div className="login-note"><ShieldCheck size={15} /> Secure passcode sign-in · Clinic connections are independent</div></div><div className="login-aside"><span className="mini-label">LEGAL INTAKE CONSOLE</span><div className="signal-wave"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div><div className="aside-title">Every matter starts<br />with listening.</div><div className="aside-copy">New enquiries, consultation scheduling, and a smooth handoff to your legal team.</div></div></main>;
 
-  if (!active && !user.isPlatformAdmin) return <main className="login-wrap"><div className="login-card"><div className="brand-symbol"><Scale size={25} /></div><div className="eyebrow">ACCOUNT READY</div><h1>Firm access<br /><em>is not assigned.</em></h1><p>Your account is signed in, but no law firm has been assigned. Ask your platform administrator to add your account to a firm.</p><button className="button secondary" onClick={() => void signOut()}><LogOut size={16} /> Sign out</button></div></main>;
+  if (!active && !user.isPlatformAdmin) return <main className="login-wrap"><div className="login-card"><div className="brand-symbol"><Scale size={25} /></div><div className="eyebrow">ACCOUNT READY</div><h1>Firm access<br /><em>is not assigned.</em></h1><p>Your account is signed in, but no law firm has been assigned. Ask the dashboard administrator to connect the firm’s own Supabase project.</p><button className="button secondary" onClick={() => void signOut()}><LogOut size={16} /> Sign out</button></div></main>;
 
   const navigation: Array<{ id: Page; label: string; icon: typeof LayoutDashboard }> = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -155,17 +170,17 @@ export function App() {
       <div className="sidebar-brand"><div className="brand-symbol small"><Scale size={18} /></div>{navOpen && <div><strong>counseldesk</strong><span>LEGAL INTAKE CONSOLE</span></div>}<button className="icon-button nav-toggle" aria-label="Collapse navigation" onClick={() => setNavOpen(!navOpen)}><ChevronDown size={16} /></button></div>
       {navOpen && <div className="sidebar-section-label">WORKSPACE</div>}
       <div className="nav-list">{navigation.map((item) => <button key={item.id} className={`nav-item ${page === item.id ? 'active' : ''}`} onClick={() => setPage(item.id)} title={item.label}><item.icon size={17} />{navOpen && <span>{item.label}</span>}{navOpen && item.id === 'voice' && <span className="nav-live">TEST</span>}</button>)}</div>
-      <div className="sidebar-bottom">{navOpen && <div className="security-card"><div className="security-top"><span className="status-dot mint" />PRIVATE FIRM WORKSPACE</div><p>Firm settings and integration credentials are accessible only to authorized users.</p></div>}<button className="user-row" onClick={() => void signOut()}><div className="avatar">{shortName(user.name || user.email)}</div>{navOpen && <div className="user-meta"><strong>{user.name || user.email}</strong><span>{user.isPlatformAdmin ? 'Platform admin' : 'Firm member'}</span></div>}<LogOut size={15} className="logout-icon" /></button></div>
+      <div className="sidebar-bottom">{navOpen && <div className="security-card"><div className="security-top"><span className="status-dot mint" />PRIVATE FIRM WORKSPACE</div><p>Firm settings and integration credentials are accessible only to authorized users.</p></div>}<button className="user-row" onClick={() => void signOut()}><div className="avatar">{shortName(user.name || user.email)}</div>{navOpen && <div className="user-meta"><strong>{user.name || user.email}</strong><span>{user.isPlatformAdmin ? 'Dashboard administrator' : 'Workspace user'}</span></div>}<LogOut size={15} className="logout-icon" /></button></div>
     </aside>
     <main className="main-panel">
       <header className="topbar"><div className="breadcrumbs"><span>Workspace</span><ChevronRight size={14} /><strong>{pageTitle[page]}</strong></div><div className="topbar-right"><span className="topbar-status"><i className="status-dot mint" /> CONSOLE READY</span><button className="help-button" title="Help"><CircleHelp size={16} /></button></div></header>
       <div className="content-scroll">{authStatus && <div className="login-progress dashboard-progress" role="status" aria-live="polite">{authStatus}</div>}
-        <div className="page-heading"><div><div className="eyebrow">{page === 'voice' ? 'BROWSER AUDIO · NO PHONE LINE' : 'MULTI-TENANT RECEPTION'}</div><h1>{pageTitle[page]}</h1><p>{page === 'overview' ? 'A clear view of your law firm, intake assistant, and consultation readiness.' : page === 'voice' ? 'Test the receptionist with your microphone before connecting a phone line.' : page === 'firm' ? 'Configure your intake greeting, practice areas, jurisdictions, conflict-screening workflow, and consultation hours.' : page === 'integrations' ? 'Connect provider accounts without exposing credentials to the browser.' : 'Recent calls, handoff requests, and assistant activity.'}</p></div><div className="heading-actions">{user.isPlatformAdmin && <button className="button primary" onClick={() => setShowCreate(true)}><Plus size={16} /> Add law firm</button>}</div></div>
+        <div className="page-heading"><div><div className="eyebrow">{page === 'voice' ? 'BROWSER AUDIO · NO PHONE LINE' : 'MULTI-TENANT RECEPTION'}</div><h1>{pageTitle[page]}</h1><p>{page === 'overview' ? 'A clear view of your law firm, intake assistant, and consultation readiness.' : page === 'voice' ? 'Test the receptionist with your microphone before connecting a phone line.' : page === 'firm' ? 'Configure your intake greeting, practice areas, jurisdictions, conflict-screening workflow, and consultation hours.' : page === 'integrations' ? 'Connect provider accounts without exposing credentials to the browser.' : 'Recent calls, handoff requests, and assistant activity.'}</p></div><div className="heading-actions">{user.isPlatformAdmin && <><button className="button secondary" onClick={() => setShowConnectExisting(true)}>Connect existing clinic</button><button className="button primary" onClick={() => setShowCreate(true)}><Plus size={16} /> Add law firm</button></>}</div></div>
         {error && <div className="alert error inline-alert">{error}<button onClick={() => setError('')}><X size={14} /></button></div>}
-        {active && <div className="tenant-context"><div className="tenant-monogram">{shortName(active.name)}</div><div className="tenant-context-name"><span>ACTIVE FIRM</span><strong>{active.name}</strong></div><div className="tenant-switcher"><select aria-label="Choose active law firm" value={active.id} onChange={(event) => setActiveId(event.target.value)}>{tenants.map((tenant) => <option key={tenant.id} value={tenant.id}>{tenant.name}</option>)}</select><ChevronDown size={14} /></div><span className={`pill ${active.is_active ? 'active-pill' : 'paused-pill'}`}><i />{active.is_active ? 'ACTIVE' : 'PAUSED'}</span></div>}
+        {active && <div className="tenant-context"><div className="tenant-monogram">{shortName(active.name)}</div><div className="tenant-context-name"><span>ACTIVE FIRM</span><strong>{active.name}</strong></div><div className="tenant-switcher"><select aria-label="Choose active law firm" value={active.id} onChange={(event) => { const selected = tenants.find((tenant) => tenant.id === event.target.value); setActiveId(event.target.value); if (selected?.connectionStatus === 'disconnected') { setPage('integrations'); setError('Reconnect this clinic by entering its own Supabase project URL and secret key.'); } else setError(''); }}>{tenants.map((tenant) => <option key={tenant.id} value={tenant.id}>{tenant.name}{tenant.connectionStatus === 'disconnected' ? ' · reconnect' : ''}</option>)}</select><ChevronDown size={14} /></div><span className={`pill ${active.connectionStatus === 'disconnected' || !active.is_active ? 'paused-pill' : 'active-pill'}`}><i />{active.connectionStatus === 'disconnected' ? 'RECONNECT' : active.is_active ? 'ACTIVE' : 'PAUSED'}</span></div>}
         {!active && user.isPlatformAdmin && tenantsLoading && <div className="workspace-loading"><span className="spinner" /><span>Loading law firm workspaces…</span></div>}
         {!active && user.isPlatformAdmin && !tenantsLoading && tenantsLoadFailed && <div className="empty-state"><div className="empty-icon"><Activity size={22} /></div><h2>Could not load law firm workspaces</h2><p>Your session is active, but the firm list could not be retrieved. Check your connection and retry.</p><button className="button secondary" onClick={() => void load(false, true)}>Retry loading firms</button></div>}
-        {!active && user.isPlatformAdmin && !tenantsLoading && !tenantsLoadFailed && <div className="empty-state"><div className="empty-icon"><Scale size={22} /></div><h2>Create your first firm intake assistant</h2><p>Each firm's assistant runs inside the same Vercel deployment. Creating a firm adds configuration, not another deployment.</p><button className="button primary" onClick={() => setShowCreate(true)}><Plus size={16} /> Add firm intake assistant</button></div>}
+        {!active && user.isPlatformAdmin && !tenantsLoading && !tenantsLoadFailed && <div className="empty-state"><div className="empty-icon"><Scale size={22} /></div><h2>Create your first firm intake assistant</h2><p>Each firm's assistant runs inside the same Vercel deployment. Creating a firm adds configuration, not another deployment.</p><div className="modal-actions"><button className="button primary" onClick={() => setShowConnectExisting(true)}>Connect existing clinic</button><button className="button secondary" onClick={() => setShowCreate(true)}><Plus size={16} /> Add new clinic</button></div></div>}
         {active && page === 'overview' && <Overview tenant={active} go={setPage} />}
         {active && page === 'voice' && voiceTenant && <React.Suspense fallback={<div className="loading-screen"><div className="spinner" /><span>Loading voice test tools</span></div>}><VoiceTester tenant={voiceTenant} /></React.Suspense>}
         {active && page === 'firm' && <FirmSetup tenant={active} onUpdate={(next) => setTenants((items) => items.map((item) => item.id === next.id ? next : item))} />}
@@ -173,6 +188,11 @@ export function App() {
         {active && page === 'calls' && <CallActivity tenant={active} />}
       </div>
     </main>
+    {showConnectExisting && <ConnectExistingClinicModal
+      onClose={() => setShowConnectExisting(false)}
+      onConnect={connectExistingClinic}
+      onOpenWorkspace={() => setShowConnectExisting(false)}
+    />}
     {showCreate && <CreateFirmModal
       onClose={() => setShowCreate(false)}
       onCreate={createTenant}
@@ -243,7 +263,7 @@ function Overview({ tenant, go }: { tenant: Company; go: (page: Page) => void })
 }
 
 function FirmSetup({ tenant, onUpdate }: { tenant: Company; onUpdate: (next: Company) => void }) {
-  const config = tenant.receptionist_config as Company['receptionist_config'] & { knowledge_base?: string; practice_areas?: string[]; jurisdictions?: string[] };
+  const config = tenant.receptionist_config as Company['receptionist_config'] & { knowledge_base?: string; practice_areas?: string[]; jurisdictions?: string[]; profile_needs_setup?: boolean };
   const [greeting, setGreeting] = useState(config?.greeting || 'Thank you for calling. How can I help you today?');
   const [voiceOutputMode, setVoiceOutputMode] = useState<'native' | 'cartesia'>(config?.voice_output_mode === 'cartesia' ? 'cartesia' : 'native');
   const [knowledgeBase, setKnowledgeBase] = useState(config?.knowledge_base || '');
@@ -269,7 +289,7 @@ function FirmSetup({ tenant, onUpdate }: { tenant: Company; onUpdate: (next: Com
     }
     finally { setSaving(false); }
   }
-  return <div className="settings-layout"><section className="panel settings-main"><div className="panel-head"><div><div className="eyebrow">CLIENT INTAKE EXPERIENCE</div><h2>Intake instructions</h2></div><span className="mini-badge">{tenant.business_type === 'law_firm' || tenant.business_type === 'water_leak_repair' ? 'Law Firm' : tenant.business_type.replaceAll('_', ' ')}</span></div><label className="field-label">Phone greeting<span>What callers hear when the assistant answers.</span></label><textarea className="textarea greeting-input" value={greeting} maxLength={800} onChange={(event) => setGreeting(event.target.value)} /><label className="field-label">Voice provider<span>Gemini mode uses Gemini for speech recognition and speech output. Cartesia mode uses Cartesia Ink for recognition and Cartesia for speech output; Gemini still powers conversation reasoning.</span></label><select className="select-field" value={voiceOutputMode} onChange={(event) => setVoiceOutputMode(event.target.value as 'native' | 'cartesia')}><option value="cartesia">Cartesia Ink + Sonic (recommended)</option><option value="native">Gemini speech recognition + speech output</option></select><label className="field-label">Practice areas<span>Comma-separated practice areas the firm handles, for example commercial litigation, family law, or estate planning.</span></label><input className="input-field" value={practiceAreas} onChange={(event) => setPracticeAreas(event.target.value)} placeholder="Commercial litigation, family law, estate planning" /><label className="field-label">Jurisdictions served<span>List only the courts, states, provinces or countries where the firm is authorized to practise.</span></label><input className="input-field" value={jurisdictions} onChange={(event) => setJurisdictions(event.target.value)} placeholder="New York, New Jersey, US federal courts" /><label className="field-label">Firm-approved intake guidance<span>Policies, consultation fees, office locations, conflict-screening steps, and information the assistant may safely share. Do not include client-confidential information.</span></label><textarea className="textarea faq-input" value={knowledgeBase} onChange={(event) => setKnowledgeBase(event.target.value)} placeholder="Add firm-approved information the intake assistant may share without giving legal advice." /><div className="field-label">Weekly consultation hours <span>These dashboard hours control which consultation times the receptionist can offer.</span></div><WorkingHoursEditor value={workingHours} onChange={setWorkingHours} /><label className="field-label">Frequently asked questions<span>Separate each entry with a blank line. Put the question first, then the answer.</span></label><textarea className="textarea faq-input" placeholder={'Do you offer an initial consultation?\nWe recommend booking ahead so we can find a time that works for you.\n\nWhat jurisdictions does the firm serve?\nA member of the firm can confirm whether your matter falls within its practice areas.'} value={faqs} onChange={(event) => setFaqs(event.target.value)} /><div className="settings-footer">{notice && <span className="inline-notice">{notice}</span>}<button className="button primary" onClick={() => void save()} disabled={saving}>{saving ? 'Saving…' : 'Save firm intake setup'}</button></div></section><aside className="panel settings-aside"><div className="eyebrow">FIRM PROFILE</div><h2>{tenant.name}</h2><label className="field-label">Firm time zone (IANA)<span>Enter the firm's local IANA time zone. New firms default to Eastern Time and can be changed here.</span></label><input className="input-field" value={timezone} onChange={(event) => setTimezone(event.target.value.trim())} placeholder="America/New_York" /><div className="privacy-note"><ShieldCheck size={16} /><span>Changes apply to the active firm. Only authorized firm administrators can edit this setup.</span></div></aside></div>;
+  return <div className="settings-layout">{config?.profile_needs_setup === true && <div className="alert">We recovered this clinic’s original ID from its own call or consultation records, so its existing operational history remains attached. Its old profile settings were not available; complete the firm profile and save it here.</div>}<section className="panel settings-main"><div className="panel-head"><div><div className="eyebrow">CLIENT INTAKE EXPERIENCE</div><h2>Intake instructions</h2></div><span className="mini-badge">{tenant.business_type === 'law_firm' || tenant.business_type === 'water_leak_repair' ? 'Law Firm' : tenant.business_type.replaceAll('_', ' ')}</span></div><label className="field-label">Phone greeting<span>What callers hear when the assistant answers.</span></label><textarea className="textarea greeting-input" value={greeting} maxLength={800} onChange={(event) => setGreeting(event.target.value)} /><label className="field-label">Voice provider<span>Gemini mode uses Gemini for speech recognition and speech output. Cartesia mode uses Cartesia Ink for recognition and Cartesia for speech output; Gemini still powers conversation reasoning.</span></label><select className="select-field" value={voiceOutputMode} onChange={(event) => setVoiceOutputMode(event.target.value as 'native' | 'cartesia')}><option value="cartesia">Cartesia Ink + Sonic (recommended)</option><option value="native">Gemini speech recognition + speech output</option></select><label className="field-label">Practice areas<span>Comma-separated practice areas the firm handles, for example commercial litigation, family law, or estate planning.</span></label><input className="input-field" value={practiceAreas} onChange={(event) => setPracticeAreas(event.target.value)} placeholder="Commercial litigation, family law, estate planning" /><label className="field-label">Jurisdictions served<span>List only the courts, states, provinces or countries where the firm is authorized to practise.</span></label><input className="input-field" value={jurisdictions} onChange={(event) => setJurisdictions(event.target.value)} placeholder="New York, New Jersey, US federal courts" /><label className="field-label">Firm-approved intake guidance<span>Policies, consultation fees, office locations, conflict-screening steps, and information the assistant may safely share. Do not include client-confidential information.</span></label><textarea className="textarea faq-input" value={knowledgeBase} onChange={(event) => setKnowledgeBase(event.target.value)} placeholder="Add firm-approved information the intake assistant may share without giving legal advice." /><div className="field-label">Weekly consultation hours <span>These dashboard hours control which consultation times the receptionist can offer.</span></div><WorkingHoursEditor value={workingHours} onChange={setWorkingHours} /><label className="field-label">Frequently asked questions<span>Separate each entry with a blank line. Put the question first, then the answer.</span></label><textarea className="textarea faq-input" placeholder={'Do you offer an initial consultation?\nWe recommend booking ahead so we can find a time that works for you.\n\nWhat jurisdictions does the firm serve?\nA member of the firm can confirm whether your matter falls within its practice areas.'} value={faqs} onChange={(event) => setFaqs(event.target.value)} /><div className="settings-footer">{notice && <span className="inline-notice">{notice}</span>}<button className="button primary" onClick={() => void save()} disabled={saving}>{saving ? 'Saving…' : 'Save firm intake setup'}</button></div></section><aside className="panel settings-aside"><div className="eyebrow">FIRM PROFILE</div><h2>{tenant.name}</h2><label className="field-label">Firm time zone (IANA)<span>Enter the firm's local IANA time zone. New firms default to Eastern Time and can be changed here.</span></label><input className="input-field" value={timezone} onChange={(event) => setTimezone(event.target.value.trim())} placeholder="America/New_York" /><div className="privacy-note"><ShieldCheck size={16} /><span>Changes apply to the active firm. Only authorized firm administrators can edit this setup.</span></div></aside></div>;
 }
 
 const emptyProviderFields = () => ({ geminiApiKey: '', cartesiaApiKey: '', cartesiaVoiceId: '', calcomApiKey: '', calcomEventTypeId: '', calcomEventTypeSlug: '', calcomUsername: '', calcomTeamSlug: '', accountSid: '', authToken: '', phoneNumber: '', supabaseUrl: '', supabaseSecretKey: '' });
@@ -278,13 +298,17 @@ type ProviderFields = ReturnType<typeof emptyProviderFields>;
 function Integrations({ tenant }: { tenant: Company }) {
   const [statuses, setStatuses] = useState<Record<string, IntegrationStatus>>({});
   const [supabaseStatus, setSupabaseStatus] = useState<{ configured: boolean; projectRef?: string; schemaVersion?: number; lastVerifiedAt?: string }>({ configured: false });
-  const [provider, setProvider] = useState('gemini');
+  const [provider, setProvider] = useState(tenant.connectionStatus === 'disconnected' ? 'supabase' : 'gemini');
+  useEffect(() => { if (tenant.connectionStatus === 'disconnected') setProvider('supabase'); }, [tenant.id, tenant.connectionStatus]);
   const [fields, setFields] = useState<ProviderFields>(emptyProviderFields());
   const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
   async function refresh() {
-    const [nextStatuses, nextSupabase] = await Promise.all([api.integrations(tenant.id), api.supabaseStatus(tenant.id)]);
-    setStatuses(nextStatuses); setSupabaseStatus(nextSupabase);
+    const nextSupabase = await api.supabaseStatus(tenant.id);
+    setSupabaseStatus(nextSupabase);
+    if (!nextSupabase.configured) { setStatuses({}); setProvider('supabase'); return; }
+    const nextStatuses = await api.integrations(tenant.id);
+    setStatuses(nextStatuses);
   }
   useEffect(() => { void refresh().catch((cause) => setNotice(cause instanceof Error ? cause.message : 'Could not load integration statuses.')); }, [tenant.id]);
   const providerInfo: Record<string, { title: string; description: string }> = {
@@ -306,7 +330,7 @@ function Integrations({ tenant }: { tenant: Company }) {
     let payload: Record<string, unknown> = {};
     if (provider === 'supabase') {
       try {
-        const result = await api.connectSupabase(tenant.id, fields.supabaseUrl.trim(), fields.supabaseSecretKey);
+        const result = await api.connectSupabase(tenant.id, fields.supabaseUrl.trim(), fields.supabaseSecretKey, tenant);
         setFields({ ...fields, supabaseUrl: '', supabaseSecretKey: '' });
         await refresh();
         setNotice(result.message);
@@ -343,13 +367,13 @@ function Integrations({ tenant }: { tenant: Company }) {
   const isConfigured = (key: string) => key === 'supabase' ? supabaseStatus.configured : statuses[key]?.configured;
   const secretInput = (key: keyof ProviderFields, label: string) => <label className="form-field" key={key}><span>{label}</span><input type="password" autoComplete="new-password" value={fields[key]} onChange={(event) => setFields({ ...fields, [key]: event.target.value })} placeholder="Enter a new value to rotate; existing value is never shown" /></label>;
   const textInput = (key: keyof ProviderFields, label: string, placeholder?: string) => <label className="form-field" key={key}><span>{label}</span><input type="text" autoComplete="off" value={fields[key]} onChange={(event) => setFields({ ...fields, [key]: event.target.value })} placeholder={placeholder ?? `Enter ${label.toLowerCase()}`} /></label>;
-  return <div className="integrations-layout"><section className="panel provider-list"><div className="panel-head"><div><div className="eyebrow">PROVIDER CONFIGURATION</div><h2>Integration status</h2></div></div>{providers.map((item) => <button key={item.id} className={`integration-row ${provider === item.id ? 'selected' : ''}`} onClick={() => { setProvider(item.id); setNotice(''); }}><span className={`provider-icon ${item.id}`}><i /></span><span className="integration-row-text"><strong>{item.label}</strong><small>{item.id === 'supabase' ? 'Each firm connects its own Supabase project.' : providerInfo[item.id]?.description}</small></span><span className={`readiness-state ${isConfigured(item.id) ? 'ok' : ''}`}><i />{isConfigured(item.id) ? 'Configured' : 'Needs setup'}</span></button>)}</section><section className="panel integration-form"><div className="eyebrow">CONFIGURATION</div><h2>{provider === 'supabase' ? 'Firm-owned Supabase project' : providerInfo[provider].title}</h2><p>{provider === 'supabase' ? "Connect a dedicated Supabase project for this firm. Prospective-client contact details, call records and consultation metadata stay in this firm's database, not a shared database." : providerInfo[provider].description}</p>{provider === 'supabase' ? <>
+  return <div className="integrations-layout"><section className="panel provider-list"><div className="panel-head"><div><div className="eyebrow">PROVIDER CONFIGURATION</div><h2>Integration status</h2></div></div>{providers.map((item) => <button key={item.id} className={`integration-row ${provider === item.id ? 'selected' : ''}`} onClick={() => { setProvider(item.id); setNotice(''); }}><span className={`provider-icon ${item.id}`}><i /></span><span className="integration-row-text"><strong>{item.label}</strong><small>{item.id === 'supabase' ? 'Each firm connects its own Supabase project.' : providerInfo[item.id]?.description}</small></span><span className={`readiness-state ${isConfigured(item.id) ? 'ok' : ''}`}><i />{isConfigured(item.id) ? 'Configured' : 'Needs setup'}</span></button>)}</section><section className="panel integration-form"><div className="eyebrow">CONFIGURATION</div><h2>{provider === 'supabase' ? 'Firm-owned Supabase project' : providerInfo[provider].title}</h2><p>{provider === 'supabase' ? "Connect this clinic’s own Supabase project. Its workspace settings, encrypted provider keys, call records and consultation metadata stay in that project. No central Supabase project or server-side registry is used. Entering a different project URL changes this browser’s connection only; it does not copy call or consultation records between projects." : providerInfo[provider].description}</p>{provider === 'supabase' ? <>
     <div className="readiness-row"><span className="provider-name">Connection status</span><span className={`readiness-state ${supabaseStatus.configured ? 'ok' : ''}`}><i />{supabaseStatus.configured ? 'Verified' : 'Not connected'}</span></div>
     {supabaseStatus.configured && <div className="readiness-list"><div className="readiness-row"><span className="provider-name">Project reference</span><span className="readiness-state">{supabaseStatus.projectRef}</span></div><div className="readiness-row"><span className="provider-name">CounselDesk firm schema</span><span className="readiness-state">v{supabaseStatus.schemaVersion}</span></div>{supabaseStatus.lastVerifiedAt && <div className="readiness-row"><span className="provider-name">Last verified</span><span className="readiness-state">{new Date(supabaseStatus.lastVerifiedAt).toLocaleString()}</span></div>}</div>}
-    <div className="privacy-note"><ShieldCheck size={16} /><span>First, open your Supabase project’s SQL Editor and run the <a href="https://github.com/rahil565665-afk/dentdesk/blob/main/supabase/tenant-migrations/0001_dentdesk_operational_schema.sql" target="_blank" rel="noreferrer">CounselDesk firm database migration</a>. Then enter the project URL and a Supabase secret/service-role key below. The key is encrypted before it is stored and is never sent to the voice agent or returned to this screen.</span></div>
+    <div className="privacy-note"><ShieldCheck size={16} /><span>First, run both clinic migrations in this project’s SQL Editor: <a href="https://github.com/rahil565665-afk/dentdesk/blob/main/supabase/tenant-migrations/0001_dentdesk_operational_schema.sql" target="_blank" rel="noreferrer">0001 operational schema</a> and <a href="https://github.com/rahil565665-afk/dentdesk/blob/main/supabase/tenant-migrations/0002_dentdesk_workspace_and_integrations.sql" target="_blank" rel="noreferrer">0002 workspace and integrations</a>. Then enter this clinic’s project URL and secret/service-role key below. The connection is local to this browser; there is no central directory. The connection is kept in an encrypted HttpOnly cookie in this browser. The Supabase key is not stored in a shared database or sent to the Python voice runtime.</span></div>
     <form onSubmit={(event) => void save(event)}>{textInput('supabaseUrl', 'Supabase project URL', 'https://abcdefghijklmnopqrst.supabase.co')}{secretInput('supabaseSecretKey', 'Supabase secret key (service role)')}<div className="form-bottom"><span className="inline-notice">{notice}</span><button className="button primary" disabled={saving}>{saving ? 'Verifying…' : supabaseStatus.configured ? 'Verify and rotate key' : 'Verify and connect'}</button></div></form>
     {supabaseStatus.configured && <div className="modal-actions"><button className="button ghost" disabled={saving} onClick={() => void disconnectSupabase()}>Disconnect firm database</button></div>}
-    <div className="secret-footnote"><ShieldCheck size={15} />Use a different Supabase project for every firm unless you deliberately intend to share one database.</div>
+    <div className="secret-footnote"><ShieldCheck size={15} />Every clinic connects its own Supabase project. There is no central/platform Supabase project.</div>
   </> : <>
     {provider === 'calcom' && <div className="privacy-note"><ShieldCheck size={16} /><span>Use a numeric event type ID, or an event slug with either the owner’s username or the team slug. A slug alone cannot identify a Cal.com calendar.</span></div>}
     {provider === 'twilio' && <><div className="alert">Credentials only — not connected.</div><div className="privacy-note"><ShieldCheck size={16} /><span>This app does not validate or use these credentials, call Twilio, configure webhooks, route phone calls, or enable phone transport. Phone integration remains disconnected.</span></div></>}
@@ -382,6 +406,97 @@ function WorkingHoursEditor({ value, onChange }: { value: Record<string, { enabl
     return <div className="working-hours-row" key={day.key}><label className="working-hours-day"><input type="checkbox" checked={hours.enabled} onChange={(event) => onChange({ ...value, [day.key]: { ...hours, enabled: event.target.checked } })} /><span>{day.label}</span></label><input aria-label={day.label + ' opening time'} type="time" value={hours.start} disabled={!hours.enabled} onChange={(event) => onChange({ ...value, [day.key]: { ...hours, start: event.target.value } })} /><span>to</span><input aria-label={day.label + ' closing time'} type="time" value={hours.end} disabled={!hours.enabled} onChange={(event) => onChange({ ...value, [day.key]: { ...hours, end: event.target.value } })} /></div>;
   })}</div>;
 }
+function ConnectExistingClinicModal({ onClose, onConnect, onOpenWorkspace }: {
+  onClose: () => void;
+  onConnect: (url: string, secretKey: string) => Promise<Company>;
+  onOpenWorkspace: () => void;
+}) {
+  const [url, setUrl] = useState('');
+  const [secretKey, setSecretKey] = useState('');
+  const [error, setError] = useState('');
+  const [connecting, setConnecting] = useState(false);
+  const [connected, setConnected] = useState<Company | null>(null);
+  const mountedRef = React.useRef(true);
+  const closeRef = React.useRef<() => void>(() => undefined);
+
+  function requestClose() {
+    if (connecting) return;
+    if ((url || secretKey) && !connected && !window.confirm('Close without connecting this clinic? The entered connection details will be discarded.')) return;
+    onClose();
+  }
+  closeRef.current = requestClose;
+
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    mountedRef.current = true;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      mountedRef.current = false;
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (connecting || connected) return;
+    setConnecting(true);
+    setError('');
+    try {
+      const tenant = await onConnect(url.trim(), secretKey);
+      if (mountedRef.current) setConnected(tenant);
+    } catch (cause) {
+      if (mountedRef.current) setError(cause instanceof Error ? cause.message : 'Could not connect this clinic. Check its Supabase URL, key and migrations.');
+    } finally {
+      if (mountedRef.current) setConnecting(false);
+    }
+  }
+
+  return <div className="modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget) requestClose(); }}>
+    <section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="connect-existing-title" aria-busy={connecting}>
+      <div className="modal-head">
+        <div>
+          <div className="eyebrow">EXISTING CLINIC</div>
+          <h2 id="connect-existing-title">{connected ? 'Clinic connected' : 'Connect an existing clinic'}</h2>
+        </div>
+        <button type="button" className="icon-button" onClick={requestClose} disabled={connecting} aria-label="Close"><X size={18} /></button>
+      </div>
+      {!connected ? <>
+        <p>Enter the Supabase project URL and secret key for a clinic that already has CounselDesk migrations applied. The app finds its existing workspace record and adds it to this browser only. It does not create a new clinic or use a central registry.</p>
+        {error && <div className="alert error">{error}</div>}
+        <form onSubmit={(event) => void submit(event)}>
+          <label className="form-field"><span>Clinic Supabase project URL</span><input required type="url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://your-project-ref.supabase.co" autoComplete="url" /></label>
+          <label className="form-field"><span>Clinic Supabase secret key (backend-only)</span><input required type="password" autoComplete="new-password" value={secretKey} onChange={(event) => setSecretKey(event.target.value)} placeholder="sb_secret_… or service_role JWT" /></label>
+          <div className="privacy-note"><ShieldCheck size={16} /><span>The app looks for exactly one CounselDesk workspace in this clinic's own database. It stores the connection as an encrypted HttpOnly cookie in this browser; the key is not saved in localStorage. You can repeat this step on every browser or device that needs access.</span></div>
+          <div className="modal-actions">
+            <button type="button" className="button ghost" onClick={requestClose} disabled={connecting}>Cancel</button>
+            <button type="submit" className="button primary" disabled={connecting || !url.trim() || !secretKey}>{connecting && <span className="button-spinner" aria-hidden="true" />}{connecting ? 'Verifying clinic…' : 'Connect clinic'}</button>
+          </div>
+          {connecting && <div className="login-progress" role="status" aria-live="polite">Verifying this project's schema and locating its existing clinic workspace.</div>}
+        </form>
+      </> : <>
+        <div className="privacy-note"><ShieldCheck size={16} /><span>{connected.name} was found in its own Supabase project and connected to this browser.</span></div>
+        <div className="readiness-list">
+          <div className="readiness-row"><span className="provider-name">Clinic</span><span className="readiness-state ok"><i />{connected.name}</span></div>
+          <div className="readiness-row"><span className="provider-name">Connection</span><span className="readiness-state">Verified in this browser</span></div>
+          <div className="readiness-row"><span className="provider-name">Directory</span><span className="readiness-state">This browser only</span></div>
+        </div>
+        <div className="modal-actions">
+          <button type="button" className="button primary" onClick={onOpenWorkspace}>Open clinic workspace</button>
+          <button type="button" className="button ghost" onClick={onClose}>Close</button>
+        </div>
+      </>}
+    </section>
+  </div>;
+}
+
 function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
   onClose: () => void;
   onCreate: (input: {
@@ -578,7 +693,7 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
           <WorkingHoursEditor value={workingHours} onChange={setWorkingHours} />
           <div className="privacy-note legal-intake-note"><Scale size={16} /><span>This is an intake and scheduling assistant, not a lawyer. It must not provide legal advice or promise representation. Do not share confidential matter details until the firm confirms its conflict check and engagement process.</span></div>
           <div className="eyebrow">REQUIRED FIRM DATABASE</div>
-          <div className="privacy-note"><ShieldCheck size={16} /><span>Each firm must use its own Supabase project. Before continuing, run the <a href="https://github.com/rahil565665-afk/dentdesk/blob/main/supabase/tenant-migrations/0001_dentdesk_operational_schema.sql" target="_blank" rel="noreferrer">CounselDesk firm database migration</a> in that project’s SQL Editor.</span></div>
+          <div className="privacy-note"><ShieldCheck size={16} /><span>Each firm must use its own Supabase project. Before continuing, run <a href="https://github.com/rahil565665-afk/dentdesk/blob/main/supabase/tenant-migrations/0001_dentdesk_operational_schema.sql" target="_blank" rel="noreferrer">migration 0001 (operational tables)</a> and <a href="https://github.com/rahil565665-afk/dentdesk/blob/main/supabase/tenant-migrations/0002_dentdesk_workspace_and_integrations.sql" target="_blank" rel="noreferrer">migration 0002 (clinic workspace and integrations)</a> in that project’s SQL Editor. No shared Supabase project is used.</span></div>
           <label className="form-field"><span>Supabase project URL</span><input required type="url" value={supabaseUrl} onChange={(event) => setSupabaseUrl(event.target.value)} placeholder="https://your-project-ref.supabase.co" /></label>
           {secretField('Supabase secret key (backend-only)', supabaseSecretKey, setSupabaseSecretKey, true)}
           <div className="eyebrow">VOICE PROVIDERS</div>
