@@ -100,6 +100,36 @@ export async function connectTenantSupabase(
     throw new HttpError(400, 'The DentDesk schema version table is missing or invalid. Apply the current firm database migration.');
   }
 
+  // A schema marker alone is not enough: a partially applied migration could
+  // leave it present while one of the operational tables is still missing.
+  // Verify the exact tables used by the dashboard before saving this connection.
+  const requiredTables = ['call_logs', 'conversation_messages', 'receptionist_appointments'] as const;
+  let tableResponses: Response[];
+  try {
+    tableResponses = await Promise.all(requiredTables.map((table) => fetch(
+      `${url}/rest/v1/${table}?select=id&limit=1`,
+      {
+        headers: { apikey: secretKey, accept: 'application/json' },
+        signal: AbortSignal.timeout(8000),
+        redirect: 'error',
+      },
+    )));
+  } catch {
+    throw new HttpError(503, 'Could not verify all firm database tables. Check project availability and network access, then retry.');
+  }
+
+  const failedTable = tableResponses.findIndex((tableResponse) => !tableResponse.ok);
+  if (failedTable >= 0) {
+    const failed = tableResponses[failedTable]!;
+    if (failed.status === 401 || failed.status === 403) {
+      throw new HttpError(400, 'Supabase rejected this key while verifying the operational tables. Use the project secret key or legacy service_role key.');
+    }
+    if (failed.status === 404 || failed.status === 400) {
+      throw new HttpError(400, `The firm database is missing or has an outdated ${requiredTables[failedTable]} table. Apply the complete CounselDesk firm database migration, then retry.`);
+    }
+    throw new HttpError(502, `Firm database table verification failed with HTTP ${failed.status}. Check the migration and project configuration.`);
+  }
+
   // Store a fresh authenticated envelope in the platform database. Neither the
   // plaintext Supabase key nor its Authorization header is sent to a firm agent.
   const envelope = encryptTenantCredential(JSON.stringify({ url, secretKey }), tenantId);
