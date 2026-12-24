@@ -163,7 +163,7 @@ export async function updateAppointmentStatus(tenantId: string, bookingUid: stri
   if (!result.data) throw new Error('The consultation was changed in Cal.com, but no matching firm record exists.');
 }
 
-export async function recordReschedule(tenantId: string, oldUid: string, newUid: string | undefined, start: string, end: string, callId?: string): Promise<void> {
+export async function recordReschedule(tenantId: string, oldUid: string, newUid: string | undefined, status: string, start: string, end: string, callId?: string): Promise<void> {
   const db = await getTenantSupabase(tenantId);
   const previous = await db.from('receptionist_appointments')
     .select('*')
@@ -187,7 +187,7 @@ export async function recordReschedule(tenantId: string, oldUid: string, newUid:
     const result = await db.from('receptionist_appointments').upsert({
       tenant_id: tenantId,
       cal_booking_uid: newUid,
-      status: 'accepted',
+      status,
       starts_at: start,
       ends_at: end,
       appointment_type: previous.data.appointment_type,
@@ -204,7 +204,7 @@ export async function recordReschedule(tenantId: string, oldUid: string, newUid:
   // Some Cal.com reschedules retain the booking UID. Update the existing row
   // in place instead of leaving it marked as rescheduled at its old start time.
   const updated = await db.from('receptionist_appointments')
-    .update({ status: 'accepted', starts_at: start, ends_at: end, last_call_id: callId ?? null, updated_at: updatedAt })
+    .update({ status, starts_at: start, ends_at: end, last_call_id: callId ?? null, updated_at: updatedAt })
     .eq('tenant_id', tenantId)
     .eq('cal_booking_uid', oldUid)
     .select('id')
