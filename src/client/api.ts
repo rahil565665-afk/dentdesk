@@ -4,7 +4,6 @@ const LOCAL_DIRECTORY_KEY = 'counseldesk.connected-clinics.v1';
 
 type LocalDirectoryEntry = Pick<Company, 'id' | 'slug' | 'name' | 'business_type' | 'is_active' | 'timezone' | 'receptionist_config'> & {
   integration_status?: Record<string, unknown>;
-  created_at?: string;
 };
 
 function directoryEntry(company: Company): LocalDirectoryEntry {
@@ -22,7 +21,6 @@ function directoryEntry(company: Company): LocalDirectoryEntry {
       voice_output_mode: company.receptionist_config?.voice_output_mode === 'cartesia' ? 'cartesia' : 'native',
     },
     integration_status: {},
-    created_at: company.created_at,
   };
 }
 
