@@ -57,3 +57,36 @@ comment on column public.tenant_integrations.ciphertext is
   'Base64url ciphertext only. The dashboard backend holds the encryption key.';
 comment on table public.platform_audit_events is
   'Redacted non-clinical audit events; never store tokens, credentials, call transcripts or client matter narratives.';
+
+
+-- Merge one provider's status atomically so concurrent Gemini/Cartesia/Cal.com
+-- updates cannot overwrite each other's JSONB status entries.
+create or replace function public.merge_company_integration_status(
+  p_tenant_id uuid,
+  p_provider text,
+  p_status jsonb
+)
+returns boolean
+language plpgsql
+set search_path = public
+as $$
+begin
+  if p_provider not in ('gemini', 'cartesia', 'calcom', 'twilio', 'supabase') then
+    raise exception 'Unsupported integration provider';
+  end if;
+
+  update public.companies
+  set integration_status =
+        coalesce(integration_status, '{}'::jsonb) ||
+        jsonb_build_object(p_provider, p_status),
+      updated_at = now()
+  where id = p_tenant_id;
+
+  return found;
+end;
+$$;
+
+revoke all on function public.merge_company_integration_status(uuid, text, jsonb)
+  from public, anon, authenticated;
+grant execute on function public.merge_company_integration_status(uuid, text, jsonb)
+  to service_role;
