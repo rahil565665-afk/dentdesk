@@ -210,6 +210,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               summary?: unknown;
               reason?: unknown;
               accepted?: unknown;
+              requestRecorded?: unknown;
+              staffNotified?: unknown;
+              phoneTransferred?: unknown;
               calendarBooked?: unknown;
               dashboardSaved?: unknown;
             };
@@ -258,7 +261,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
             if (message.type === 'repair.escalation.requested') {
               setStatus('transfer_requested');
-              setError(typeof message.reason === 'string' ? `A member of the firm's intake team has been requested: ${message.reason}. This browser test cannot transfer the call to a phone line.` : "A member of the firm's intake team has been requested. This browser test cannot transfer the call to a phone line.");
+              const reason = typeof message.reason === 'string' ? ` Reason: ${message.reason}` : '';
+              setError(message.requestRecorded === true
+                ? `A handoff request was saved in this firm's call activity.${reason} No staff member was notified and this browser test cannot transfer the call to a phone line.`
+                : `The handoff request could not be confirmed as saved.${reason} No staff member was notified and this browser test cannot transfer the call to a phone line.`);
             }
           },
         },
