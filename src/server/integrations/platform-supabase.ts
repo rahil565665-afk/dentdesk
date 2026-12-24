@@ -166,7 +166,7 @@ export async function savePlatformCompany(company: PlatformCompany): Promise<voi
 export async function mergePlatformIntegrationStatus(
   tenantId: string,
   provider: string,
-  status: Record<string, unknown>,
+  status: object,
 ): Promise<void> {
   const { data, error } = await getPlatformSupabase().rpc('merge_company_integration_status', {
     p_tenant_id: tenantId,
