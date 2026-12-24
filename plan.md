@@ -51,7 +51,7 @@ The connected Cloudflare account exposed zero D1 databases and zero Worker scrip
 
 1. Apply `0002_dentdesk_workspace_and_integrations.sql` in each clinic's own Supabase project.
 2. Preserve existing session/encryption key environment variables.
-3. Connect each clinic separately in each browser/device that needs access.
+3. Use Connect existing clinic for each clinic in every browser/device that needs access; it reconnects from that clinic's own existing workspace row.
 4. Run CI, tenant isolation tests, provider voice tests, Cal.com tests, and Hobby duration checks.
 5. Verify existing call/consultation records in each clinic's own database.
 6. Only then replace the old Production deployment.
