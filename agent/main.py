@@ -571,9 +571,13 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                     if parsed_end <= parsed_start:
                         raise ValueError("Cal.com returned an invalid rescheduled time range")
                     parsed_uid = _clean_booking_uid(new_uid) if isinstance(new_uid, str) else None
+                    status = _booking_status(result.get("status"))
+                    if status not in {"accepted", "pending", "awaiting_host"}:
+                        status = "unknown"
                     logged = await record_reschedule({
                         "oldBookingUid": uid,
                         "newBookingUid": parsed_uid,
+                        "status": status,
                         "startsAt": parsed_start.isoformat(),
                         "endsAt": parsed_end.isoformat(),
                         "callId": call_log_id,
