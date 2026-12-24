@@ -35,7 +35,7 @@ For every firm, create or select that firm's own Supabase project and run:
 
     supabase/tenant-migrations/0001_dentdesk_operational_schema.sql
 
-See Platform Supabase setup and the shared runtime and data architecture for environment variables, security requirements and migration notes.
+See [Platform Supabase setup](docs/platform-supabase-setup.md) and the [shared Vercel runtime and data architecture](docs/shared-vercel-runtime-architecture.md) for environment variables, security requirements and migration notes.
 
 ## Production environment variables
 
