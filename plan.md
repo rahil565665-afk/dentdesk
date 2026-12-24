@@ -2,6 +2,9 @@
 
 ## Product
 
+> **Release snapshot — 24 December 2026:** PR #16 was merged as `d0f439883c85b9dff02a4e9485eb1da52cbf427c`. Its automatic Vercel Production deployment (`dpl_CxqSha1buQ7PW5JRgbSdj4tg34Tp`) was canceled because `PLATFORM_SUPABASE_URL` and `PLATFORM_SUPABASE_SECRET_KEY` are not configured. Active Production remains on the earlier Cloudflare D1 + per-firm Render architecture (commit `15ecef9bd2ad17b1ae8763f2adee98509bdbdfab`). The connected Cloudflare account returned zero D1 databases and zero Worker scripts, so the previous registry rows could not be exported. Existing tenant records and encrypted integration envelopes are **not migrated**; recreate each tenant and re-enter its own database/provider credentials after Platform Supabase is configured. Keep the old Production deployment available until the new deployment passes smoke tests.
+
+
 CounselDesk is a passcode-protected multi-firm dashboard for law firms to configure and test an AI legal-intake assistant. It supports firm-approved intake guidance, voice selection, provider settings, consultation scheduling, call activity and explicit approval for calendar changes.
 
 The system is hosted in **one Vercel project and one Production deployment**. Every firm's assistant runs through one shared FastAPI/Pipecat WebSocket function at /api/voice; a firm's record is configuration, not a deployment.
