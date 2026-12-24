@@ -418,7 +418,9 @@ apiRouter.put('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
       name: source.name,
       businessType: source.business_type,
       timezone: source.timezone,
-      receptionistConfig: source.receptionist_config,
+      receptionistConfig: previousCompany
+        ? source.receptionist_config
+        : { ...source.receptionist_config, profile_needs_setup: true },
     });
     await updateCompany(id, { integration_status: source.integration_status ?? {} });
   }
