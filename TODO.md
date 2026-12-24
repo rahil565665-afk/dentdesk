@@ -1,38 +1,35 @@
-# CounselDesk — Release Checklist
+# CounselDesk delivery checklist
 
-## Dashboard and firm management
-- [x] Passcode-protected administrator dashboard with firm inventory, settings, integrations, call activity, usage and deployment status.
-- [x] Separate Render/Pipecat agent per firm, using a shared source tree and tenant-specific configuration.
-- [x] Encrypted firm Supabase connection flow and D1 control-plane storage for firm metadata and encrypted integration envelopes.
-- [x] Responsive, scrollable firm creation dialog with accessible interactions and themed time inputs.
-- [x] Firm setup for practice areas, jurisdictions, phone greeting, approved intake guidance, FAQs, timezone and consultation hours.
-- [x] Explicit Vercel rewrites and a fixed API dispatcher, including the collection route for `/api/tenants`.
-- [x] Login progress and background firm-list loading so slow workspace queries no longer hold the passcode page open.
+## Implemented in the shared Vercel architecture
 
-## Legal intake safety
-- [x] Assistant prompt prohibits legal advice, legal opinions, deadline calculations, claims of privilege and promises of representation.
-- [x] Collect opposing-party names for conflict screening before inviting a narrative.
-- [x] Limit pre-screening matter descriptions to high-level, non-confidential summaries.
-- [x] Capture caller-stated urgency and deadlines exactly and escalate imminent deadlines to firm staff.
-- [x] Distinguish existing-client enquiries from new prospective-client enquiries.
-- [x] Require browser approval for consultation booking mutations and attendee-email match for rescheduling/cancellation.
-- [ ] Confirm the final intake script, notice, retention, consent and conflict-screening workflow with each firm's authorized legal/privacy team.
-- [ ] Add a secure firm-approved intake-record/CRM integration before treating this as a full matter-intake system; the current live transcript is session-only and is not persisted.
+- [x] Vite dashboard and Node API hosted in one Vercel project.
+- [x] One shared Python/FastAPI/Pipecat Vercel Function at /api/voice serves all firms.
+- [x] Firm onboarding creates tenant configuration only; it does not create a separate deployment or service.
+- [x] Tenant-bound short-lived voice tokens and HKDF-SHA256 signing-key derivation shared by Node and Python.
+- [x] Task-local Python tenant context for concurrent voice sessions.
+- [x] Firm Supabase URL/secret encrypted in Platform Supabase; operational data remains in each firm's own database.
+- [x] Gemini, Cartesia and Cal.com keys stored as tenant-specific encrypted provider envelopes.
+- [x] Browser connects to the same-origin Vercel voice endpoint.
+- [x] Vercel Hobby WebSocket duration is configured to 300 seconds and exposed in the UI.
+- [x] Automatic Preview deployments disabled in the Vercel project.
+- [x] CI covers Node build/tests, Python compile/tests and Vercel ASGI entrypoint import.
 
-## Voice and integrations
-- [x] Deepgram Flux speech recognition, Gemini reasoning/native TTS and optional Cartesia TTS.
-- [x] Optional Cal.com consultation-calendar integration.
-- [x] Metadata-only call and consultation lifecycle events through the signed tenant bridge.
-- [x] Keep Supabase secrets out of browser and voice-agent environments.
-- [x] Keep Twilio disabled and disclose that browser handoff does not make a phone call.
-- [ ] Run end-to-end browser voice tests for new enquiry, existing-client handoff, imminent deadline escalation, consultation booking, reschedule and cancellation.
-- [ ] Verify one-firm-per-service isolation with at least two separate Supabase projects.
+## Production cutover gates
 
-## Deployment and reliability
-- [x] GitHub CI build/typecheck and Python syntax workflow.
-- [x] Vercel deployment and explicit API routing configuration.
-- [ ] Configure Production-scoped Vercel secrets, separate production D1/Worker, and independent production encryption/JWT/service-token secrets before production use.
-- [ ] Configure protected Render/Gemini/Deepgram credentials and test actual firm provisioning.
-- [ ] Test failure/retry handling for Render, D1, Supabase and Cal.com outages.
-- [ ] Run load and recovery testing before multi-firm production traffic.
-- [ ] Have the firm's counsel review jurisdiction-specific professional, privacy, retention and security obligations. CounselDesk is not a compliance certification.
+- [ ] Apply all Platform Supabase migrations in the dedicated central project.
+- [ ] Configure the required Production-only Vercel environment variables.
+- [ ] Preserve the existing encryption key exactly; verify that existing credential envelopes can be decrypted.
+- [ ] Recover/import existing firms and memberships from the previous registry backup before retiring it.
+- [ ] Re-enter provider keys that are not recoverable from the old per-firm runtime.
+- [ ] Run two-firm isolation tests with distinct Supabase projects.
+- [ ] Run live Gemini voice tests and Cartesia tests if enabled.
+- [ ] Validate microphone permissions, interruptions, disconnect behavior and the Hobby five-minute session limit.
+- [ ] Validate Cal.com availability, booking, rescheduling and cancellation using test calendars.
+- [ ] Confirm only one Production deployment is triggered after code/CI and configuration are ready.
+- [ ] Complete privacy, security, legal and load reviews before enabling real client-facing call operations.
+
+## Known limits
+
+- Vercel Hobby's documented function duration maximum is 300 seconds; one voice WebSocket may end at the five-minute platform limit.
+- The app is a browser voice-test and intake workflow; it does not implement PSTN/phone transport.
+- Prior firm data and provider credentials are not automatically migrated without a verified export and the required existing encryption key.

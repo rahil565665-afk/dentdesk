@@ -10,6 +10,7 @@ export default defineConfig({
     port: 3000,
     strictPort: true,
     proxy: {
+      '/api/voice': { target: 'ws://127.0.0.1:10000', ws: true },
       '/api': 'http://127.0.0.1:3001',
       '/ws': { target: 'ws://127.0.0.1:3001', ws: true },
     },

@@ -1,8 +1,8 @@
-"""Tenant-scoped data bridge for independently deployed Pipecat agents.
+"""Tenant-scoped data bridge for the shared Vercel-hosted Pipecat voice runtime.
 
-Firm agent containers never receive the central Supabase secret key. Each uses a
-short-lived HS256 token signed with its own tenant-specific key to call only the
-matching dashboard bridge endpoints.
+The shared runtime never receives the central Supabase secret key. Each active
+WebSocket request uses task-local tenant context and a short-lived HS256 token
+so it can call only the matching dashboard bridge endpoints.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import time
+from contextvars import ContextVar, Token
 from typing import Any
 from urllib.parse import quote, urlparse
 
@@ -22,10 +23,28 @@ class TenantConfigError(RuntimeError):
     """Sanitized configuration or tenant-bridge failure."""
 
 
+_BridgeContext = tuple[str, str, str]
+_bridge_context: ContextVar[_BridgeContext | None] = ContextVar("counseldesk_bridge_context", default=None)
+
+
+def set_bridge_context(tenant_id: str, signing_secret: str, dashboard_origin: str) -> Token[_BridgeContext | None]:
+    """Set credentials for this websocket task only; ContextVar prevents cross-tenant leakage."""
+    return _bridge_context.set((tenant_id, signing_secret, dashboard_origin))
+
+
+def reset_bridge_context(token: Token[_BridgeContext | None]) -> None:
+    _bridge_context.reset(token)
+
+
 def _bridge_settings() -> tuple[str, str, str]:
-    tenant_id = os.getenv("TENANT_ID", "").strip()
-    signing_secret = os.getenv("VOICE_TOKEN_SIGNING_SECRET", "").strip()
-    dashboard_origin = os.getenv("DASHBOARD_ORIGIN", "").strip().rstrip("/")
+    context = _bridge_context.get()
+    if context is not None:
+        tenant_id, signing_secret, dashboard_origin = context
+    else:
+        # Local-development compatibility only. Hosted voice requests always set context.
+        tenant_id = os.getenv("TENANT_ID", "").strip()
+        signing_secret = os.getenv("VOICE_TOKEN_SIGNING_SECRET", "").strip()
+        dashboard_origin = os.getenv("DASHBOARD_ORIGIN", "").strip().rstrip("/")
     if not re.fullmatch(r"[0-9a-fA-F-]{36}", tenant_id):
         raise TenantConfigError("This agent instance has no valid tenant ID")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", signing_secret):
@@ -134,6 +153,14 @@ def normalize_company_row(row: dict[str, Any], tenant_id: str) -> dict[str, Any]
         return result
 
     firm_name = text(raw.get("firm_name"), 160) or text(row.get("name"), 160)
+    raw_credentials = row.get("provider_credentials")
+    if not isinstance(raw_credentials, dict):
+        raw_credentials = {}
+    provider_credentials = {
+        "gemini_api_key": text(raw_credentials.get("gemini_api_key"), 4096),
+        "cartesia_api_key": text(raw_credentials.get("cartesia_api_key"), 4096),
+        "calcom_api_key": text(raw_credentials.get("calcom_api_key"), 4096),
+    }
 
     return {
         "tenant_id": tenant_id,
@@ -150,6 +177,7 @@ def normalize_company_row(row: dict[str, Any], tenant_id: str) -> dict[str, Any]
         "faqs": faqs,
         "calcom": calcom,
         "cartesia_voice_id": text(raw_cartesia.get("voice_id"), 180),
+        "provider_credentials": provider_credentials,
     }
 
 

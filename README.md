@@ -1,145 +1,110 @@
-# CounselDesk — Legal Intake Assistant
+# CounselDesk
 
-CounselDesk is a passcode-protected, multi-firm dashboard for configuring and testing a dedicated AI voice-intake assistant for each law firm. It is built with React, Express, Python/FastAPI, and Pipecat. The browser tester streams microphone audio over an authenticated WebSocket. Gemini handles conversation reasoning. Gemini voice mode uses Gemini speech recognition and speech output; Cartesia voice mode uses Cartesia Ink for speech recognition and Cartesia Sonic for speech output.
+> **Live Production status — checked 24 December 2026:** The latest Vercel Production deployment record is `dpl_CTHzvhfDNuqrDJco6v189q9aLpH7`, built from `main` commit `15ecef9bd2ad17b1ae8763f2adee98509bdbdfab` (the earlier law-firm dashboard release). That deployed version still uses the Cloudflare D1 control-plane API (`CONTROL_PLANE_API_URL` / `CONTROL_PLANE_SERVICE_TOKEN`) for the tenant registry and Render per-firm voice services (`RENDER_REPO_URL` / `RENDER_BRANCH`). Production does **not** currently have `PLATFORM_SUPABASE_URL` or `PLATFORM_SUPABASE_SECRET_KEY`. PR #16 (`979481ceba35bb599bab550ed5b4af3d208fe64a`) is open and has not been merged or deployed. Therefore, the shared Vercel voice-runtime architecture below is the **proposed cutover**, not the currently running Production architecture. Refresh this status block after the production release.
 
-The application supports preliminary enquiry intake, firm-approved information and FAQs, practice-area and jurisdiction context, consultation scheduling, call activity, integration configuration, and a browser voice-test lab. Each firm receives an independent Render-hosted agent and its own Supabase project. Cal.com is an optional external consultation-calendar integration. Every firm has its own IANA timezone and weekly consultation hours.
+> **Do not confuse the two Supabase roles.** Each client enters its own Supabase project URL and secret key inside that client’s workspace; that database stores only that client’s operational records. The proposed `PLATFORM_SUPABASE_URL` and `PLATFORM_SUPABASE_SECRET_KEY` are a separate, once-per-application registry/credential-vault connection. They store the multi-client workspace list, admin/user membership metadata, and encrypted envelopes containing each client’s own Supabase connection details and provider keys. They are **not** a shared database for client calls, contacts, conversations or consultations. The new Vercel-only design removes the old Cloudflare D1 registry, so it still needs a durable central registry. If no central registry service is acceptable, this PR cannot safely be merged until another persistent registry is selected and implemented; a client’s private database cannot by itself tell the dashboard how to discover all other clients.
 
-**Important legal boundary:** CounselDesk is an intake and scheduling assistant, not a legal adviser or a law firm. It must not provide legal advice, assess legal claims, promise representation, or imply that an attorney-client relationship exists. A firm's authorized staff must complete conflict screening and the firm's written engagement process before accepting representation. Callers should provide only basic contact details, the names required for conflict checks, and a high-level matter description. They must not be encouraged to share confidential or highly sensitive information before the firm's screening and engagement process. This demo is not legal-practice compliance certification and must be reviewed by the law firm before use with real enquiries.
+CounselDesk is a passcode-protected, multi-firm dashboard for configuring and testing AI legal-intake assistants. The dashboard, Node API and Python/Pipecat WebSocket voice runtime are all part of **one Vercel project and one production deployment**.
 
-## What the application does
+Creating a firm creates a tenant record and stores its configuration. It does **not** create a separate service, function deployment, project or Vercel deployment. Every firm's voice session is handled by the same Vercel Python function at /api/voice; the function selects the firm's settings and encrypted provider keys only after validating a short-lived tenant-scoped voice token.
 
-The CounselDesk dashboard manages one independent Python/Pipecat voice assistant service per law firm. The dashboard uses the Render API to create, inspect, redeploy, and remove each firm's Render service. Each service runs the shared agent source with a firm-specific tenant ID, provider environment, signing key and firm settings. Provider secrets are submitted to the dashboard server and stored only in the appropriate protected provider environment or encrypted firm integration store.
+## Runtime and data architecture
 
-The dashboard stores platform firm metadata in a private Cloudflare D1 control plane. Each firm's Supabase project stores tenant-scoped operational records such as call and consultation metadata. Supabase credentials are encrypted with AES-256-GCM before they are sent to the control plane. The browser and Python voice agent never receive a firm's Supabase secret key. The agent requests only its own firm's non-secret configuration and writes allowed metadata through a short-lived tenant-scoped signed bridge.
+- **Vercel:** Hosts the Vite dashboard, Node/Express API and the shared FastAPI/Pipecat voice function. api/voice.py maps to /api/voice in the same project. The Python function uses the root requirements.txt.
+- **Shared voice runtime:** One Python app serves all firms. A WebSocket request includes a tenant ID and a short-lived signed token. The server verifies the token against the tenant-derived key, loads only that firm's settings and provider credentials, and runs its Pipecat audio pipeline. Per-request bridge credentials use Python task-local context to prevent cross-tenant leakage.
+- **Platform Supabase:** Stores firm/workspace metadata, memberships, integration status, encrypted firm-database credentials, encrypted provider keys and redacted audit events. Provider secrets are encrypted with AES-256-GCM before storage.
+- **Firm Supabase:** Each firm still uses its own Supabase project for call logs and consultation records. These are data stores, not hosting or deployment services. The central platform key and each firm's database key remain server-side and are never sent to the browser or voice function.
+- **AI/calendar providers:** Gemini is required for reasoning. Speech can use Gemini or Cartesia. Cal.com is optional. Provider keys are loaded per firm for each new voice session.
 
-The assistant's configurable context includes the firm's greeting, practice areas, jurisdictions served, approved intake guidance, structured FAQs, IANA timezone, consultation hours, Cal.com selector, Cartesia voice ID and speech-output mode. It can collect preliminary contact details, opposing-party names for a conflict check, urgency and exact caller-stated deadlines, then route the enquiry to the firm. It does not calculate legal deadlines, advise callers how to respond to legal matters, or confirm that a firm has accepted a matter.
+The same Vercel deployment serves all firms. No per-firm URL is stored, no deployment is created during firm onboarding, and no provider secret is injected into a new service's environment.
 
-Call audio is streamed live to the configured speech/AI providers. Raw audio and the full conversation transcript are not stored persistently by this starter. The live transcript is displayed in the browser session only. The dashboard records metadata-only call events and consultation lifecycle data. Review retention, notice, consent, data residency, access controls and professional-conduct requirements with the firm's counsel before use.
+## Important Vercel WebSocket limit
 
-## Legal intake safeguards
+The connected Vercel project is on the Hobby plan. Vercel documents a maximum function duration of **300 seconds** on Hobby, so a single WebSocket voice session can be terminated after approximately five minutes. The voice tester warns before that limit and explains why a session may disconnect. Vercel Pro documents a maximum duration of 800 seconds, subject to the plan and function configuration. Do not represent the Hobby configuration as suitable for unlimited-length calls.
 
-- The assistant must clearly remain an administrative intake assistant and must not provide legal advice, legal opinions, strategy, predictions or interpretations of law.
-- Before asking for a matter narrative, it asks for the prospective client's name and the names of opposing parties, related entities and other key people required for conflict screening.
-- It requests only a high-level, non-confidential summary before conflict screening. It should pause callers who begin sharing sensitive details and explain that the firm's staff must complete its screening and engagement process.
-- It does not claim the call is privileged, confidential, or sufficient to create an attorney-client relationship.
-- It captures exact dates and urgency as stated by callers, but does not calculate deadlines or promise the firm can meet them. Imminent deadlines are escalated to human staff.
-- Consultation bookings, reschedules and cancellations require the browser user to approve the exact calendar action. A successful booking does not mean the firm has accepted representation.
-- Human escalation in this browser demo is a visible handoff event only; it does not place a telephone call.
+The current product is a browser voice-test and intake workflow. It does not implement PSTN/phone calling, and it has not been provider-backed load-tested for production call-center traffic.
 
-Do not test this application with live confidential matter details until the law firm has approved the intake script, privacy notice, conflict-check workflow, data handling and required professional safeguards.
+## Central platform database setup
 
-## Voice and consultation behavior
+Create a dedicated central Supabase project for CounselDesk administration. In its SQL Editor, apply these migrations in order:
 
-- Gemini handles conversation reasoning in both voice modes.
-- Gemini voice mode uses `GeminiSTTService` and `GeminiTTSService` with the firm's Gemini API key.
-- Cartesia voice mode uses Cartesia Ink speech recognition and Cartesia Sonic speech output; it requires a Cartesia API key and voice ID.
-- Deepgram is not required or used.
-- The firm's weekly hours and IANA timezone are used as scheduling constraints. When Cal.com is configured, availability comes from the connected event type/calendar; only returned slots may be offered. Without a calendar connection, the assistant may collect a preferred callback window but must not claim a consultation is booked.
-- Cal.com needs a numeric event type ID, or an event slug plus exactly one firm username or team slug.
-- Existing consultation changes require an attendee-email match and browser approval of the exact change.
-- The browser voice tester permits one active session per agent process in this evaluation demo. It is not production-grade telephone, WebRTC, call recording or load-tested infrastructure.
+1. supabase/migrations/202610260001_initial_schema.sql
+2. supabase/migrations/202610270002_company_integrations.sql
+3. supabase/migrations/202612240003_platform_integrations.sql
+4. supabase/migrations/202612240004_remove_legacy_service_metadata.sql
 
-## Integrations
+The last migration safely removes obsolete per-service deployment columns from a database that may have received an older schema.
 
-- **Gemini:** conversation reasoning and, in Gemini voice mode, speech recognition and speech output.
-- **Cartesia:** Ink speech recognition and Sonic speech output in Cartesia voice mode.
-- **Cal.com:** optional external consultation calendar. Booking mutations require browser approval.
-- **Supabase:** one dedicated project per firm. Apply the firm schema migration in that firm's project.
-- **Cloudflare D1/Worker:** private platform control plane for firm metadata and encrypted integration envelopes.
-- **Render:** one Python/Pipecat web service per firm.
-- **Twilio:** credential fields may be retained for future work, but `TWILIO_ENABLED=false`. The app does not call Twilio, configure webhooks, provision phone numbers or transfer telephone calls.
+For every firm, create or select that firm's own Supabase project and run:
 
-## Prerequisites
+    supabase/tenant-migrations/0001_dentdesk_operational_schema.sql
 
-- Node.js 22+ and pnpm 11.25.0 for the dashboard.
-- Python 3.11+ for the voice agent.
-- A Cloudflare account with the D1 control-plane database and Worker deployed.
-- A separate Supabase project for each firm and permission to apply the schema migration.
-- A Render account/API key and permission for Render to clone the private GitHub repository.
-- A Gemini API key for conversation reasoning. Cartesia mode additionally requires a Cartesia API key and voice ID; Gemini mode uses Gemini for speech recognition and speech output. Cal.com is optional.
+See [Platform Supabase setup](docs/platform-supabase-setup.md) and the [shared Vercel runtime and data architecture](docs/shared-vercel-runtime-architecture.md) for environment variables, security requirements and migration notes.
 
-Keep `DASHBOARD_ADMIN_PASSCODE`, signing secrets, Render API keys, control-plane service tokens, encryption keys, Gemini/Cartesia keys, and firm Supabase keys out of source control. Never put a secret in a browser-exposed `NEXT_PUBLIC_*` or `VITE_*` variable.
+## Production environment variables
 
-## Local dashboard setup
+Configure these as protected **Production** environment variables in Vercel. Preview deployments are disabled for this project.
 
-1. Copy `.env.example` to an untracked `.env`.
-2. Set `DASHBOARD_ADMIN_PASSCODE`, `DASHBOARD_SESSION_SECRET`, `PLATFORM_JWT_SIGNING_SECRET`, `CONTROL_PLANE_API_URL`, `CONTROL_PLANE_SERVICE_TOKEN`, and `TENANT_CREDENTIAL_ENCRYPTION_KEY`. Use separate high-entropy 32-byte keys encoded as 64 hexadecimal characters for the signing and encryption secrets.
-3. Set `APP_PUBLIC_URL=http://localhost:3000`. Configure Render and provider credentials only when testing provisioning.
-4. Install and run:
+Required:
+- DASHBOARD_ADMIN_PASSCODE — 8–128 characters.
+- DASHBOARD_SESSION_SECRET — at least 32 bytes.
+- PLATFORM_JWT_SIGNING_SECRET — 32-byte secret used to derive tenant-scoped voice and bridge keys.
+- PLATFORM_SUPABASE_URL — root HTTPS URL for the central platform project.
+- PLATFORM_SUPABASE_SECRET_KEY — server-side sb_secret_* or legacy service-role key; never a publishable/anon key.
+- TENANT_CREDENTIAL_ENCRYPTION_KEY — stable 32-byte AES-256-GCM key, encoded as 64 hexadecimal characters.
+- APP_PUBLIC_URL — exact HTTPS origin used by the browser and the shared voice runtime.
 
-   ```bash
-   pnpm install --frozen-lockfile
-   pnpm dev
-   ```
+Optional server-side defaults:
+- GEMINI_API_KEY
+- CARTESIA_API_KEY
+- CARTESIA_VOICE_ID
+- CALCOM_API_KEY
 
-The Vite client listens on `http://localhost:3000`; the Express API listens on port `3001`. Use `pnpm build` for the production client build.
+Prefer per-firm keys entered through Integrations; the application encrypts them in Platform Supabase and uses them for that tenant only. Never place secrets in VITE_* variables or client source.
 
-## Vercel hosted dashboard configuration
+The encryption key must remain unchanged across deployments. Replacing it without re-encrypting every stored credential envelope makes those credentials unrecoverable. Do not paste secrets into chat, commit them, or put them into a client-visible environment variable.
 
-For each hosted deployment, configure these project environment variables in Vercel. Set them for both **Production** and **Preview** when those environments are used:
+## Local development
 
-- `DASHBOARD_ADMIN_PASSCODE` — 8–128 characters; the dashboard administrator passcode.
-- `DASHBOARD_SESSION_SECRET` — at least 32 random bytes (64 hexadecimal characters recommended); signs dashboard sessions.
-- `PLATFORM_JWT_SIGNING_SECRET` — a separate 32-byte signing secret (64 hexadecimal characters recommended); signs tenant-scoped platform/agent tokens.
-- `APP_PUBLIC_URL` — the exact HTTPS dashboard origin used by the deployment.
-- `CONTROL_PLANE_API_URL`, `CONTROL_PLANE_SERVICE_TOKEN`, and `TENANT_CREDENTIAL_ENCRYPTION_KEY` — the private control-plane endpoint, service token, and tenant-credential encryption key.
+Run the dashboard and Node API:
 
-Keep all passcodes, tokens, signing keys and encryption keys as Vercel Secret environment variables. Use distinct production values and a production control-plane deployment/database for a real production rollout; do not expose secrets through `VITE_*` variables or commit them to source control.
+    pnpm install
+    cp .env.example .env
+    pnpm dev
 
-**After changing an environment variable, create a new deployment in the affected environment.** Existing deployments retain the environment values they were created with. Prefer a new Git-triggered deployment from the production branch when refreshing Production configuration, and confirm that the new deployment is assigned to the production domain.
+Run the shared Python voice app locally in a second terminal:
 
-## Cloudflare control plane
+    cd agent
+    python -m venv .venv
+    . .venv/bin/activate
+    pip install -r requirements.txt
+    cp .env.example .env
+    set -a
+    . ./.env
+    set +a
+    uvicorn main:APP --host 0.0.0.0 --port 10000 --no-access-log
 
-See [control-plane/README.md](control-plane/README.md). It uses a D1 binding named `DB` and a Worker secret named `SERVICE_TOKEN`. All `/v1/*` requests require the server-to-server token. Browser clients and Render voice agents must never receive this token.
+Vite proxies /api/voice WebSocket requests to the local Python process. Local dashboard and voice processes must share the same PLATFORM_JWT_SIGNING_SECRET and APP_PUBLIC_URL=http://localhost:3000.
 
-The control-plane database migration is `control-plane/migrations/0001_initial.sql`. Apply it to the intended D1 database before using the dashboard. For production, use a separate production D1 database/Worker and separate production service, encryption and signing secrets. Do not share preview control-plane data or secrets with production.
+## Validation and release
 
-## Firm Supabase setup
+CI runs TypeScript type checking, Node integration tests, the Vite production build, Python dependency installation, Python compilation, unit tests and an import check of the actual Vercel ASGI entrypoint.
 
-For each firm, create or select a dedicated Supabase project. In that project's SQL Editor, run:
+Before the single production release:
+1. Apply all four central Platform Supabase migrations.
+2. Set and verify all required Production environment variables without changing the existing encryption key.
+3. Recover/import any existing firm and membership data before retiring the old registry. The previous registry export was not available during this code review; do not assume existing firms have been migrated.
+4. Re-enter any provider credentials that existed only in the previous per-firm runtime. Those keys are not automatically recoverable from this repository.
+5. Test login, firm listing, a firm's Supabase connection, native Gemini voice, Cartesia voice if enabled, interruptions, the five-minute disconnect behavior, and Cal.com booking/rescheduling/cancellation with real test accounts.
+6. Confirm the production function logs and tenant isolation with at least two test firms.
 
-```text
-supabase/tenant-migrations/0001_dentdesk_operational_schema.sql
-```
+Do not merge or deploy while the required Platform Supabase project or Production environment variables are missing. A successful build alone does not prove that production data access or real provider sessions work.
 
-Then enter the HTTPS Supabase project URL and a service-role/secret key in the firm's onboarding form. The dashboard verifies the schema and encrypts the connection credentials before storing their envelope in the control plane. The key is never sent to the browser bundle or the Python voice agent.
+## Repository layout
 
-The migration creates firm-scoped operational tables for call logs, conversation-message schema support, consultation metadata and schema versioning. The current voice agent writes metadata-only call and consultation lifecycle records; it does not persist the full transcript. Apply the migration to a fresh, dedicated firm project, and review existing data and policies before applying it to a project that already contains records.
-
-## Render provisioning
-
-The dashboard needs these protected server-side variables to create firm agents:
-
-- `RENDER_API_KEY`
-- `RENDER_REPO_URL` pointing to the private CounselDesk repository
-- `RENDER_BRANCH` (normally `main`)
-- `RENDER_REGION`
-
-You may also configure `RENDER_OWNER_ID` when the Render API key can access more than one workspace. Gemini may be provided in the firm's onboarding form or as a protected server default. Cartesia and Cal.com keys may be supplied per firm. Render must be authorized to clone the private repository through its Git provider integration; a Render API key alone does not grant GitHub repository access.
-
-Render Free services may sleep after inactivity. The dashboard wakes an agent only when a user explicitly starts a browser voice test. There is no background keepalive. A Render restart can disconnect an active WebSocket session.
-
-## Run the Pipecat agent locally
-
-From `agent/`:
-
-```bash
-python3 -m venv .venv
-. .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-```
-
-Set `TENANT_ID`, `GEMINI_API_KEY`, `DASHBOARD_ORIGIN`, and `VOICE_TOKEN_SIGNING_SECRET`. For Cartesia voice mode, also set `CARTESIA_API_KEY` and include the firm's Cartesia voice ID in firm configuration. The agent does not need a Supabase URL or Supabase secret key. The dashboard gives it a short-lived, tenant-scoped signed bridge token.
-
-## Project structure
-
-- `src/client/` — CounselDesk dashboard, passcode sign-in, firm setup, integrations, call activity and browser voice tester.
-- `src/server/` — API, authentication, Render provisioning, D1 control-plane access, encrypted firm integrations and tenant-scoped agent bridge.
-- `agent/` — Python/FastAPI Pipecat legal-intake agent, Gemini, Cartesia and Cal.com adapter.
-- `control-plane/` — Cloudflare Worker and D1 migration for firm metadata and encrypted integration envelopes.
-- `supabase/tenant-migrations/` — firm-owned Supabase operational schema.
-
-## Current limitations
-
-CounselDesk is an evaluation starter, not a law-practice management system, case-management platform, secure document portal, conflict-check engine, legal research tool or compliance certification. It does not automatically validate a firm's authority to practise in a jurisdiction. It does not persist full voice transcripts or raw audio. Phone transfer/telephony is not implemented. Only one active browser voice session per agent process is supported. Test end-to-end access, isolation, retention and recovery before any real-world use.
+- src/client/ — dashboard, firm settings, integrations, call activity and browser voice tester.
+- src/server/ — Node API, authentication, Platform Supabase and encrypted tenant/provider credentials.
+- api/voice.py — Vercel Python Function entrypoint for the shared voice runtime.
+- agent/ — Pipecat voice pipeline, task-local tenant bridge, scheduling and provider adapters.
+- supabase/migrations/ — central platform database migrations.
+- supabase/tenant-migrations/ — operational schema applied separately to each firm's Supabase project.

@@ -7,16 +7,10 @@ import type { Company, IntegrationStatus, SessionUser } from './types.js';
 const VoiceTester = React.lazy(() => import('./VoiceTester.js').then((module) => ({ default: module.VoiceTester })));
 
 type Page = 'overview' | 'voice' | 'firm' | 'integrations' | 'calls';
-type ExtendedCompany = Company & { render_service_url?: string; agentUrl?: string };
-type DeploymentSnapshot = { configured: boolean | null; published: boolean | null; runtimeReady: boolean | null; status: string; error: string };
+type DeploymentSnapshot = { configured: boolean | null; runtimeReady: boolean | null; status: string; error: string };
 type UsageSummary = { calls: number; appointments: number; escalationCount: number; talkSeconds: number; periodStart: string };
 
 const shortName = (name: string) => name.split(' ').slice(0, 2).map((word) => word[0]).join('').toUpperCase();
-const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object';
-const firstBoolean = (source: Record<string, unknown>, names: string[]): boolean | null => {
-  for (const name of names) if (typeof source[name] === 'boolean') return source[name] as boolean;
-  return null;
-};
 
 export function App() {
   const [user, setUser] = useState<SessionUser | null>(null);
@@ -151,8 +145,10 @@ export function App() {
     { id: 'integrations', label: 'Integrations', icon: SlidersHorizontal },
     { id: 'calls', label: 'Call activity', icon: Activity },
   ];
-  const extendedActive = active as ExtendedCompany | null;
-  const voiceTenant = extendedActive ? { ...extendedActive, agentUrl: extendedActive.render_service_url || '' } as Company : null;
+  const voiceTenant = active ? {
+    ...active,
+    agentUrl: `${window.location.origin}/api/voice?tenant_id=${encodeURIComponent(active.id)}`,
+  } as Company : null;
 
   return <div className="app-shell">
     <aside className={`sidebar ${navOpen ? '' : 'sidebar-collapsed'}`}>
@@ -169,8 +165,8 @@ export function App() {
         {active && <div className="tenant-context"><div className="tenant-monogram">{shortName(active.name)}</div><div className="tenant-context-name"><span>ACTIVE FIRM</span><strong>{active.name}</strong></div><div className="tenant-switcher"><select aria-label="Choose active law firm" value={active.id} onChange={(event) => setActiveId(event.target.value)}>{tenants.map((tenant) => <option key={tenant.id} value={tenant.id}>{tenant.name}</option>)}</select><ChevronDown size={14} /></div><span className={`pill ${active.is_active ? 'active-pill' : 'paused-pill'}`}><i />{active.is_active ? 'ACTIVE' : 'PAUSED'}</span></div>}
         {!active && user.isPlatformAdmin && tenantsLoading && <div className="workspace-loading"><span className="spinner" /><span>Loading law firm workspaces…</span></div>}
         {!active && user.isPlatformAdmin && !tenantsLoading && tenantsLoadFailed && <div className="empty-state"><div className="empty-icon"><Activity size={22} /></div><h2>Could not load law firm workspaces</h2><p>Your session is active, but the firm list could not be retrieved. Check your connection and retry.</p><button className="button secondary" onClick={() => void load(false, true)}>Retry loading firms</button></div>}
-        {!active && user.isPlatformAdmin && !tenantsLoading && !tenantsLoadFailed && <div className="empty-state"><div className="empty-icon"><Scale size={22} /></div><h2>Create your first firm intake assistant</h2><p>Each firm intake assistant runs as a separate Render service, using this shared codebase.</p><button className="button primary" onClick={() => setShowCreate(true)}><Plus size={16} /> Add firm intake assistant</button></div>}
-        {active && page === 'overview' && <Overview tenant={active as ExtendedCompany} go={setPage} canManage={user.isPlatformAdmin} onUpdate={(next) => setTenants((items) => items.map((item) => item.id === next.id ? next : item))} />}
+        {!active && user.isPlatformAdmin && !tenantsLoading && !tenantsLoadFailed && <div className="empty-state"><div className="empty-icon"><Scale size={22} /></div><h2>Create your first firm intake assistant</h2><p>Each firm's assistant runs inside the same Vercel deployment. Creating a firm adds configuration, not another deployment.</p><button className="button primary" onClick={() => setShowCreate(true)}><Plus size={16} /> Add firm intake assistant</button></div>}
+        {active && page === 'overview' && <Overview tenant={active} go={setPage} />}
         {active && page === 'voice' && voiceTenant && <React.Suspense fallback={<div className="loading-screen"><div className="spinner" /><span>Loading voice test tools</span></div>}><VoiceTester tenant={voiceTenant} /></React.Suspense>}
         {active && page === 'firm' && <FirmSetup tenant={active} onUpdate={(next) => setTenants((items) => items.map((item) => item.id === next.id ? next : item))} />}
         {active && page === 'integrations' && <Integrations tenant={active} />}
@@ -180,39 +176,31 @@ export function App() {
     {showCreate && <CreateFirmModal
       onClose={() => setShowCreate(false)}
       onCreate={createTenant}
-      onUpdate={(next) => setTenants((items) => items.map((item) => item.id === next.id ? next : item))}
       onOpenFirm={() => { setShowCreate(false); setPage('firm'); }}
     />}
   </div>;
 }
 
-function Overview({ tenant, go, canManage, onUpdate }: { tenant: ExtendedCompany; go: (page: Page) => void; canManage: boolean; onUpdate: (next: Company) => void }) {
+function Overview({ tenant, go }: { tenant: Company; go: (page: Page) => void }) {
   const [integrations, setIntegrations] = useState<Record<string, IntegrationStatus>>({});
   const [calls, setCalls] = useState<any[]>([]);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
   const [usageLoading, setUsageLoading] = useState(true);
   const [usageError, setUsageError] = useState('');
-  const [deployment, setDeployment] = useState<DeploymentSnapshot>({ configured: null, published: null, runtimeReady: null, status: 'Not checked', error: '' });
+  const [deployment, setDeployment] = useState<DeploymentSnapshot>({ configured: true, runtimeReady: null, status: 'Shared Vercel runtime', error: '' });
   const [refreshing, setRefreshing] = useState(false);
-  const [lifecycleBusy, setLifecycleBusy] = useState(false);
-  const [lifecycleNotice, setLifecycleNotice] = useState('');
   async function refreshDeployment() {
     setRefreshing(true);
     try {
-      const response: unknown = await api.deploymentStatus(tenant.id);
-      const data = isRecord(response) ? response : {};
-      const status = typeof data.status === 'string' ? data.status : typeof data.state === 'string' ? data.state : 'Status received';
-      const error = typeof data.error === 'string' ? data.error : typeof data.message === 'string' && data.ok === false ? data.message : '';
+      const data = await api.deploymentStatus(tenant.id);
       setDeployment({
-        configured: firstBoolean(data, ['serviceConfigured', 'configured']) ?? Boolean(tenant.render_service_url),
-        published: firstBoolean(data, ['published', 'deployed']) ?? Boolean(tenant.render_service_url),
-        runtimeReady: firstBoolean(data, ['runtimeReady', 'runtime_ready', 'ready', 'healthy']),
-        status,
-        error,
+        configured: data.runtimeAvailable === true,
+        runtimeReady: typeof data.runtimeReady === 'boolean' ? data.runtimeReady : null,
+        status: typeof data.status === 'string' ? data.status : 'Shared Vercel runtime',
+        error: typeof data.error === 'string' ? data.error : typeof data.message === 'string' && data.ok === false ? data.message : '',
       });
-      if (isRecord(data.tenant)) onUpdate(data.tenant as unknown as Company);
     } catch (cause) {
-      setDeployment((current) => ({ ...current, error: cause instanceof Error ? cause.message : 'Could not refresh deployment status.' }));
+      setDeployment((current) => ({ ...current, error: cause instanceof Error ? cause.message : 'Could not refresh runtime status.' }));
     } finally { setRefreshing(false); }
   }
   useEffect(() => {
@@ -231,33 +219,11 @@ function Overview({ tenant, go, canManage, onUpdate }: { tenant: ExtendedCompany
     });
     return () => { current = false; };
   }, [tenant.id]);
-  async function redeployAgent() {
-    setLifecycleBusy(true); setLifecycleNotice('');
-    try {
-      const result = await api.redeploy(tenant.id);
-      setDeployment((current) => ({ ...current, status: 'deploying', error: '' }));
-      setLifecycleNotice(result.message);
-    } catch (cause) {
-      setLifecycleNotice(cause instanceof Error ? cause.message : 'Could not request a redeployment.');
-    } finally { setLifecycleBusy(false); }
-  }
-  async function removeAgent() {
-    if (!window.confirm(`Delete the Render service for ${tenant.name}? This removes the agent and its saved Render environment values, but preserves the firm's Supabase call and consultation history.`)) return;
-    setLifecycleBusy(true); setLifecycleNotice('');
-    try {
-      const result = await api.deleteAgent(tenant.id);
-      onUpdate(result.tenant);
-      setDeployment({ configured: false, published: false, runtimeReady: null, status: 'Not deployed', error: '' });
-      setLifecycleNotice(result.message);
-    } catch (cause) {
-      setLifecycleNotice(cause instanceof Error ? cause.message : 'Could not remove the Render service.');
-    } finally { setLifecycleBusy(false); }
-  }
   const checks = [
     { id: 'gemini', label: 'Gemini Live', value: integrations.gemini?.configured },
     { id: 'cartesia', label: 'Cartesia voice', value: integrations.cartesia?.configured },
     { id: 'calcom', label: 'Cal.com', value: integrations.calcom?.configured },
-    { id: 'supabase', label: 'Central Supabase store', value: integrations.supabase?.configured },
+    { id: 'supabase', label: 'Firm Supabase database', value: integrations.supabase?.configured },
   ];
   const ready = checks.filter((item) => item.value).length;
   const yesNo = (value: boolean | null) => value === null ? 'Not reported' : value ? 'Yes' : 'No';
@@ -272,7 +238,7 @@ function Overview({ tenant, go, canManage, onUpdate }: { tenant: ExtendedCompany
     : 'Last 30 days';
   return <><div className="overview-grid"><section className="panel readiness-panel"><div className="panel-head"><div><div className="eyebrow">SERVICE CONFIGURATION</div><h2>Intake stack</h2></div><div className="readiness-score"><strong>{ready}<small>/4</small></strong><span>CONFIGURED</span></div></div><div className="readiness-list">{checks.map((item) => <div className="readiness-row" key={item.id}><span className={`provider-icon ${item.id}`}><i /></span><span className="provider-name">{item.label}</span><span className={`readiness-state ${item.value ? 'ok' : ''}`}><i />{item.value ? 'Configured' : 'Needs setup'}</span></div>)}</div><button className="text-link" onClick={() => go('integrations')}>Manage provider settings <ChevronRight size={15} /></button></section><section className="panel test-panel"><div className="eyebrow">BROWSER TEST</div><div className="test-visual"><div className="test-orbit"><Mic2 size={24} /></div><div className="test-wave"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></div><h2>Try a conversation</h2><p>Check the greeting, audio quality, and escalation flow before phone integration.</p><button className="button secondary" onClick={() => go('voice')}>Open voice test <ChevronRight size={15} /></button></section></div>
     <section className="panel deployment-panel"><div className="panel-head"><div><div className="eyebrow">USAGE SUMMARY</div><h2>Last 30 days</h2></div><span className="mini-badge">{usage ? periodLabel : '30-day period'}</span></div>{usageLoading ? <div className="readiness-list"><div className="readiness-row"><span className="provider-name">Loading firm usage…</span></div></div> : usageError ? <div className="alert error">{usageError}</div> : usage && usage.calls === 0 && usage.appointments === 0 && usage.escalationCount === 0 && usage.talkSeconds === 0 ? <div className="panel empty-activity"><CalendarDays size={20} /><span>No usage recorded for this period.</span></div> : usage ? <div className="readiness-list"><div className="readiness-row"><span className="provider-name">Calls</span><span className="readiness-state">{usage.calls.toLocaleString()}</span></div><div className="readiness-row"><span className="provider-name">Consultations</span><span className="readiness-state">{usage.appointments.toLocaleString()}</span></div><div className="readiness-row"><span className="provider-name">Handoffs</span><span className="readiness-state">{usage.escalationCount.toLocaleString()}</span></div><div className="readiness-row"><span className="provider-name">Talk time</span><span className="readiness-state">{talkTime(usage.talkSeconds)}</span></div></div> : null}</section>
-    <section className="panel deployment-panel"><div className="panel-head"><div><div className="eyebrow">RENDER SERVICE · DEPLOYMENT</div><h2>Service and runtime status</h2></div><button className="button secondary" onClick={() => void refreshDeployment()} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh status'}</button></div><div className="readiness-list"><div className="readiness-row"><span className="provider-name">Service configured</span><span className={`readiness-state ${deployment.configured ? 'ok' : ''}`}><i />{yesNo(deployment.configured)}</span></div><div className="readiness-row"><span className="provider-name">Published to Render</span><span className={`readiness-state ${deployment.published ? 'ok' : ''}`}><i />{yesNo(deployment.published)}</span></div><div className="readiness-row"><span className="provider-name">Runtime ready now</span><span className={`readiness-state ${deployment.runtimeReady ? 'ok' : ''}`}><i />{yesNo(deployment.runtimeReady)}</span></div><div className="readiness-row"><span className="provider-name">Deployment status</span><span className="readiness-state">{deployment.status}</span></div></div><div className="privacy-note"><ShieldCheck size={16} /><span>Free service — may sleep. A configured or published service is not necessarily awake or runtime-ready.</span></div>{lifecycleNotice && <div className="alert">{lifecycleNotice}</div>}{canManage && tenant.render_service_id && <div className="modal-actions"><button className="button secondary" onClick={() => void redeployAgent()} disabled={lifecycleBusy}>{lifecycleBusy ? 'Working…' : 'Redeploy agent'}</button><button className="button secondary" onClick={() => void removeAgent()} disabled={lifecycleBusy}>Delete Render service</button></div>}{!tenant.render_service_url && <div className="alert">No Render service URL is registered; this firm is undeployed.</div>}{deployment.error && <div className="alert error">Deployment status: {deployment.error}</div>}</section>
+    <section className="panel deployment-panel"><div className="panel-head"><div><div className="eyebrow">SHARED VERCEL RUNTIME</div><h2>Voice runtime and configuration</h2></div><button className="button secondary" onClick={() => void refreshDeployment()} disabled={refreshing}>{refreshing ? 'Checking…' : 'Refresh status'}</button></div><div className="readiness-list"><div className="readiness-row"><span className="provider-name">Shared deployment</span><span className="readiness-state ok"><i />Active</span></div><div className="readiness-row"><span className="provider-name">Firm configuration</span><span className={`readiness-state ${deployment.runtimeReady ? 'ok' : ''}`}><i />{deployment.runtimeReady === null ? 'Not checked' : deployment.runtimeReady ? 'Ready' : 'Needs setup'}</span></div><div className="readiness-row"><span className="provider-name">Runtime status</span><span className="readiness-state">{deployment.status}</span></div></div><div className="privacy-note"><ShieldCheck size={16} /><span>All firms use the same Python/Pipecat voice function in this Vercel project. Adding a firm does not create a separate service or deployment. On the current Vercel Hobby plan, a WebSocket session is limited to about five minutes.</span></div>{deployment.error && <div className="alert error">Runtime status: {deployment.error}</div>}</section>
     <div className="section-title-row"><div><div className="eyebrow">LATEST ACTIVITY</div><h2>Recent calls</h2></div><button className="text-link" onClick={() => go('calls')}>View call history <ChevronRight size={15} /></button></div><CallTable rows={calls.slice(0, 5)} />{!calls.length && <div className="panel empty-activity"><CalendarDays size={20} /><span>No enquiry calls recorded yet. Start a browser voice test to see activity here.</span></div>}</>;
 }
 
@@ -386,7 +352,7 @@ function Integrations({ tenant }: { tenant: Company }) {
     <div className="secret-footnote"><ShieldCheck size={15} />Use a different Supabase project for every firm unless you deliberately intend to share one database.</div>
   </> : <>
     {provider === 'calcom' && <div className="privacy-note"><ShieldCheck size={16} /><span>Use a numeric event type ID, or an event slug with either the owner’s username or the team slug. A slug alone cannot identify a Cal.com calendar.</span></div>}
-    {provider === 'twilio' && <><div className="alert">Credentials only — not connected.</div><div className="privacy-note"><ShieldCheck size={16} /><span>Values may be stored in the Render service environment, but this app does not validate or use them, call Twilio, configure webhooks, route phone calls, or enable the phone transport. The phone transport remains disconnected.</span></div></>}
+    {provider === 'twilio' && <><div className="alert">Credentials only — not connected.</div><div className="privacy-note"><ShieldCheck size={16} /><span>This app does not validate or use these credentials, call Twilio, configure webhooks, route phone calls, or enable phone transport. Phone integration remains disconnected.</span></div></>}
     <form onSubmit={(event) => void save(event)}>
       {provider === 'gemini' && secretInput('geminiApiKey', 'Gemini API key')}
       {provider === 'cartesia' && <>{secretInput('cartesiaApiKey', 'Cartesia API key')}{textInput('cartesiaVoiceId', 'Cartesia voice ID')}</>}
@@ -416,7 +382,7 @@ function WorkingHoursEditor({ value, onChange }: { value: Record<string, { enabl
     return <div className="working-hours-row" key={day.key}><label className="working-hours-day"><input type="checkbox" checked={hours.enabled} onChange={(event) => onChange({ ...value, [day.key]: { ...hours, enabled: event.target.checked } })} /><span>{day.label}</span></label><input aria-label={day.label + ' opening time'} type="time" value={hours.start} disabled={!hours.enabled} onChange={(event) => onChange({ ...value, [day.key]: { ...hours, start: event.target.value } })} /><span>to</span><input aria-label={day.label + ' closing time'} type="time" value={hours.end} disabled={!hours.enabled} onChange={(event) => onChange({ ...value, [day.key]: { ...hours, end: event.target.value } })} /></div>;
   })}</div>;
 }
-function CreateFirmModal({ onClose, onCreate, onUpdate, onOpenFirm }: {
+function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
   onClose: () => void;
   onCreate: (input: {
     name: string;
@@ -444,7 +410,6 @@ function CreateFirmModal({ onClose, onCreate, onUpdate, onOpenFirm }: {
       supabaseSecretKey: string;
     };
   }) => Promise<Company>;
-  onUpdate: (tenant: Company) => void;
   onOpenFirm: () => void;
 }) {
   const [name, setName] = useState('Northstar Legal Group');
@@ -469,7 +434,7 @@ function CreateFirmModal({ onClose, onCreate, onUpdate, onOpenFirm }: {
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [createdTenant, setCreatedTenant] = useState<Company | null>(null);
-  const [buildState, setBuildState] = useState<'idle' | 'building' | 'live' | 'failed' | 'timeout'>('idle');
+  const [buildState, setBuildState] = useState<'idle' | 'live'>('idle');
   const [buildStatus, setBuildStatus] = useState('');
   const mountedRef = React.useRef(true);
   const closeRequestRef = React.useRef<() => void>(() => undefined);
@@ -477,9 +442,7 @@ function CreateFirmModal({ onClose, onCreate, onUpdate, onOpenFirm }: {
   function requestClose() {
     if (saving) return;
     const message = createdTenant
-      ? buildState === 'building' || buildState === 'timeout'
-        ? 'This receptionist has been saved. Closing this window will not cancel its Render build; it will continue in the background. Close the build window?'
-        : 'This receptionist has been saved in your firm workspaces. Close this window?'
+      ? 'This receptionist has been saved in the shared Vercel deployment. Close this window?'
       : 'Discard this unfinished receptionist setup? Your entered details will be lost.';
     if (window.confirm(message)) onClose();
   }
@@ -506,51 +469,6 @@ function CreateFirmModal({ onClose, onCreate, onUpdate, onOpenFirm }: {
   function changeName(value: string) {
     setName(value);
     setSlug(value.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''));
-  }
-
-  async function refreshBuildStatus(tenant: Company): Promise<boolean> {
-    try {
-      const data = await api.deploymentStatus(tenant.id);
-      const currentTenant = isRecord(data.tenant) ? data.tenant as unknown as Company : null;
-      if (currentTenant && mountedRef.current) {
-        setCreatedTenant(currentTenant);
-        onUpdate(currentTenant);
-      }
-      const status = typeof data.status === 'string' ? data.status.toLowerCase() : '';
-      if (status === 'live' || currentTenant?.render_deployment_status === 'live') {
-        if (mountedRef.current) {
-          setBuildState('live');
-          setBuildStatus('The receptionist is deployed and its Render service reports live.');
-        }
-        return true;
-      }
-      if (['build_failed', 'update_failed', 'failed', 'error'].includes(status) || currentTenant?.render_deployment_status === 'failed') {
-        if (mountedRef.current) {
-          setBuildState('failed');
-          setBuildStatus(typeof data.message === 'string' ? data.message : 'Render could not complete the receptionist build. Open the firm workspace to review and retry deployment.');
-        }
-        return true;
-      }
-      if (mountedRef.current) {
-        setBuildStatus(typeof data.message === 'string' ? data.message : 'Render deployment status: ' + (status || 'checking') + '.');
-      }
-      return false;
-    } catch (cause) {
-      if (mountedRef.current) setBuildStatus(cause instanceof Error ? 'Could not refresh build status: ' + cause.message : 'Could not refresh build status.');
-      return false;
-    }
-  }
-
-  async function monitorBuild(tenant: Company) {
-    const deadline = Date.now() + 10 * 60 * 1000;
-    while (mountedRef.current && Date.now() < deadline) {
-      if (await refreshBuildStatus(tenant)) return;
-      await new Promise((resolve) => window.setTimeout(resolve, 5000));
-    }
-    if (mountedRef.current) {
-      setBuildState('timeout');
-      setBuildStatus('The build is taking longer than expected. The receptionist is saved and Render may still be building it. Refresh the status or open the firm workspace to retry later.');
-    }
   }
 
   async function submit(event: React.FormEvent) {
@@ -623,15 +541,15 @@ function CreateFirmModal({ onClose, onCreate, onUpdate, onOpenFirm }: {
       });
       if (mountedRef.current) {
         setCreatedTenant(created);
-        setBuildState('building');
-        setBuildStatus('The firm record and Render service have been created. Waiting for the first deployment to finish…');
+        setBuildState('live');
+        setBuildStatus('The firm settings are saved. Its voice agent uses the shared Vercel runtime; no separate deployment was created.');
       }
     } catch (cause) {
       if (mountedRef.current) setError(cause instanceof Error ? cause.message : 'Could not create the firm intake assistant. Check the details and try again.');
     } finally {
       if (mountedRef.current) setSaving(false);
     }
-    if (created) await monitorBuild(created);
+    // The shared Vercel voice function is deployed with the dashboard; no per-firm build is needed.
   }
 
   const secretField = (label: string, value: string, change: (value: string) => void, required = false) => <label className="form-field"><span>{label}</span><input type="password" autoComplete="new-password" value={value} onChange={(event) => change(event.target.value)} placeholder={required ? 'Required for this firm' : 'Leave blank to use a protected server default'} required={required} /></label>;
@@ -641,12 +559,12 @@ function CreateFirmModal({ onClose, onCreate, onUpdate, onOpenFirm }: {
       <div className="modal-head">
         <div>
           <div className="eyebrow">NEW LAW FIRM</div>
-          <h2 id="create-tenant-title">{createdTenant ? 'Building receptionist' : 'Add law firm'}</h2>
+          <h2 id="create-tenant-title">{createdTenant ? 'Receptionist configured' : 'Add law firm'}</h2>
         </div>
         <button type="button" className="icon-button" onClick={requestClose} disabled={saving} aria-label="Close"><X size={18} /></button>
       </div>
       {!createdTenant ? <>
-        <p>Creates a dedicated voice service and binds it to this firm’s own Supabase project. The firm's database key is verified server-side, encrypted, and never sent to the voice agent.</p>
+        <p>Adds this law firm to the shared Vercel-hosted voice runtime and connects its own Supabase project. No separate application or voice deployment is created.</p>
         {error && <div className="alert error">{error}</div>}
         <form onSubmit={(event) => void submit(event)}>
           <label className="form-field"><span>Firm name</span><input required maxLength={160} value={name} onChange={(event) => changeName(event.target.value)} placeholder="e.g. Northstar Legal Group" /></label>
@@ -680,22 +598,18 @@ function CreateFirmModal({ onClose, onCreate, onUpdate, onOpenFirm }: {
             <button type="button" className="button ghost" onClick={requestClose} disabled={saving}>Cancel</button>
             <button type="submit" className="button primary" disabled={saving}>{saving && <span className="button-spinner" aria-hidden="true" />}{saving ? 'Creating firm…' : 'Create receptionist'}</button>
           </div>
-          {saving && <div className="login-progress" role="status" aria-live="polite">Validating the firm database and requesting its voice service. Keep this window open.</div>}
+          {saving && <div className="login-progress" role="status" aria-live="polite">Verifying the firm's database and saving encrypted configuration.</div>}
         </form>
       </> : <>
         <div className="privacy-note"><Activity size={16} /><span>{buildStatus}</span></div>
         <div className="readiness-list">
           <div className="readiness-row"><span className="provider-name">Firm record</span><span className="readiness-state ok"><i />Saved · {createdTenant.name}</span></div>
-          <div className="readiness-row"><span className="provider-name">Voice service</span><span className="readiness-state">{buildState === 'live' ? 'Live' : buildState === 'failed' ? 'Build failed' : buildState === 'timeout' ? 'Still building' : 'Building'}</span></div>
+          <div className="readiness-row"><span className="provider-name">Voice agent</span><span className="readiness-state"><i />Configured · shared Vercel runtime</span></div>
         </div>
-        {buildState === 'failed' && <div className="alert error">{buildStatus}</div>}
-        {buildState === 'live' && <div className="alert">The receptionist is live. You can now open its firm workspace.</div>}
-        {buildState === 'timeout' && <div className="alert">The receptionist is saved and remains available in your firm list even if you close this window.</div>}
+        {buildState === 'live' && <div className="alert">Firm configuration is saved. Test the voice agent from its workspace to verify its provider credentials and runtime session.</div>}
         <div className="modal-actions">
-          <button type="button" className="button secondary" onClick={() => void refreshBuildStatus(createdTenant)}>Refresh build status</button>
           <button type="button" className="button primary" onClick={onOpenFirm}>Open firm workspace</button>
         </div>
-        {(buildState === 'building' || buildState === 'timeout') && <div className="login-progress" role="status" aria-live="polite">This window will stay open while Render builds the receptionist. You may close it after confirming; the build continues on Render.</div>}
       </>}
     </section>
   </div>;

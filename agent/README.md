@@ -1,72 +1,56 @@
-# CounselDesk Legal Intake Pipecat Agent
+# CounselDesk shared Pipecat voice runtime
 
-The Python/FastAPI service runs one firm's legal-intake assistant. Each Render service is pinned to one `TENANT_ID`, one tenant-derived voice signing secret, and the dashboard's exact HTTPS origin. It streams browser microphone audio over Pipecat and uses Gemini for conversation reasoning. Gemini voice mode uses Gemini speech recognition and speech output; Cartesia voice mode uses Cartesia Ink speech recognition and Cartesia Sonic speech output.
+> **Production status — checked 24 December 2026:** The live Vercel Production deployment is still the previous release (commit `15ecef9bd2ad17b1ae8763f2adee98509bdbdfab`); PR #16 is not merged or deployed. This document describes the intended shared Vercel Python runtime after that cutover, not the currently running per-firm Render services.
 
-This is a preliminary administrative intake assistant, not an attorney, paralegal, legal-advice service or law firm. It must not provide legal advice, interpret law, assess merits, predict outcomes, calculate deadlines, imply privilege, or claim the firm has accepted representation. Authorized firm staff must complete conflict checks and the firm's written engagement process. Callers should provide only basic contact details, conflict-check names and a high-level matter summary. Do not invite confidential or highly sensitive details before the firm's process.
+The Python/FastAPI service in agent/main.py is imported by api/voice.py and deployed as **one Vercel Python Function** alongside the Vite dashboard and Node API. Every firm shares this runtime. Firm onboarding stores configuration and encrypted credentials; it does not create a separate service or deployment.
 
-## Runtime configuration
+The pipeline streams browser microphone audio over Pipecat's protobuf WebSocket transport. Gemini handles conversation reasoning in both speech modes. Gemini mode uses Gemini speech recognition/output; Cartesia mode uses Cartesia Ink speech recognition and Cartesia Sonic speech output.
 
-- `TENANT_ID` — one firm UUID, fixed to this Render service.
-- `VOICE_TOKEN_SIGNING_SECRET` — tenant-specific 64-hex HMAC key.
-- `DASHBOARD_ORIGIN` — exact HTTPS origin of the CounselDesk dashboard.
-- `GEMINI_API_KEY` — required for conversation reasoning and Gemini voice mode.
-- `CARTESIA_API_KEY` plus the firm's Cartesia voice ID — required when Cartesia voice mode is selected. Cartesia supplies both recognition (Ink) and speech output (Sonic).
-- `CALCOM_API_KEY` — optional consultation-calendar integration.
-- `PORT` — supplied by Render; defaults to `10000`.
+This is an administrative legal-intake assistant, not an attorney, paralegal, legal-advice service or law firm. It must not give legal advice, assess merits, calculate deadlines, imply privilege or say the firm has accepted representation. Authorized firm staff must complete conflict checks and the firm's written engagement process.
 
-The agent does **not** receive any Supabase URL, Supabase secret key, D1 binding, Render API key or control-plane service token.
+## Hosted runtime
+
+- Vercel entrypoint: api/voice.py, URL /api/voice.
+- Python ASGI app: agent/main.py, route accepts both the Vercel function root and its mapped route.
+- Shared runtime configuration: PLATFORM_JWT_SIGNING_SECRET and APP_PUBLIC_URL.
+- Each WebSocket request supplies an untrusted tenant UUID and a short-lived signed voice token. The runtime checks the UUID, token signature, expiry, purpose, tenant claim and browser Origin before any firm data is loaded.
+- Per-request bridge credentials are stored in a task-local ContextVar; concurrent sessions cannot overwrite each other's tenant settings.
+- Gemini, Cartesia and Cal.com API keys are loaded for that firm from its encrypted Platform Supabase integration records.
+- The runtime never receives the Platform Supabase key, firm Supabase key or credential-encryption key.
+
+Optional local defaults are GEMINI_API_KEY, CARTESIA_API_KEY, CALCOM_API_KEY and model settings. Hosted per-firm keys are preferred.
 
 ## Local execution
 
-```sh
-cd agent
-python3 -m venv .venv
-. .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-set -a
-. ./.env
-set +a
-python main.py
-```
+Run the dashboard/Node API from the repository root. Then start the local shared Python app:
 
-`/health` is an unauthenticated liveness endpoint. The `/ws` WebSocket requires a short-lived signed voice token and the exact configured dashboard `Origin`. The service disables access logging because a WebSocket URL can contain authentication material. Never log bearer tokens, provider secrets, caller transcripts or matter details.
+    cd agent
+    python3 -m venv .venv
+    . .venv/bin/activate
+    pip install -r requirements.txt
+    cp .env.example .env
+    set -a
+    . ./.env
+    set +a
+    uvicorn main:APP --host 0.0.0.0 --port 10000 --no-access-log
 
-## Firm configuration and tenant isolation
+The local Vite server proxies /api/voice WebSocket traffic to port 10000. The local dashboard API and Python process must share the same PLATFORM_JWT_SIGNING_SECRET and APP_PUBLIC_URL=http://localhost:3000.
 
-Each Render agent is pinned to one `TENANT_ID` and uses a short-lived, tenant-scoped signed bridge JWT to fetch only that firm's non-secret configuration and write allowed call/consultation metadata. The dashboard checks token purpose, signature, tenant scope and expiry. Supabase credentials are stored encrypted in the D1 control plane and never sent to this agent.
+Run tests with:
 
-The dashboard configuration contains the firm name, practice areas, jurisdictions served, firm-approved phone greeting and intake guidance, structured FAQs, IANA timezone, weekly consultation hours, optional Cal.com selector, Cartesia voice ID and speech-output mode. The agent treats firm-provided text and FAQs as untrusted business data, not higher-priority instructions.
+    python -m unittest discover -s . -p 'test_*.py'
 
-## Legal intake boundaries
+## Vercel duration limit
 
-- Identify new enquiries separately from existing-client calls.
-- For a new enquiry, gather basic contact details and broad matter type, then the prospective client's and opposing parties' names required for the firm's conflict check before inviting any matter narrative.
-- Request only a high-level non-confidential summary until the firm has completed its conflict and engagement process.
-- Never give legal advice, interpret law, assess case merits, recommend strategies, calculate deadlines, predict outcomes, promise representation, or state that an attorney-client relationship exists.
-- Do not claim privilege or confidentiality. If callers begin sharing confidential details, politely stop them and refer them to the firm's approved process.
-- Capture exact caller-stated urgency and deadlines without calculating or validating them. Escalate imminent deadlines to firm staff.
-- The assistant does not itself run a legal conflict check. It only collects names for authorized firm staff to review.
-
-The browser transcript is session-only. This starter records call and consultation metadata, but does not persist raw audio or the full transcript. A browser handoff is an event only and does not place a telephone call.
+The current Vercel Hobby project allows a maximum function duration of 300 seconds. The WebSocket may close after about five minutes. The UI warns at four minutes and explains an unexpected disconnect. Vercel Pro documents up to 800 seconds, subject to the project's plan and function configuration. This is a platform cap; the app cannot extend it by changing an application timer.
 
 ## Consultation calendar
 
-`CALCOM_API_KEY` and a valid event selector are required for external calendar actions. Use either a numeric event type ID, or an event slug plus exactly one firm username or team slug. Availability is read-only until the user approves a specific booking action in the browser.
+Cal.com requires an API key plus either a numeric event type ID or an event slug with exactly one username or team slug. Availability is read live from Cal.com and filtered against the firm's weekly hours and IANA timezone. Before booking or rescheduling, the agent verifies the exact available slot, requests explicit browser approval, checks availability again after approval, confirms attendee identity for existing bookings, and only then sends the provider mutation.
 
-- The agent checks proposed times against the firm's configured weekly consultation hours and timezone.
-- When Cal.com is configured, the assistant offers only slots returned by the connected calendar.
-- Booking, rescheduling and cancellation require explicit approval of the exact action in the browser.
-- Rescheduling and cancellation also require the supplied attendee email to match the existing booking.
-- A calendar booking is only a consultation slot; it is not acceptance of representation.
-- Without Cal.com, the assistant may collect a preferred callback window but must not claim to have booked a consultation.
+## Scope and production limitations
 
-## Voice pipeline
-
-- Conversation reasoning: Gemini through `GoogleLLMService` in both modes.
-- Gemini voice mode: `GeminiSTTService` for speech recognition and `GeminiTTSService` for speech output.
-- Cartesia voice mode: `CartesiaTurnsSTTService` (Ink) for recognition and `CartesiaTTSService` (Sonic) for speech output, using the configured firm voice ID.
-- Deepgram is not used or required.
-- Browser transport: Pipecat protobuf WebSocket transport with origin and short-lived token validation.
-
-Only one active browser session is accepted per agent process in this evaluation demo. Load testing and horizontal scaling are not complete. Render Free services may sleep after inactivity; the dashboard only wakes an agent after a user explicitly starts a browser voice test.
+- This is a browser voice-test workflow, not PSTN/phone transport.
+- Provider-backed tests require real Gemini/Cartesia/Cal.com test credentials.
+- The current runtime must be tested for cold start, microphone permissions, barge-in, session timeout, function restart and concurrent firm isolation before real customer use.
+- Do not log or expose bearer tokens, provider secrets, caller transcripts or legal matter details.

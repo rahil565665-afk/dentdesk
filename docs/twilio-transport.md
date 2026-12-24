@@ -1,7 +1,9 @@
-# Twilio: configuration fields only
+# Phone transport status
 
-The current audio transport is the browser Pipecat WebSocket tester. The dashboard provides optional per-clinic Twilio Account SID, Auth Token and E.164 phone-number fields. Saving these values stores them in the clinic's Render environment, but `TWILIO_ENABLED` remains `false` and the interface labels Twilio as not connected.
+CounselDesk currently uses the browser Pipecat WebSocket tester. It does **not** implement inbound or outbound PSTN calling, SIP trunking, telephone-number provisioning, call forwarding or live telephone handoff.
 
-There is no Twilio SDK/API call, number provisioning, phone webhook, Media Streams WebSocket endpoint, signature validation, PSTN routing, or human telephone transfer in this release. A request for a human in the browser only emits an escalation event and call-log flag.
+The Integrations UI retains optional Twilio credential fields for future development. When entered, those credentials are encrypted at application level and stored in the private Platform Supabase integration table under the firm's tenant ID. They are not sent to a Vercel environment variable, a separate service or the browser after submission.
 
-If telephony is added later, it needs a separately implemented and tested Twilio Media Streams adapter, signature validation, audio format conversion, interruption/backpressure handling, secure stream teardown, and an explicit call-control flow for live transfer. None of those steps is implied by the current settings form. See the main [README](../README.md) for the current transport and deployment limits.
+Saving Twilio credentials does not connect Twilio or enable phone transport. The application does not currently call Twilio APIs, create webhooks, validate a phone number, route calls, bridge a browser voice session to a phone network, or transfer a live telephone call. The UI must continue to label this integration as not connected.
+
+A production phone feature would require a separately scoped implementation and validation of number ownership, webhook signatures, inbound/outbound routing, consent and recording notices, call transfer behavior, provider failover, emergency handling, tenant isolation, data retention and legal/privacy requirements. Do not represent the current browser voice tester as a telephone receptionist.
