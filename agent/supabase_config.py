@@ -23,28 +23,29 @@ class TenantConfigError(RuntimeError):
     """Sanitized configuration or tenant-bridge failure."""
 
 
-_BridgeContext = tuple[str, str, str]
+_BridgeContext = tuple[str, str, str, str]
 _bridge_context: ContextVar[_BridgeContext | None] = ContextVar("counseldesk_bridge_context", default=None)
 
 
-def set_bridge_context(tenant_id: str, signing_secret: str, dashboard_origin: str) -> Token[_BridgeContext | None]:
-    """Set credentials for this websocket task only; ContextVar prevents cross-tenant leakage."""
-    return _bridge_context.set((tenant_id, signing_secret, dashboard_origin))
+def set_bridge_context(tenant_id: str, signing_secret: str, dashboard_origin: str, tenant_cookie: str) -> Token[_BridgeContext | None]:
+    """Set tenant identity and its encrypted browser connection cookie for this websocket task only."""
+    return _bridge_context.set((tenant_id, signing_secret, dashboard_origin, tenant_cookie))
 
 
 def reset_bridge_context(token: Token[_BridgeContext | None]) -> None:
     _bridge_context.reset(token)
 
 
-def _bridge_settings() -> tuple[str, str, str]:
+def _bridge_settings() -> tuple[str, str, str, str]:
     context = _bridge_context.get()
     if context is not None:
-        tenant_id, signing_secret, dashboard_origin = context
+        tenant_id, signing_secret, dashboard_origin, tenant_cookie = context
     else:
         # Local-development compatibility only. Hosted voice requests always set context.
         tenant_id = os.getenv("TENANT_ID", "").strip()
         signing_secret = os.getenv("VOICE_TOKEN_SIGNING_SECRET", "").strip()
         dashboard_origin = os.getenv("DASHBOARD_ORIGIN", "").strip().rstrip("/")
+        tenant_cookie = ""
     if not re.fullmatch(r"[0-9a-fA-F-]{36}", tenant_id):
         raise TenantConfigError("This agent instance has no valid tenant ID")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", signing_secret):
@@ -56,7 +57,7 @@ def _bridge_settings() -> tuple[str, str, str]:
         raise TenantConfigError("The dashboard bridge must use HTTPS")
     if parsed.scheme not in {"https", "http"}:
         raise TenantConfigError("The dashboard bridge protocol is invalid")
-    return tenant_id, signing_secret, dashboard_origin
+    return tenant_id, signing_secret, dashboard_origin, tenant_cookie
 
 
 def _bridge_token(tenant_id: str, signing_secret: str) -> str:
@@ -73,13 +74,15 @@ def _bridge_token(tenant_id: str, signing_secret: str) -> str:
 async def _bridge_request(method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
     if not path.startswith("/api/agent/") or ".." in path:
         raise TenantConfigError("The requested dashboard bridge path is invalid")
-    tenant_id, signing_secret, origin = _bridge_settings()
+    tenant_id, signing_secret, origin, tenant_cookie = _bridge_settings()
     headers = {
         "Authorization": f"Bearer {_bridge_token(tenant_id, signing_secret)}",
         "Accept": "application/json",
     }
     if payload is not None:
         headers["Content-Type"] = "application/json"
+    if tenant_cookie:
+        headers["Cookie"] = tenant_cookie
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(8.0), follow_redirects=False) as client:
             response = await client.request(method, f"{origin}{path}", headers=headers, json=payload)
@@ -183,7 +186,7 @@ def normalize_company_row(row: dict[str, Any], tenant_id: str) -> dict[str, Any]
 
 async def load_company_config(tenant_id: str) -> dict[str, Any]:
     """Fetch one clinic's non-secret receptionist config through the signed bridge."""
-    configured_id, _, _ = _bridge_settings()
+    configured_id, _, _, _ = _bridge_settings()
     if configured_id != tenant_id:
         raise TenantConfigError("This firm agent cannot read another firm's configuration")
     row = await _bridge_request("GET", "/api/agent/clinic-config")
