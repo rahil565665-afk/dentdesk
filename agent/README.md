@@ -1,24 +1,25 @@
 # CounselDesk shared Pipecat voice runtime
 
-> **Production status — checked 24 December 2026:** PR #16 was merged as `d0f439883c85b9dff02a4e9485eb1da52cbf427c`, but its automatic Vercel Production deployment was canceled because the Platform Supabase registry variables are not yet configured. Active Production remains on the earlier per-firm Render architecture (commit `15ecef9bd2ad17b1ae8763f2adee98509bdbdfab`). This README describes the merged target runtime, not the current live runtime.
+> **Production status — checked 24 December 2026:** Production still runs the older Cloudflare D1 + per-clinic Render release (commit `15ecef9bd2ad17b1ae8763f2adee98509bdbdfab`). The corrective branch moves all clinics to the shared Vercel runtime and removes the central Platform Supabase design; it is not yet live in Production.
 
-The Python/FastAPI service in agent/main.py is imported by api/voice.py and deployed as **one Vercel Python Function** alongside the Vite dashboard and Node API. Every firm shares this runtime. Firm onboarding stores configuration and encrypted credentials; it does not create a separate service or deployment.
+The Python/FastAPI service in `agent/main.py` is imported by `api/voice.py` and deployed as **one Vercel Python Function** alongside the Vite dashboard and Node API. Every clinic shares this runtime. Clinic onboarding saves configuration into that clinic's own Supabase project; it does not create a separate service or deployment.
 
 The pipeline streams browser microphone audio over Pipecat's protobuf WebSocket transport. Gemini handles conversation reasoning in both speech modes. Gemini mode uses Gemini speech recognition/output; Cartesia mode uses Cartesia Ink speech recognition and Cartesia Sonic speech output.
 
-This is an administrative legal-intake assistant, not an attorney, paralegal, legal-advice service or law firm. It must not give legal advice, assess merits, calculate deadlines, imply privilege or say the firm has accepted representation. Authorized firm staff must complete conflict checks and the firm's written engagement process.
+This is an administrative legal-intake assistant, not an attorney, paralegal, legal-advice service, or law firm. It must not give legal advice, assess merits, calculate deadlines, imply privilege, or say the firm has accepted representation. Authorized firm staff must complete conflict checks and the firm's written engagement process.
 
-## Hosted runtime
+## Hosted runtime and clinic data access
 
-- Vercel entrypoint: api/voice.py, URL /api/voice.
-- Python ASGI app: agent/main.py, route accepts both the Vercel function root and its mapped route.
-- Shared runtime configuration: PLATFORM_JWT_SIGNING_SECRET and APP_PUBLIC_URL.
-- Each WebSocket request supplies an untrusted tenant UUID and a short-lived signed voice token. The runtime checks the UUID, token signature, expiry, purpose, tenant claim and browser Origin before any firm data is loaded.
-- Per-request bridge credentials are stored in a task-local ContextVar; concurrent sessions cannot overwrite each other's tenant settings.
-- Gemini, Cartesia and Cal.com API keys are loaded for that firm from its encrypted Platform Supabase integration records.
-- The runtime never receives the Platform Supabase key, firm Supabase key or credential-encryption key.
+- Vercel entrypoint: `api/voice.py`, URL `/api/voice`.
+- Python ASGI app: `agent/main.py`.
+- Shared runtime configuration: `PLATFORM_JWT_SIGNING_SECRET` and `APP_PUBLIC_URL`. The legacy `PLATFORM_` token variable is only for JWT signing; it does not refer to a database or registry.
+- Each WebSocket request includes an untrusted clinic UUID and short-lived signed voice token. The runtime checks the UUID, signature, expiry, purpose, tenant claim, and browser Origin.
+- The browser's cookie jar contains a per-clinic opaque encrypted connection cookie. Python selects only the active clinic's cookie and forwards it to the authenticated Node bridge. Python never decrypts the cookie and never receives the plaintext Supabase URL/key.
+- The Node API decrypts the cookie in request-scoped context and connects to that clinic's own Supabase project.
+- Gemini, Cartesia, Cal.com, and retained Twilio keys are encrypted and stored in that clinic's `dentdesk_tenant_integrations` table.
+- Per-request bridge context uses a task-local ContextVar; concurrent voice sessions cannot overwrite one another's clinic connection.
 
-Optional local defaults are GEMINI_API_KEY, CARTESIA_API_KEY, CALCOM_API_KEY and model settings. Hosted per-firm keys are preferred.
+There is **no central Platform Supabase project, central registry, or shared clinic database**. Each clinic's own database stores its workspace settings, provider credentials, and operational records.
 
 ## Local execution
 
@@ -34,23 +35,25 @@ Run the dashboard/Node API from the repository root. Then start the local shared
     set +a
     uvicorn main:APP --host 0.0.0.0 --port 10000 --no-access-log
 
-The local Vite server proxies /api/voice WebSocket traffic to port 10000. The local dashboard API and Python process must share the same PLATFORM_JWT_SIGNING_SECRET and APP_PUBLIC_URL=http://localhost:3000.
+The local Vite server proxies `/api/voice` WebSocket traffic to port 10000. The local dashboard API and Python process must share the same `PLATFORM_JWT_SIGNING_SECRET` and `APP_PUBLIC_URL=http://localhost:3000`.
 
-Run tests with:
+## Clinic Supabase setup
+
+In each clinic's own Supabase SQL Editor, apply both migrations from `supabase/tenant-migrations/` in order. Enter that clinic's project URL and secret key in the dashboard. A different browser or device must reconnect each clinic independently; the local directory and encrypted connection cookies are not centrally synchronized.
+
+## Tests
+
+Run:
 
     python -m unittest discover -s . -p 'test_*.py'
 
 ## Vercel duration limit
 
-The current Vercel Hobby project allows a maximum function duration of 300 seconds. The WebSocket may close after about five minutes. The UI warns at four minutes and explains an unexpected disconnect. Vercel Pro documents up to 800 seconds, subject to the project's plan and function configuration. This is a platform cap; the app cannot extend it by changing an application timer.
-
-## Consultation calendar
-
-Cal.com requires an API key plus either a numeric event type ID or an event slug with exactly one username or team slug. Availability is read live from Cal.com and filtered against the firm's weekly hours and IANA timezone. Before booking or rescheduling, the agent verifies the exact available slot, requests explicit browser approval, checks availability again after approval, confirms attendee identity for existing bookings, and only then sends the provider mutation.
+The current Vercel Hobby project allows a maximum function duration of 300 seconds. The WebSocket may close after about five minutes. The UI warns at four minutes. Vercel Pro documents up to 800 seconds, subject to the project's plan and function configuration.
 
 ## Scope and production limitations
 
-- This is a browser voice-test workflow, not PSTN/phone transport.
-- Provider-backed tests require real Gemini/Cartesia/Cal.com test credentials.
-- The current runtime must be tested for cold start, microphone permissions, barge-in, session timeout, function restart and concurrent firm isolation before real customer use.
-- Do not log or expose bearer tokens, provider secrets, caller transcripts or legal matter details.
+- Browser voice-test workflow only; PSTN/phone transport is not implemented.
+- Live provider tests require real Gemini/Cartesia/Cal.com test credentials per clinic.
+- Test cold starts, microphone permissions, barge-in, timeouts, function restart, clinic isolation, and concurrent sessions before real customer use.
+- Do not log or expose bearer tokens, clinic connection cookies, provider secrets, caller transcripts, or legal matter details.
