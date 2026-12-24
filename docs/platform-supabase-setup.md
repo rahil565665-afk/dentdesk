@@ -1,8 +1,8 @@
 # Platform Supabase setup and production cutover
 
-> **Live Production status — checked 24 December 2026:** The latest Vercel Production deployment record is `dpl_CTHzvhfDNuqrDJco6v189q9aLpH7`, built from `main` commit `15ecef9bd2ad17b1ae8763f2adee98509bdbdfab` (the earlier law-firm dashboard release). That deployed version still uses the Cloudflare D1 control-plane API (`CONTROL_PLANE_API_URL` / `CONTROL_PLANE_SERVICE_TOKEN`) for the tenant registry and Render per-firm voice services (`RENDER_REPO_URL` / `RENDER_BRANCH`). Production does **not** currently have `PLATFORM_SUPABASE_URL` or `PLATFORM_SUPABASE_SECRET_KEY`. PR #16 (`979481ceba35bb599bab550ed5b4af3d208fe64a`) is open and has not been merged or deployed. Therefore, the shared Vercel voice-runtime architecture below is the **proposed cutover**, not the currently running Production architecture. Refresh this status block after the production release.
+> **Production status — checked 24 December 2026:** PR #16 was merged into `main` as commit `d0f439883c85b9dff02a4e9485eb1da52cbf427c`. Vercel automatically started Production deployment `dpl_CxqSha1buQ7PW5JRgbSdj4tg34Tp`, but that build was canceled before cutover because the new central Platform Supabase environment variables are not configured. The active Production release therefore remains deployment `dpl_CTHzvhfDNuqrDJco6v189q9aLpH7`, commit `15ecef9bd2ad17b1ae8763f2adee98509bdbdfab`, which still uses the Cloudflare D1 registry and per-firm Render voice services. The merged shared-Vercel architecture is in `main`, but **is not yet live in Production**.
 
-> **Do not confuse the two Supabase roles.** Each client enters its own Supabase project URL and secret key inside that client’s workspace; that database stores only that client’s operational records. The proposed `PLATFORM_SUPABASE_URL` and `PLATFORM_SUPABASE_SECRET_KEY` are a separate, once-per-application registry/credential-vault connection. They store the multi-client workspace list, admin/user membership metadata, and encrypted envelopes containing each client’s own Supabase connection details and provider keys. They are **not** a shared database for client calls, contacts, conversations or consultations. The new Vercel-only design removes the old Cloudflare D1 registry, so it still needs a durable central registry. If no central registry service is acceptable, this PR cannot safely be merged until another persistent registry is selected and implemented; a client’s private database cannot by itself tell the dashboard how to discover all other clients.
+> **Two separate Supabase roles:** Each client enters its own Supabase project URL and secret key inside that client’s workspace. That database stores only that client’s operational records. `PLATFORM_SUPABASE_URL` and `PLATFORM_SUPABASE_SECRET_KEY` connect once to the application-owned registry/credential vault. They store the multi-client workspace list, membership metadata and encrypted envelopes containing each client’s separate Supabase connection details and provider keys. They are **not** a shared database for client calls, contacts, conversations or consultations.
 
 ## 1. Create the central platform project
 
@@ -56,17 +56,16 @@ On the current Vercel Hobby plan, a WebSocket connection is limited to a maximum
 
 ## 5. Existing data and cutover
 
-The prior application used an older registry and individually hosted voice processes. No export from the prior registry was available during the current repository review, so no existing tenant rows, memberships or encrypted credential envelopes are claimed as migrated.
+The prior application used Cloudflare D1 for its registry and individually hosted voice processes on Render. On 24 December 2026, the connected Cloudflare account exposed zero D1 databases and zero Worker scripts; no alternate account or export/backup was available through the connected access. Therefore no existing tenant rows, memberships, per-client Supabase credential envelopes or provider credential envelopes could be exported. They are **not migrated**.
 
 Before production cutover:
-1. Recover a complete export/backup of the previous registry from the correct account or backup.
-2. Import firm rows into companies and membership rows into tenant_memberships, preserving valid UUID relationships.
-3. Import firm Supabase credential envelopes only if they can be decrypted with the exact existing TENANT_CREDENTIAL_ENCRYPTION_KEY and verified after import.
-4. Remove obsolete per-service metadata after confirming the firm records and database connections are present.
-5. Verify each firm's existing operational database connection and access roles.
-6. Re-enter provider credentials that were saved only in the previous per-firm runtime. Those values are not present in the current repository and are not automatically migrated.
+1. Recreate each firm workspace in the new dashboard after Platform Supabase is configured.
+2. For each firm, re-enter that firm's own Supabase project URL and secret key, then verify the schema version. This does not change the firm's existing Supabase database or its data.
+3. Re-enter each firm's Gemini, Cartesia and Cal.com credentials. Old encrypted envelopes were not recoverable from the connected Cloudflare account.
+4. Recreate memberships/roles where applicable and verify authorized access.
+5. Keep the old Vercel Production deployment and old provider services intact until the new deployment passes the two-firm isolation and voice smoke tests.
 
-Do not point the production dashboard at an empty registry and assume previous firms will appear. Keep backups until all firm and membership records have been checked.
+Do not assume existing firms or integrations will appear automatically in the new registry. This cutover intentionally starts with a new registry because the previous records could not be exported.
 
 ## 6. Production smoke test
 
