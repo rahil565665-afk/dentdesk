@@ -224,10 +224,19 @@ export async function getTenantSupabaseStatus(tenantId: string): Promise<{
   const cookieValue = req?.cookies?.[tenantConnectionCookieName(tenantId)];
   if (!cookieValue || typeof cookieValue !== 'string') return { configured: false };
   const connection = decryptConnection(tenantId, cookieValue);
+  const result = await (await getTenantSupabase(tenantId))
+    .from('dentdesk_schema_version')
+    .select('version')
+    .order('version', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (result.error || !result.data || Number(result.data.version) < 2) {
+    throw new HttpError(503, 'This clinic’s Supabase project could not be verified. Check the project status and clinic migrations.');
+  }
   return {
     configured: true,
     projectRef: `${connection.projectRef.slice(0, 5)}…${connection.projectRef.slice(-4)}`,
-    schemaVersion: connection.schemaVersion,
+    schemaVersion: Number(result.data.version),
     lastVerifiedAt: connection.verifiedAt,
   };
 }
