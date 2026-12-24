@@ -149,7 +149,7 @@ test('verifies sb_secret keys as apikey and stores only an encrypted platform en
         headers: { 'content-type': 'application/json' },
       });
     }
-    if (/\/rest\/v1\/(call_logs|conversation_messages|receptionist_appointments)\?/.test(url)) {
+    if (['call_logs', 'conversation_messages', 'receptionist_appointments'].some((table) => url.includes(`/rest/v1/${table}?`))) {
       assert.equal(headers.get('apikey'), tenantKey);
       assert.equal(headers.get('authorization'), null);
       return new Response('[]', {
