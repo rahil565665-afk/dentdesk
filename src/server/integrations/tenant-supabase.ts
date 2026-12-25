@@ -142,7 +142,7 @@ export async function discoverExistingTenantWorkspace(
   const existing = await client.from('dentdesk_firm').select('id').limit(2);
   if (existing.error) {
     console.error('[tenant-db] existing workspace discovery failed', { code: existing.error.code ?? 'unknown' });
-    throw new HttpError(400, 'This project does not contain a readable CounselDesk workspace. Apply both clinic migrations and retry.');
+    throw new HttpError(400, 'This Supabase project has not been provisioned for CounselDesk. To create a new receptionist, use Add Law Firm and provide a Supabase Management API token for automatic setup. To reconnect an existing clinic, apply both clinic migrations first.');
   }
   const existingRows = existing.data ?? [];
   if (existingRows.length > 1) {
@@ -226,7 +226,7 @@ async function verifyFirmProject(url: string, secretKey: string): Promise<number
       throw new HttpError(400, 'Supabase rejected this key. Use the project secret key (sb_secret_*) or legacy service_role key, not a publishable/anon key.');
     }
     if (response.status === 404) {
-      throw new HttpError(400, 'The firm database is missing the CounselDesk workspace migration. Apply both tenant migrations, then reconnect.');
+      throw new HttpError(400, 'This Supabase project has not been provisioned for CounselDesk. For a new receptionist, use Add Law Firm with a Supabase Management API token; for an existing clinic, apply both clinic migrations before reconnecting.');
     }
     throw new HttpError(502, `Firm Supabase project verification failed with HTTP ${response.status}. Check its URL, key and migrations.`);
   }
@@ -234,7 +234,7 @@ async function verifyFirmProject(url: string, secretKey: string): Promise<number
   const row = Array.isArray(rows) ? rows[0] as Record<string, unknown> | undefined : undefined;
   const version = Number(row?.version);
   if (!Number.isInteger(version) || version < 2) {
-    throw new HttpError(400, 'Apply supabase/tenant-migrations/0002_dentdesk_workspace_and_integrations.sql in this firm’s project, then reconnect.');
+    throw new HttpError(400, 'This Supabase project has only a partial CounselDesk schema. To finish provisioning a new firm, use Add Law Firm with a Supabase Management API token. For an existing clinic, apply migration 0002 before reconnecting.');
   }
   return version;
 }
