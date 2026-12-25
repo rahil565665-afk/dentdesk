@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import jwt
 
-from main import APP, _tenant_signing_secret, _voice_claims_from_token
+from main import APP, ApprovalGate, _tenant_signing_secret, _voice_claims_from_token
 from supabase_config import (
     TenantConfigError,
     _bridge_settings,
@@ -108,6 +108,33 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         first, second = asyncio.run(run())
         self.assertEqual(first, (TENANT_A, "a" * 64, "https://counseldesk.example", "counseldesk_tenant_" + TENANT_A + "=v1.abc.def.ghi"))
         self.assertEqual(second, (TENANT_B, "b" * 64, "https://counseldesk.example", "counseldesk_tenant_" + TENANT_B + "=v1.abc.def.ghi"))
+
+    def test_expired_approval_notifies_browser_and_cleans_pending_state(self):
+        class FakeRtvi:
+            def __init__(self):
+                self.messages = []
+
+            async def send_server_message(self, message):
+                self.messages.append(message)
+
+        async def run():
+            gate = ApprovalGate()
+            rtvi = FakeRtvi()
+            approved = await gate.request(
+                rtvi,
+                "book_initial_consultation",
+                {"start": "2026-06-01T13:00:00Z"},
+                timeout_seconds=0.001,
+            )
+            return gate, rtvi, approved
+
+        gate, rtvi, approved = asyncio.run(run())
+        self.assertFalse(approved)
+        self.assertEqual(rtvi.messages[0]["type"], "repair.approval.request")
+        self.assertEqual(rtvi.messages[1]["type"], "repair.approval.expired")
+        self.assertEqual(rtvi.messages[0]["approvalId"], rtvi.messages[1]["approvalId"])
+        self.assertEqual(gate.pending, {})
+        self.assertFalse(gate.answer(rtvi.messages[1]["approvalId"], True))
 
     def test_shared_asgi_app_exposes_root_and_deployment_websocket_paths(self):
         paths = {
