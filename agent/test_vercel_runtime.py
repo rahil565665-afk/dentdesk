@@ -10,8 +10,8 @@ from unittest.mock import patch
 import jwt
 
 from main import (
-    APP, ApprovalGate, _booking_status, _finish_call_is_authorized,
-    _tenant_signing_secret, _voice_claims_from_token,
+    APP, ApprovalGate, HUMAN_RESPONSE_PAUSE_SECONDS, _booking_status, _finish_call_is_authorized,
+    _opening_greeting, _tenant_signing_secret, _voice_claims_from_token,
 )
 from supabase_config import (
     TenantConfigError,
@@ -28,6 +28,37 @@ TENANT_B = "00000000-0000-4000-8000-000000000002"
 
 
 class SharedVercelVoiceRuntimeTests(unittest.TestCase):
+    def test_opening_greeting_places_role_identification_once_before_the_opening_question(self):
+        greeting = _opening_greeting({
+            "firm_name": "Northstar Legal Group",
+            "greeting": "Thank you for calling Northstar Legal Group. Are you calling about a new legal matter or an existing matter?",
+        })
+        self.assertEqual(
+            greeting,
+            "Thank you for calling Northstar Legal Group. I'm the firm's intake assistant, not an attorney. Are you calling about a new legal matter or an existing matter?",
+        )
+        self.assertEqual(greeting.lower().count("thank you for calling"), 1)
+
+    def test_opening_greeting_has_a_safe_default_when_firm_greeting_is_missing(self):
+        greeting = _opening_greeting({"firm_name": "Northstar Legal Group", "greeting": ""})
+        self.assertEqual(
+            greeting,
+            "Thank you for calling Northstar Legal Group. I'm the firm's intake assistant, not an attorney. How may I help you today?",
+        )
+
+    def test_human_response_pacing_is_a_short_nonzero_pause(self):
+        self.assertGreaterEqual(HUMAN_RESPONSE_PAUSE_SECONDS, 0.4)
+        self.assertLessEqual(HUMAN_RESPONSE_PAUSE_SECONDS, 0.6)
+
+    def test_client_ready_speaks_one_tts_greeting_without_a_persistent_prompt_message(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        session = source.split('@rtvi.event_handler("on_client_ready")', 1)[1].split(
+            '@transport.event_handler("on_client_connected")', 1
+        )[0]
+        self.assertIn("TTSSpeakFrame(_opening_greeting(clinic))", session)
+        self.assertNotIn("context.add_message", session)
+        self.assertNotIn("LLMRunFrame()", session)
+
     def test_websocket_is_accepted_only_after_rtvi_ready_handler_is_registered(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
         session = source.split("async def _run_session(", 1)[1].split("\n\n@APP.websocket", 1)[0]
