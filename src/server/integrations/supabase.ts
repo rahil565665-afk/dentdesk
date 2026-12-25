@@ -17,6 +17,14 @@ function unwrap<T>(result: { data: T | null; error: { message: string } | null }
   return result.data;
 }
 
+function isPostgrestNoRowsError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const value = error as { code?: unknown; details?: unknown };
+  return value.code === 'PGRST116'
+    && typeof value.details === 'string'
+    && /contains\\s+0\\s+rows/i.test(value.details);
+}
+
 function parseJsonRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
   if (typeof value === 'string') {
@@ -205,8 +213,12 @@ export async function updateAppointmentStatus(tenantId: string, bookingUid: stri
     .eq('cal_booking_uid', bookingUid)
     .select('id')
     .maybeSingle();
-  if (result.error) throw new Error(`Could not update the consultation status: ${result.error.message}`);
-  if (!result.data) throw new HttpError(404, 'No matching consultation record exists in this firm’s dashboard.');
+  if (result.error && !isPostgrestNoRowsError(result.error)) {
+    throw new Error(`Could not update the consultation status: ${result.error.message}`);
+  }
+  if (isPostgrestNoRowsError(result.error) || !result.data) {
+    throw new HttpError(404, 'No matching consultation record exists in this firm’s dashboard.');
+  }
 }
 
 export async function recordReschedule(
@@ -223,8 +235,10 @@ export async function recordReschedule(
     .eq('tenant_id', tenantId)
     .eq('cal_booking_uid', oldUid)
     .maybeSingle();
-  if (previous.error) throw new Error(`Could not find the previous consultation: ${previous.error.message}`);
-  if (!previous.data) {
+  if (previous.error && !isPostgrestNoRowsError(previous.error)) {
+    throw new Error(`Could not find the previous consultation: ${previous.error.message}`);
+  }
+  if (isPostgrestNoRowsError(previous.error) || !previous.data) {
     throw new HttpError(404, 'The original consultation is not present in this firm’s dashboard history. The calendar reschedule succeeded, but its dashboard record could not be linked.');
   }
 
