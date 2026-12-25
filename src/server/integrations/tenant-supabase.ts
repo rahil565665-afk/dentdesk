@@ -430,7 +430,6 @@ export function getTenantSupabaseConnectionCookie(tenantId: string): string {
 }
 
 export async function getTenantSupabase(tenantId: string): Promise<SupabaseClient> {
-  const req = currentRequest();
   const requestWithCookies = currentRequest() as RequestWithTenantCookies | undefined;
   const cookieValue = requestWithCookies?.cookies?.[tenantConnectionCookieName(tenantId)];
   if (!cookieValue || typeof cookieValue !== 'string') {
@@ -452,7 +451,6 @@ export async function getTenantSupabaseStatus(tenantId: string): Promise<{
   schemaVersion?: number;
   lastVerifiedAt?: string;
 }> {
-  const req = currentRequest();
   const requestWithCookies = currentRequest() as RequestWithTenantCookies | undefined;
   const cookieValue = requestWithCookies?.cookies?.[tenantConnectionCookieName(tenantId)];
   if (!cookieValue || typeof cookieValue !== 'string') return { configured: false };
