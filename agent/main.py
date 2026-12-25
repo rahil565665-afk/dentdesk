@@ -491,7 +491,7 @@ class ApprovalGate:
 
 async def _run_session(
     websocket: WebSocket,
-    call_log_id: str,
+    call_log_id: str | None,
     call_log_state: dict[str, bool],
     mode: str,
     tenant_id: str,
@@ -1016,6 +1016,9 @@ async def _run_session(
 
     @rtvi.event_handler("on_client_ready")
     async def on_client_ready(_rtvi: Any) -> None:
+        logging.getLogger("voice.session").info(
+            "RTVI client-ready received; queuing the initial greeting"
+        )
         # Start the first response only after the browser completes RTVI's
         # client-ready handshake, when its input/output media pipeline is ready.
         context.add_message({
@@ -1033,6 +1036,14 @@ async def _run_session(
         gate.deny_pending()
         await runner.cancel()
 
+    # At this point the WebSocket transport, pipeline, worker, and RTVI
+    # handlers all exist. The browser cannot race its one-shot client-ready
+    # message against session construction. Accept immediately before the
+    # runner starts its transport receive loop; ASGI buffers the first frame.
+    logging.getLogger("voice.session").info(
+        "Voice pipeline prepared; accepting browser WebSocket"
+    )
+    await websocket.accept()
     await runner.run()
     return True
 
@@ -1065,7 +1076,9 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     tenant_cookie = f"counseldesk_tenant_{tenant_id}={encrypted_connection}"
     context_token = set_bridge_context(tenant_id, signing_secret, dashboard_origin, tenant_cookie)
     try:
-        await websocket.accept()
+        # Do not accept the browser connection until _run_session has built the
+        # pipeline and registered its RTVI handlers. Otherwise client-ready can
+        # arrive before the server is listening for transport messages.
         call_log_id: str | None = None
         call_log_state = {"escalated": False}
         completed = False
@@ -1079,14 +1092,12 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 insert_browser_call_log(tenant_id),
                 return_exceptions=True,
             )
-            if isinstance(call_log_result, Exception) or not isinstance(call_log_result, str) or not call_log_result:
-                logging.getLogger("voice.session").error("Browser call-log bootstrap failed")
-                await websocket.close(
-                    code=1011,
-                    reason="Firm call activity could not be saved. Check the firm's Supabase connection and Vercel bridge protection.",
+            if isinstance(call_log_result, str) and call_log_result:
+                call_log_id = call_log_result
+            else:
+                logging.getLogger("voice.session").warning(
+                    "Browser call-log bootstrap unavailable; continuing without call activity metadata"
                 )
-                return
-            call_log_id = call_log_result
             if isinstance(clinic_result, Exception):
                 logging.getLogger("voice.session").error(
                     "Firm voice configuration bootstrap failed (%s)", type(clinic_result).__name__
