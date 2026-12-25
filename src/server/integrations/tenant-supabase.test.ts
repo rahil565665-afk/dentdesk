@@ -193,7 +193,7 @@ test('reapplies the idempotent first migration when version marker exists but mi
     if (url.endsWith('/database/migrations') && method === 'POST') {
       const payload = JSON.parse(String(init?.body)) as { name: string };
       posts.push(payload.name);
-      currentVersion += 1;
+      currentVersion = payload.name === '202612250002_dentdesk_workspace_and_integrations' ? 2 : 1;
       return json({ version: String(currentVersion), name: payload.name }, 201);
     }
     throw new Error(`Unexpected request: ${method} ${url}`);
@@ -204,7 +204,7 @@ test('reapplies the idempotent first migration when version marker exists but mi
     'sb_secret_firm-test-key',
     'sbp_test_management_token',
   );
-  assert.equal(result.schemaVersion, 3);
+  assert.equal(result.schemaVersion, 2);
   assert.deepEqual(posts, [
     '202612250001_dentdesk_operational_schema',
     '202612250002_dentdesk_workspace_and_integrations',
