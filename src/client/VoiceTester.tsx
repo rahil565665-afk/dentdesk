@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { PipecatClient } from '@pipecat-ai/client-js';
+import { PipecatClient, RTVIEvent } from '@pipecat-ai/client-js';
 import { ProtobufFrameSerializer, WebSocketTransport } from '@pipecat-ai/websocket-transport';
 import { AudioLines, Check, CircleStop, Headphones, Mic, MicOff, Phone, ShieldAlert, X } from 'lucide-react';
 import type { Company, VoiceStatus } from './types.js';
@@ -10,6 +10,96 @@ interface Pending { approvalId: string; summary: string; }
 interface VoiceTokenResponse { token: string; expiresInSeconds: number; }
 
 const TURN_RESPONSE_TIMEOUT_MS = 35_000;
+
+function BotAudioOutput({
+  client,
+  onPlaybackBlocked,
+}: {
+  client: PipecatClient | null;
+  onPlaybackBlocked: () => void;
+}) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const onPlaybackBlockedRef = useRef(onPlaybackBlocked);
+  onPlaybackBlockedRef.current = onPlaybackBlocked;
+
+  // Unlock this audio element during a trusted user gesture before a bot
+  // track arrives. This avoids relying on autoplay after asynchronous setup.
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    const unlock = () => {
+      void audio.play().catch(() => undefined);
+    };
+    document.addEventListener('pointerdown', unlock, true);
+    document.addEventListener('touchend', unlock, true);
+    document.addEventListener('keydown', unlock, true);
+    return () => {
+      document.removeEventListener('pointerdown', unlock, true);
+      document.removeEventListener('touchend', unlock, true);
+      document.removeEventListener('keydown', unlock, true);
+    };
+  }, []);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    let active = true;
+
+    const play = () => {
+      if (!active || !audio.srcObject) return;
+      const playback = audio.play();
+      if (playback) {
+        void playback.catch((cause: unknown) => {
+          if (cause && typeof cause === 'object' && (cause as { name?: unknown }).name === 'AbortError') return;
+          onPlaybackBlockedRef.current();
+        });
+      }
+    };
+
+    const attachTrack = (track: MediaStreamTrack) => {
+      if (track.kind !== 'audio' || track.readyState === 'ended') return;
+      const existing = audio.srcObject as MediaStream | null;
+      if (existing?.getAudioTracks().some((current) => current.id === track.id)) return;
+      audio.srcObject = new MediaStream([track]);
+      audio.volume = 1;
+      play();
+    };
+
+    const onTrackStarted = (track: MediaStreamTrack, participant?: { local?: boolean }) => {
+      if (participant?.local) return;
+      attachTrack(track);
+    };
+    const onTrackStopped = (track: MediaStreamTrack, participant?: { local?: boolean }) => {
+      if (participant?.local) return;
+      const existing = audio.srcObject as MediaStream | null;
+      if (existing?.getAudioTracks().some((current) => current.id === track.id)) {
+        audio.pause();
+        audio.srcObject = null;
+      }
+    };
+
+    audio.addEventListener('canplay', play);
+    if (client) {
+      client.on(RTVIEvent.TrackStarted, onTrackStarted);
+      client.on(RTVIEvent.TrackStopped, onTrackStopped);
+      const existingBotAudio = client.tracks()?.bot?.audio;
+      if (existingBotAudio) attachTrack(existingBotAudio);
+    }
+
+    return () => {
+      active = false;
+      audio.removeEventListener('canplay', play);
+      if (client) {
+        client.off(RTVIEvent.TrackStarted, onTrackStarted);
+        client.off(RTVIEvent.TrackStopped, onTrackStopped);
+      }
+      audio.pause();
+      audio.srcObject = null;
+    };
+  }, [client]);
+
+  return <audio ref={audioRef} autoPlay playsInline aria-hidden="true" />;
+}
 
 function makeWebSocketUrl(agentUrl: string, tenantId: string): string {
   const url = new URL(agentUrl, window.location.origin);
@@ -28,6 +118,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const [pending, setPending] = useState<Pending | null>(null);
   const [error, setError] = useState('');
   const [elapsed, setElapsed] = useState(0);
+  const [audioClient, setAudioClient] = useState<PipecatClient | null>(null);
   const clientRef = useRef<PipecatClient | null>(null);
   const heartbeatRef = useRef<number | null>(null);
   const runAbortRef = useRef<AbortController | null>(null);
@@ -209,6 +300,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (botAudioPlaybackWarningRef.current !== null) window.clearTimeout(botAudioPlaybackWarningRef.current);
             botAudioPlaybackWarningRef.current = null;
             if (clientRef.current === client) clientRef.current = null;
+            setAudioClient(null);
             setPending(null);
             const wasIntentionalEnd = intentionalEnd;
             intentionalEnd = false;
@@ -236,6 +328,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               heartbeatRef.current = null;
               setStatus('error');
               if (clientRef.current === client) clientRef.current = null;
+              setAudioClient(null);
               void client?.disconnect().catch(() => {});
             } else {
               // A non-fatal Pipecat provider/LLM error ends the turn, not the transport.
@@ -280,7 +373,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             setError('');
             setStatus('processing');
           },
-          onRemoteAudioLevel: (level) => {
+          onClientBotAudioLevel: (level) => {
             if (Number.isFinite(level) && level > 0.003) {
               botAudioOutputObservedRef.current = true;
               if (botAudioPlaybackWarningRef.current !== null) {
@@ -393,6 +486,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         },
       });
       clientRef.current = client;
+      setAudioClient(client);
       setStatus('connecting');
       // Initialize media from the Start gesture while authorization is already
       // being fetched or reused from the screen's non-blocking prewarm.
@@ -423,6 +517,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         setStatus('error');
         const client = clientRef.current;
         clientRef.current = null;
+        setAudioClient(null);
         if (client) await client.disconnect().catch(() => {});
       }
     } finally {
@@ -443,6 +538,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     botAudioPlaybackWarningRef.current = null;
     const client = clientRef.current;
     clientRef.current = null;
+    setAudioClient(null);
     if (client) void client.disconnect().catch(() => {});
     setStatus('disconnected');
     setPending(null);
@@ -465,7 +561,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const seconds = String(elapsed % 60).padStart(2, '0');
   const visibleError = error || (!tenant.agentUrl?.trim() ? 'The shared Vercel voice runtime URL is missing.' : '');
 
-  return <div className="voice-layout">
+  return <>
+    <BotAudioOutput
+      client={audioClient}
+      onPlaybackBlocked={() => setError('Your browser blocked the receptionist audio. Click inside the voice tester once, check the selected speakers and system volume, then restart the test call.')}
+    />
+    <div className="voice-layout">
     <section className="voice-stage panel">
       <div className="voice-stage-top"><div><div className="eyebrow">LIVE BROWSER SESSION</div><h2>{tenant.name}</h2></div><span className={`call-state ${live ? 'live' : 'done'}`}><i />{statusLabel[status]}</span></div>
       <div className={`voice-circle ${status}`}><div className="voice-circle-inner"><div className="voice-ring ring-one" /><div className="voice-ring ring-two" />{status === 'error' ? <ShieldAlert size={27} /> : status === 'disconnected' ? <MicOff size={25} /> : <AudioLines size={28} />}</div></div>
@@ -482,5 +583,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       <div className="transcript-footer"><Mic size={14} /> {live ? 'Microphone connected · Browser audio' : 'No active microphone'}<span className={live ? 'status-dot mint' : 'status-dot'} /></div>
     </section>
     {pending && <div className="modal-backdrop"><section className="modal-card confirm-modal" role="dialog" aria-modal="true" aria-labelledby="consultation-confirmation-title"><div className="confirm-icon"><ShieldAlert size={20} /></div><div className="eyebrow">CALLER APPROVAL REQUIRED</div><h2 id="consultation-confirmation-title">Confirm consultation action</h2><p>{pending.summary}</p><div className="confirm-warning">Nothing will be changed until you approve this action.</div><div className="modal-actions"><button className="button ghost" onClick={() => decide(false)}><X size={15} /> Don’t proceed</button><button className="button primary" onClick={() => decide(true)}><Check size={15} /> Approve action</button></div></section></div>}
-  </div>;
+    </div>
+  </>;
 }
