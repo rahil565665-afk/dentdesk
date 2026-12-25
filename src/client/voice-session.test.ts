@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { getVoiceErrorDetails, shouldReportUnexpectedDisconnect } from './voice-session.js';
+import { getVoiceAuthorizationError, getVoiceErrorDetails, shouldReportUnexpectedDisconnect } from './voice-session.js';
 
 test('graceful assistant goodbye does not report a transport failure', () => assert.equal(shouldReportUnexpectedDisconnect(true, false, false), false));
 test('user-requested stop does not report a transport failure', () => assert.equal(shouldReportUnexpectedDisconnect(false, true, false), false));
@@ -24,4 +24,20 @@ test('preserves fatality while sanitizing unknown transport errors', () => {
   const result = getVoiceErrorDetails({ data: { error: 'Bearer secret-token websocket error', fatal: true } });
   assert.equal(result.fatal, true);
   assert.doesNotMatch(result.message, /secret-token/);
+});
+
+test('shows the backend voice-token rejection reason instead of hiding it', () => {
+  assert.equal(
+    getVoiceAuthorizationError(409, { error: 'This firm’s Supabase schema is version 2. Upgrade it to v3.' }),
+    'This firm’s Supabase schema is version 2. Upgrade it to v3.',
+  );
+});
+
+test('gives a useful session-expired fallback when an authorization response is not JSON', () => {
+  assert.match(getVoiceAuthorizationError(401, null), /sign-in has expired/i);
+});
+
+test('does not expose arbitrary response objects as voice authorization errors', () => {
+  assert.match(getVoiceAuthorizationError(503, { detail: 'private diagnostic payload' }), /HTTP 503/);
+  assert.doesNotMatch(getVoiceAuthorizationError(503, { detail: 'private diagnostic payload' }), /private diagnostic payload/);
 });

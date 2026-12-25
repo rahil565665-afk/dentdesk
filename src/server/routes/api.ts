@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { Router, type Request } from 'express';
 import { decodeJwt, jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
-import { asyncRoute, HttpError, parseBody } from '../http.js';
+import { asyncRoute, HttpError, parseBody, safeErrorMessage } from '../http.js';
 import { requirePlatformAdmin, requireTenantRole, requireUser } from '../auth/authorization.js';
 import { assertTrustedOrigin, login, logout } from '../auth/passcode.js';
 import {
@@ -612,40 +612,50 @@ apiRouter.get('/tenants/:tenantId/deployment-status', asyncRoute(async (req, res
 }));
 
 apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => {
-  assertTrustedOrigin(req);
-  const id = tenantId(req);
-  await requireTenantRole(req, id);
-  const company = await getCompany(id);
-  if (!company.is_active) throw new HttpError(409, 'This firm is inactive.');
-  const receptionist = company.receptionist_config ?? {};
-  const voiceOutputMode = receptionist.voice_output_mode === 'cartesia' ? 'cartesia' : 'native';
-  const [tenantSupabase, gemini, cartesia] = await Promise.all([
-    getTenantSupabaseStatus(id),
-    getTenantIntegrationSecret(id, 'gemini'),
-    getTenantIntegrationSecret(id, 'cartesia'),
-  ]);
-  if (!tenantSupabase.configured) {
-    throw new HttpError(409, 'Connect this firm’s own Supabase project before starting voice.');
+  try {
+    assertTrustedOrigin(req);
+    const id = tenantId(req);
+    await requireTenantRole(req, id);
+    const company = await getCompany(id);
+    if (!company.is_active) throw new HttpError(409, 'This firm is inactive.');
+    const receptionist = company.receptionist_config ?? {};
+    const voiceOutputMode = receptionist.voice_output_mode === 'cartesia' ? 'cartesia' : 'native';
+    const [tenantSupabase, gemini, cartesia] = await Promise.all([
+      getTenantSupabaseStatus(id),
+      getTenantIntegrationSecret(id, 'gemini'),
+      getTenantIntegrationSecret(id, 'cartesia'),
+    ]);
+    if (!tenantSupabase.configured) {
+      throw new HttpError(409, 'Connect this firm’s own Supabase project before starting voice.');
+    }
+    if (!isVoiceDatabaseSchemaReady(tenantSupabase.schemaVersion)) {
+      throw new HttpError(409, `This firm’s Supabase schema is version ${tenantSupabase.schemaVersion ?? 'unknown'}. Upgrade it to v3 in Provider Connections using the one-time Supabase Management API token with database_migrations_read and database_migrations_write permissions. No voice session will start until call logging is compatible.`);
+    }
+    if (!gemini?.apiKey && !process.env.GEMINI_API_KEY) {
+      throw new HttpError(409, 'Configure the Gemini API key before starting the voice assistant.');
+    }
+    if (voiceOutputMode === 'cartesia' && (!(cartesia?.apiKey || process.env.CARTESIA_API_KEY) || !nestedRecord(receptionist.cartesia).voice_id)) {
+      throw new HttpError(409, 'Configure the Cartesia API key and voice ID before using Cartesia output.');
+    }
+    const tenantConnection = getTenantSupabaseConnectionCookie(id);
+    const token = await new SignJWT({ tenantId: id, purpose: 'voice', voiceOutputMode, tenantConnection })
+      .setProtectedHeader({ alg: 'HS256' })
+      .setIssuedAt()
+      .setExpirationTime('3m')
+      .sign(new TextEncoder().encode(voiceTokenSigningKeyHex(id)));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ token, expiresInSeconds: 180 });
+  } catch (error) {
+    // The browser displays the sanitized HttpError, while server logs record
+    // the exact failed authorization gate without logging credentials/tokens.
+    const status = error instanceof HttpError ? error.status : 500;
+    console.warn('[voice-token] authorization rejected', {
+      status,
+      reason: safeErrorMessage(error),
+    });
+    throw error;
   }
-  if (!isVoiceDatabaseSchemaReady(tenantSupabase.schemaVersion)) {
-    throw new HttpError(409, `This firm’s Supabase schema is version ${tenantSupabase.schemaVersion ?? 'unknown'}. Upgrade it to v3 in Provider Connections using the one-time Supabase Management API token with database_migrations_read and database_migrations_write permissions. No voice session will start until call logging is compatible.`);
-  }
-  if (!gemini?.apiKey && !process.env.GEMINI_API_KEY) {
-    throw new HttpError(409, 'Configure the Gemini API key before starting the voice assistant.');
-  }
-  if (voiceOutputMode === 'cartesia' && (!(cartesia?.apiKey || process.env.CARTESIA_API_KEY) || !nestedRecord(receptionist.cartesia).voice_id)) {
-    throw new HttpError(409, 'Configure the Cartesia API key and voice ID before using Cartesia output.');
-  }
-  const tenantConnection = getTenantSupabaseConnectionCookie(id);
-  const token = await new SignJWT({ tenantId: id, purpose: 'voice', voiceOutputMode, tenantConnection })
-    .setProtectedHeader({ alg: 'HS256' })
-    .setIssuedAt()
-    .setExpirationTime('3m')
-    .sign(new TextEncoder().encode(voiceTokenSigningKeyHex(id)));
-  res.setHeader('Cache-Control', 'no-store');
-  res.json({ token, expiresInSeconds: 180 });
 }));
-
 apiRouter.get('/tenants/:tenantId/usage', asyncRoute(async (req, res) => {
   const id = tenantId(req);
   await requireTenantRole(req, id);

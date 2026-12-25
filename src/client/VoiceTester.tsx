@@ -3,7 +3,7 @@ import { PipecatClient } from '@pipecat-ai/client-js';
 import { ProtobufFrameSerializer, WebSocketTransport } from '@pipecat-ai/websocket-transport';
 import { AudioLines, Check, CircleStop, Headphones, Mic, MicOff, Phone, ShieldAlert, X } from 'lucide-react';
 import type { Company, VoiceStatus } from './types.js';
-import { getVoiceErrorDetails, shouldReportUnexpectedDisconnect } from './voice-session.js';
+import { getVoiceAuthorizationError, getVoiceErrorDetails, shouldReportUnexpectedDisconnect } from './voice-session.js';
 
 interface Transcript { role: 'assistant' | 'user' | 'system'; text: string; }
 interface Pending { approvalId: string; summary: string; }
@@ -169,9 +169,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         body: JSON.stringify({}),
         signal: runController.signal,
       });
-      if (!tokenResponse.ok) throw new Error('Could not authorize a voice test. Reload the page and try again.');
-      const tokenData = await tokenResponse.json() as VoiceTokenResponse;
-      if (typeof tokenData.token !== 'string' || !tokenData.token) throw new Error('The voice authorization response was invalid.');
+      const tokenPayload = await tokenResponse.json().catch(() => null) as (VoiceTokenResponse & { error?: string; message?: string }) | null;
+      if (!tokenResponse.ok) throw new Error(getVoiceAuthorizationError(tokenResponse.status, tokenPayload));
+      if (!tokenPayload || typeof tokenPayload.token !== 'string' || !tokenPayload.token) {
+        throw new Error('The voice authorization response was invalid. Reload the dashboard and try again.');
+      }
+      const tokenData: VoiceTokenResponse = tokenPayload;
       if (runController.signal.aborted) return;
 
       let client: PipecatClient | null = null;

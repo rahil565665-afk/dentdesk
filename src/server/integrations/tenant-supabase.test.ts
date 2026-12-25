@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createCipheriv, hkdfSync, randomBytes } from 'node:crypto';
 import { afterEach, test } from 'node:test';
 import type { Request, Response } from 'express';
 import {
@@ -248,7 +249,7 @@ test('stores each clinic connection in a clinic-scoped encrypted HttpOnly cookie
     if (url.startsWith('https://abcdefghijklmnopqrst.supabase.co/rest/v1/dentdesk_schema_version')) {
       assert.equal(headers.get('apikey'), 'sb_secret_firm-test-key');
       assert.equal(headers.get('authorization'), null);
-      return json([{ version: 2 }]);
+      return json([{ version: 3 }]);
     }
     throw new Error(`Unexpected request: ${url}`);
   }) as typeof fetch;
@@ -265,7 +266,7 @@ test('stores each clinic connection in a clinic-scoped encrypted HttpOnly cookie
   );
 
   assert.equal(result.connected, true);
-  assert.equal(result.schemaVersion, 2);
+  assert.equal(result.schemaVersion, 3);
   assert.equal(context.cookieCalls.length, 1);
   const savedCookie = context.cookieCalls[0]!;
   assert.equal(savedCookie.name, `counseldesk_tenant_${TENANT_A}`);
@@ -273,10 +274,78 @@ test('stores each clinic connection in a clinic-scoped encrypted HttpOnly cookie
   assert.equal(savedCookie.options.secure, true);
   assert.equal(savedCookie.options.sameSite, 'lax');
   assert.equal(savedCookie.options.path, `/api/tenants/${TENANT_A}`);
-  assert.match(savedCookie.value, /^v1\./);
+  assert.match(savedCookie.value, /^v2\./);
   assert.equal(savedCookie.value.includes('abcdefghijklmnopqrst'), false);
   assert.equal(savedCookie.value.includes('sb_secret_firm-test-key'), false);
   assert.equal(requests.length, 1);
+
+  // Clear the in-memory client so the next request must decrypt the cookie
+  // again after the dashboard login/session secret has been rotated.
+  const cookieValue = savedCookie.value;
+  disconnectTenantSupabase(TENANT_A, context.req, context.res);
+  (context.req as Request & { cookies?: Record<string, string> }).cookies = {
+    [`counseldesk_tenant_${TENANT_A}`]: cookieValue,
+  };
+  process.env.DASHBOARD_SESSION_SECRET = 'd'.repeat(64);
+  const status = await runWithRequestContext(context.req, () => getTenantSupabaseStatus(TENANT_A));
+  assert.equal(status.configured, true);
+  assert.equal(status.schemaVersion, 3);
+  assert.equal(requests.length, 2);
+});
+
+function makeLegacyV1ConnectionCookie(tenantId: string): string {
+  const secret = process.env.DASHBOARD_SESSION_SECRET ?? '';
+  const keyMaterial = /^[0-9a-f]{64}$/i.test(secret) ? Buffer.from(secret, 'hex') : Buffer.from(secret, 'utf8');
+  const key = Buffer.from(hkdfSync(
+    'sha256',
+    keyMaterial,
+    Buffer.from(tenantId.toLowerCase(), 'utf8'),
+    Buffer.from('counseldesk-tenant-connection-cookie-v1', 'utf8'),
+    32,
+  ));
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, nonce);
+  cipher.setAAD(Buffer.from(`tenant:${tenantId.toLowerCase()}`, 'utf8'));
+  const value = {
+    tenantId,
+    url: 'https://abcdefghijklmnopqrst.supabase.co',
+    secretKey: 'sb_secret_firm-test-key',
+    projectRef: 'abcdefghijklmnopqrst',
+    schemaVersion: 3,
+    verifiedAt: '2026-12-25T00:00:00.000Z',
+  };
+  const ciphertext = Buffer.concat([cipher.update(JSON.stringify(value), 'utf8'), cipher.final()]);
+  return ['v1', nonce.toString('base64url'), ciphertext.toString('base64url'), cipher.getAuthTag().toString('base64url')].join('.');
+}
+
+test('continues to decrypt legacy V1 firm cookies until the dashboard session secret is rotated', async () => {
+  configure();
+  const cookieValue = makeLegacyV1ConnectionCookie(TENANT_A);
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.startsWith('https://abcdefghijklmnopqrst.supabase.co/rest/v1/dentdesk_schema_version')) {
+      return json([{ version: 3 }]);
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  }) as typeof fetch;
+  const context = requestContext(TENANT_A, cookieValue);
+  const status = await runWithRequestContext(context.req, () => getTenantSupabaseStatus(TENANT_A));
+  assert.equal(status.configured, true);
+  assert.equal(status.schemaVersion, 3);
+});
+
+test('reports a clear reconnect requirement for legacy V1 cookies after dashboard secret rotation', async () => {
+  configure();
+  const cookieValue = makeLegacyV1ConnectionCookie(TENANT_A);
+  process.env.DASHBOARD_SESSION_SECRET = 'd'.repeat(64);
+  globalThis.fetch = (async () => {
+    throw new Error('A rotated V1 cookie must fail before reaching the database');
+  }) as typeof fetch;
+  const context = requestContext(TENANT_A, cookieValue);
+  await assert.rejects(
+    runWithRequestContext(context.req, () => getTenantSupabaseStatus(TENANT_A)),
+    { message: /saved Supabase connection cannot be decrypted.*reconnect.*existing Supabase project/i },
+  );
 });
 
 test('verifies legacy service_role JWT keys with both apikey and Authorization headers', async () => {

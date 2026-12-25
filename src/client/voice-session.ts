@@ -27,3 +27,18 @@ export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
   }
   return { message: description, fatal: data.fatal === true };
 }
+
+/** Preserve safe API failure details instead of replacing every token error with one generic message. */
+export function getVoiceAuthorizationError(status: number, payload: unknown): string {
+  const body = payload && typeof payload === 'object' && !Array.isArray(payload)
+    ? payload as Record<string, unknown>
+    : {};
+  const detail = typeof body.error === 'string' ? body.error.trim()
+    : typeof body.message === 'string' ? body.message.trim()
+      : '';
+  if (detail) return detail.slice(0, 500);
+  if (status === 401) return 'Your dashboard sign-in has expired. Sign in again, then start the voice test.';
+  if (status === 403) return 'Voice authorization was rejected. Confirm you are signed in with dashboard administrator access and reload the page.';
+  if (status === 409) return 'The firm’s voice setup is incomplete. Open Provider Connections, resolve the indicated firm database or provider requirement, and retry.';
+  return `Could not authorize the voice test (HTTP ${status}). Check the firm’s connection settings and try again.`;
+}
