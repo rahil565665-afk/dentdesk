@@ -8,7 +8,7 @@ interface Transcript { role: 'assistant' | 'user' | 'system'; text: string; }
 interface Pending { approvalId: string; summary: string; }
 interface VoiceTokenResponse { token: string; expiresInSeconds: number; }
 
-const RUNTIME_CONNECT_TIMEOUT_MS = 20_000;
+const RUNTIME_CONNECT_TIMEOUT_MS = 60_000;
 const HEALTH_REQUEST_TIMEOUT_MS = 4_000;
 
 function makeWebSocketUrl(agentUrl: string, tenantId: string): string {
@@ -73,13 +73,16 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       signal.addEventListener('abort', abortRequest, { once: true });
       const timeout = window.setTimeout(() => requestController.abort(), Math.min(HEALTH_REQUEST_TIMEOUT_MS, remaining));
       try {
-        const response = await fetch('/api/health', {
+        const response = await fetch('/api/voice/health', {
           method: 'GET',
           credentials: 'same-origin',
           headers: { Accept: 'application/json' },
           signal: requestController.signal,
         });
-        if (response.ok) return true;
+        if (response.ok) {
+          const health = await response.json().catch(() => null) as { status?: unknown; runtime?: unknown } | null;
+          if (health?.status === 'ok' && health.runtime === 'vercel') return true;
+        }
       } catch {
         if (signal.aborted) return false;
       } finally {
