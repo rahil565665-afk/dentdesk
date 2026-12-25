@@ -21,6 +21,7 @@ import {
 } from '../integrations/supabase.js';
 import { assertServerConfig, voiceTokenSigningKeyHex } from '../config.js';
 import {
+  applyTenantMigrations,
   connectTenantSupabase,
   discoverExistingTenantWorkspace,
   disconnectTenantSupabase,
@@ -209,6 +210,7 @@ const createTenantSchema = z.object({
     calcomTeamSlug: z.string().trim().max(160),
     supabaseUrl: z.string().trim().min(1).max(300),
     supabaseSecretKey: z.string().min(1).max(3000),
+    supabaseManagementToken: z.string().trim().max(512).optional(),
   }).strict(),
 }).strict();
 
@@ -241,6 +243,7 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   const cartesiaApiKey = integration.cartesiaApiKey || process.env.CARTESIA_API_KEY?.trim() || '';
   const cartesiaVoiceId = integration.cartesiaVoiceId || process.env.CARTESIA_VOICE_ID?.trim() || '';
   const calcomApiKey = integration.calcomApiKey || process.env.CALCOM_API_KEY?.trim() || '';
+  const supabaseManagementToken = integration.supabaseManagementToken || process.env.SUPABASE_ACCESS_TOKEN?.trim() || '';
   const voiceOutputMode = input.receptionist_config.voice_output_mode ?? 'cartesia';
   if (!geminiApiKey) throw new HttpError(400, 'A Gemini API key is required for conversation reasoning.');
   if (voiceOutputMode === 'cartesia' && (!cartesiaApiKey || !cartesiaVoiceId)) {
@@ -251,6 +254,15 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   if ((hasEventId && hasEventSlug) || (hasEventSlug && Boolean(integration.calcomUsername) === Boolean(integration.calcomTeamSlug))) {
     throw new HttpError(400, 'Use a numeric Cal.com event type ID, or a slug with exactly one username or team slug.');
   }
+
+  // Provision the database schema before discovery. A Supabase project secret key
+  // can access tables but cannot create them; this one-time Management API token
+  // is used only to apply the two fixed, versioned CounselDesk migrations.
+  await applyTenantMigrations(
+    integration.supabaseUrl,
+    integration.supabaseSecretKey,
+    supabaseManagementToken,
+  );
 
   const priorClinic = await (async () => {
     try {
