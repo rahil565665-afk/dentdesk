@@ -73,7 +73,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       signal.addEventListener('abort', abortRequest, { once: true });
       const timeout = window.setTimeout(() => requestController.abort(), Math.min(HEALTH_REQUEST_TIMEOUT_MS, remaining));
       try {
-        const response = await fetch('/api/voice/health', {
+        const response = await fetch('/api/voice', {
           method: 'GET',
           credentials: 'same-origin',
           headers: { Accept: 'application/json' },
