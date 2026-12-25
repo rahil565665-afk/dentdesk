@@ -489,13 +489,15 @@ class ApprovalGate:
                 future.set_result(False)
 
 
-async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_state: dict[str, bool], mode: str, tenant_id: str) -> bool:
-    """Run one tenant-scoped Pipecat pipeline inside the shared Vercel Function."""
-    try:
-        clinic = await load_company_config(tenant_id)
-    except TenantConfigError:
-        await websocket.close(code=1011, reason="Firm configuration is unavailable")
-        return False
+async def _run_session(
+    websocket: WebSocket,
+    call_log_id: str,
+    call_log_state: dict[str, bool],
+    mode: str,
+    tenant_id: str,
+    clinic: dict[str, Any],
+) -> bool:
+    """Run one tenant-scoped Pipecat pipeline with preloaded firm configuration."""
     credentials = clinic.get("provider_credentials", {})
     if not isinstance(credentials, dict):
         credentials = {}
@@ -1012,10 +1014,19 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
 
+    @rtvi.event_handler("on_client_ready")
+    async def on_client_ready(_rtvi: Any) -> None:
+        # Start the first response only after the browser completes RTVI's
+        # client-ready handshake, when its input/output media pipeline is ready.
+        context.add_message({
+            "role": "developer",
+            "content": "Greet the caller using the firm's configured greeting. Identify yourself as the firm's intake assistant, not an attorney.",
+        })
+        await worker.queue_frames([LLMRunFrame()])
+
     @transport.event_handler("on_client_connected")
     async def on_client_connected(_transport: Any, _client: Any) -> None:
-        context.add_message({"role": "developer", "content": "Greet the caller using the firm's configured greeting. Identify yourself as the firm's intake assistant, not an attorney."})
-        await worker.queue_frames([LLMRunFrame()])
+        logging.getLogger("voice.session").info("Browser voice transport connected")
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(_transport: Any, _client: Any) -> None:
@@ -1055,17 +1066,48 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     context_token = set_bridge_context(tenant_id, signing_secret, dashboard_origin, tenant_cookie)
     try:
         await websocket.accept()
-        call_log_id = await insert_browser_call_log(tenant_id)
+        call_log_id: str | None = None
         call_log_state = {"escalated": False}
         completed = False
+        bootstrap_started = asyncio.get_running_loop().time()
         try:
-            if not call_log_id:
+            # Configuration loading and call-log creation each cross the
+            # Python-to-Node bridge. Run them concurrently to avoid two
+            # sequential serverless/network round trips before the greeting.
+            clinic_result, call_log_result = await asyncio.gather(
+                load_company_config(tenant_id),
+                insert_browser_call_log(tenant_id),
+                return_exceptions=True,
+            )
+            if isinstance(call_log_result, Exception) or not isinstance(call_log_result, str) or not call_log_result:
+                logging.getLogger("voice.session").error("Browser call-log bootstrap failed")
                 await websocket.close(
                     code=1011,
-                    reason="Firm call activity could not be saved. Check the firm database schema and reconnect it.",
+                    reason="Firm call activity could not be saved. Check the firm's Supabase connection and Vercel bridge protection.",
                 )
                 return
-            completed = await _run_session(websocket, call_log_id, call_log_state, voice_mode, tenant_id)
+            call_log_id = call_log_result
+            if isinstance(clinic_result, Exception):
+                logging.getLogger("voice.session").error(
+                    "Firm voice configuration bootstrap failed (%s)", type(clinic_result).__name__
+                )
+                await websocket.close(
+                    code=1011,
+                    reason="Firm voice configuration could not be loaded. Check its Supabase connection.",
+                )
+                return
+            logging.getLogger("voice.session").info(
+                "Voice bridge bootstrap completed in %d ms",
+                round((asyncio.get_running_loop().time() - bootstrap_started) * 1000),
+            )
+            completed = await _run_session(
+                websocket,
+                call_log_id,
+                call_log_state,
+                voice_mode,
+                tenant_id,
+                clinic_result,
+            )
         except Exception:
             # Never serialize provider exception text; it can contain request or account data.
             if voice_mode == "cartesia":
@@ -1082,7 +1124,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 fields["status"] = "error"
             elif not call_log_state["escalated"]:
                 fields["status"] = "completed"
-            await update_browser_call_log(call_log_id, fields)
+            if call_log_id:
+                await update_browser_call_log(call_log_id, fields)
     finally:
         reset_bridge_context(context_token)
         _active_voice_sessions = max(0, _active_voice_sessions - 1)
