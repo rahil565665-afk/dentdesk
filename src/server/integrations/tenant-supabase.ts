@@ -295,7 +295,7 @@ function migrationFailureDetails(payload: unknown, secrets: string[]): { message
 }
 
 /**
- * Install the two CounselDesk schema migrations in a newly connected firm project.
+ * Install the three CounselDesk schema migrations in a connected firm project.
  * The Supabase project API key cannot execute DDL. The project-scoped Management API
  * token is used only for these migration requests and is never persisted.
  */
@@ -337,7 +337,7 @@ export async function applyTenantMigrations(
     throw new HttpError(503, 'Could not reach this firm Supabase project to inspect its schema. Check its URL and network access.');
   }
 
-  if (currentVersion >= 2) return { schemaVersion: currentVersion, appliedMigrations: [] };
+  if (currentVersion >= 3) return { schemaVersion: currentVersion, appliedMigrations: [] };
 
   const managementToken = rawManagementToken.trim();
   if (!managementToken || managementToken.length > 512 || /[\r\n]/.test(managementToken)) {
@@ -422,6 +422,9 @@ export async function applyTenantMigrations(
   }
 
   const schemaVersion = await verifyFirmProject(url, secretKey);
+  if (schemaVersion < 3) {
+    throw new HttpError(502, 'The firm database migration history was updated, but schema version 3 could not be verified. No new workspace was created. Check the migration history and retry.');
+  }
   return { schemaVersion, appliedMigrations };
 }
 

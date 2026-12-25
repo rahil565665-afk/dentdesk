@@ -58,7 +58,7 @@ function requestContext(tenantId: string, cookieValue?: string) {
   return { req, res, cookieCalls, clearCalls };
 }
 
-test('automatically applies both fixed migrations to a fresh firm project and verifies schema v2', async () => {
+test('automatically applies all three fixed migrations to a fresh firm project and verifies schema v3', async () => {
   configure();
   const migrationRequests: Array<{ name: string; query: string }> = [];
   let currentVersion = 0;
@@ -101,12 +101,15 @@ test('automatically applies both fixed migrations to a fresh firm project and ve
     'sbp_test_management_token',
   );
 
-  assert.equal(result.schemaVersion, 2);
+  assert.equal(result.schemaVersion, 3);
   assert.deepEqual(result.appliedMigrations, [
     '202612250001_dentdesk_operational_schema',
     '202612250002_dentdesk_workspace_and_integrations',
+    '202612250003_dentdesk_tenant_foreign_key_compatibility',
   ]);
-  assert.equal(migrationRequests.length, 2);
+  assert.equal(migrationRequests.length, 3);
+  assert.match(migrationRequests[2]!.query, /tenant_id/);
+  assert.match(migrationRequests[2]!.query, /DROP CONSTRAINT/);
   assert.match(migrationRequests[0]!.query, /CREATE TABLE IF NOT EXISTS public\.call_logs/);
   assert.match(migrationRequests[1]!.query, /CREATE TABLE IF NOT EXISTS public\.dentdesk_firm/);
   for (const migration of migrationRequests) {
@@ -115,12 +118,12 @@ test('automatically applies both fixed migrations to a fresh firm project and ve
   assert.doesNotMatch(JSON.stringify(migrationRequests), /sb_secret_firm-test-key|sbp_test_management_token/);
 });
 
-test('does not need a Management API token when firm schema version 2 is already installed', async () => {
+test('does not need a Management API token when firm schema version 3 is already installed', async () => {
   configure();
   let managementCalls = 0;
   globalThis.fetch = (async (input: string | URL | Request) => {
     const url = input instanceof Request ? input.url : String(input);
-    if (url.includes('/rest/v1/dentdesk_schema_version')) return json([{ version: 2 }]);
+    if (url.includes('/rest/v1/dentdesk_schema_version')) return json([{ version: 3 }]);
     managementCalls += 1;
     throw new Error('Existing schema must not call the Management API');
   }) as typeof fetch;
@@ -130,8 +133,21 @@ test('does not need a Management API token when firm schema version 2 is already
     'sb_secret_firm-test-key',
     '',
   );
-  assert.deepEqual(result, { schemaVersion: 2, appliedMigrations: [] });
+  assert.deepEqual(result, { schemaVersion: 3, appliedMigrations: [] });
   assert.equal(managementCalls, 0);
+});
+
+test('requires a one-time Management API token to upgrade an existing schema v2 database', async () => {
+  configure();
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.includes('/rest/v1/dentdesk_schema_version')) return json([{ version: 2 }]);
+    throw new Error(`Unexpected request: ${url}`);
+  }) as typeof fetch;
+  await assert.rejects(
+    applyTenantMigrations('https://abcdefghijklmnopqrst.supabase.co', 'sb_secret_firm-test-key', ''),
+    { message: /database_migrations_read and database_migrations_write/ },
+  );
 });
 
 test('explains the one-time Management API permission required for a fresh firm project', async () => {
@@ -152,7 +168,7 @@ test('explains the one-time Management API permission required for a fresh firm 
   );
 });
 
-test('uses migration history to avoid rerunning the first migration when retrying a partial setup', async () => {
+test('uses migration history to avoid rerunning applied migrations during a partial setup', async () => {
   configure();
   const posts: string[] = [];
   let currentVersion = 1;
@@ -169,8 +185,8 @@ test('uses migration history to avoid rerunning the first migration when retryin
     if (url.endsWith('/database/migrations') && method === 'POST') {
       const payload = JSON.parse(String(init?.body)) as { name: string };
       posts.push(payload.name);
-      currentVersion = 2;
-      return json({ version: '2', name: payload.name }, 201);
+      currentVersion = payload.name === '202612250002_dentdesk_workspace_and_integrations' ? 2 : 3;
+      return json({ version: String(currentVersion), name: payload.name }, 201);
     }
     throw new Error(`Unexpected request: ${method} ${url}`);
   }) as typeof fetch;
@@ -180,8 +196,11 @@ test('uses migration history to avoid rerunning the first migration when retryin
     'sb_secret_firm-test-key',
     'sbp_test_management_token',
   );
-  assert.equal(result.schemaVersion, 2);
-  assert.deepEqual(posts, ['202612250002_dentdesk_workspace_and_integrations']);
+  assert.equal(result.schemaVersion, 3);
+  assert.deepEqual(posts, [
+    '202612250002_dentdesk_workspace_and_integrations',
+    '202612250003_dentdesk_tenant_foreign_key_compatibility',
+  ]);
 });
 
 test('reapplies the idempotent first migration when version marker exists but migration history is empty', async () => {
@@ -198,7 +217,7 @@ test('reapplies the idempotent first migration when version marker exists but mi
     if (url.endsWith('/database/migrations') && method === 'POST') {
       const payload = JSON.parse(String(init?.body)) as { name: string };
       posts.push(payload.name);
-      currentVersion = payload.name === '202612250002_dentdesk_workspace_and_integrations' ? 2 : 1;
+      currentVersion = payload.name === '202612250001_dentdesk_operational_schema' ? 1 : payload.name === '202612250002_dentdesk_workspace_and_integrations' ? 2 : 3;
       return json({ version: String(currentVersion), name: payload.name }, 201);
     }
     throw new Error(`Unexpected request: ${method} ${url}`);
@@ -209,10 +228,11 @@ test('reapplies the idempotent first migration when version marker exists but mi
     'sb_secret_firm-test-key',
     'sbp_test_management_token',
   );
-  assert.equal(result.schemaVersion, 2);
+  assert.equal(result.schemaVersion, 3);
   assert.deepEqual(posts, [
     '202612250001_dentdesk_operational_schema',
     '202612250002_dentdesk_workspace_and_integrations',
+    '202612250003_dentdesk_tenant_foreign_key_compatibility',
   ]);
 });
 

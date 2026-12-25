@@ -66,6 +66,26 @@ else:
         update_browser_call_log,
     )
 
+DEFAULT_GEMINI_TEXT_MODEL = "gemini-3.5-flash-lite"
+VOICE_LLM_MAX_TOKENS = 512
+VOICE_LLM_RETRY_TIMEOUT_SECONDS = 5.0
+VOICE_LLM_STREAM_IDLE_TIMEOUT_SECONDS = 20.0
+
+
+def _google_llm_settings(system_instruction: str) -> tuple[str, GoogleLLMService.Settings]:
+    """Build low-latency Gemini settings while preserving explicit model overrides."""
+    model = os.getenv("GEMINI_TEXT_MODEL", "").strip() or DEFAULT_GEMINI_TEXT_MODEL
+    model_name = model.rsplit("/", 1)[-1].lower()
+    settings: dict[str, Any] = {
+        "model": model,
+        "system_instruction": system_instruction,
+        "max_tokens": VOICE_LLM_MAX_TOKENS,
+    }
+    if model_name == DEFAULT_GEMINI_TEXT_MODEL:
+        settings["thinking"] = GoogleLLMService.ThinkingConfig(thinking_level="minimal")
+    return model, GoogleLLMService.Settings(**settings)
+
+
 APP = FastAPI(title="CounselDesk Legal Intake Assistant", docs_url=None, redoc_url=None)
 logging.getLogger("uvicorn.access").disabled = True
 _active_voice_sessions = 0
@@ -795,12 +815,17 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
         )
         logging.getLogger("voice.stt").info("Gemini speech recognition selected")
 
+    llm_model, llm_settings = _google_llm_settings(system_instruction)
+    logging.getLogger("voice.llm").info(
+        "Gemini conversation model selected: %s (one first-token retry enabled)",
+        llm_model,
+    )
     llm = GoogleLLMService(
         api_key=gemini_key,
-        settings=GoogleLLMService.Settings(
-            model=os.getenv("GEMINI_TEXT_MODEL", "gemini-3.8-flash"),
-            system_instruction=system_instruction,
-        ),
+        settings=llm_settings,
+        retry_on_timeout=True,
+        retry_timeout_secs=VOICE_LLM_RETRY_TIMEOUT_SECONDS,
+        stream_idle_timeout_secs=VOICE_LLM_STREAM_IDLE_TIMEOUT_SECONDS,
     )
     if mode == "native":
         tts = GeminiTTSService(

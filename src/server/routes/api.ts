@@ -221,7 +221,9 @@ apiRouter.post('/tenants/connect-existing', asyncRoute(async (req, res) => {
   const input = parseBody(z.object({
     url: z.string().trim().min(1).max(300),
     secretKey: z.string().min(1).max(3000),
+    managementToken: z.string().trim().max(512).optional(),
   }).strict(), req.body);
+  await applyTenantMigrations(input.url, input.secretKey, input.managementToken ?? '');
   const discovered = await discoverExistingTenantWorkspace(input.url, input.secretKey);
   await connectTenantSupabase(discovered.tenantId, input.url, input.secretKey, req, res);
   const tenant = await getCompany(discovered.tenantId);
@@ -414,6 +416,7 @@ apiRouter.put('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
   const input = parseBody(z.object({
     url: z.string().trim().min(1).max(300),
     secretKey: z.string().min(1).max(3000),
+    managementToken: z.string().trim().max(512).optional(),
     workspace: z.object({
       id: z.string().uuid(),
       slug: z.string().trim().min(1).max(80),
@@ -429,6 +432,7 @@ apiRouter.put('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
 
   let previousCompany: ManagedCompany | null = null;
   try { previousCompany = await getCompany(id); } catch { /* The old browser connection may have expired; use the non-secret local workspace copy. */ }
+  await applyTenantMigrations(input.url, input.secretKey, input.managementToken ?? '');
   const status = await connectTenantSupabase(id, input.url, input.secretKey, req, res);
   const db = await getTenantSupabase(id);
   const existing = await db.from('dentdesk_firm').select('id').eq('id', id).maybeSingle();
