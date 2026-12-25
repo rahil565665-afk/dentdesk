@@ -183,6 +183,16 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         ]
         self.assertFalse(_finish_call_is_authorized(messages))
 
+    def test_finish_call_rejects_stale_closure_question_before_an_unrelated_question(self):
+        messages = [
+            {"role": "assistant", "content": "Is there anything else I can help you with today?"},
+            {"role": "user", "content": "Yes, I have another question."},
+            {"role": "assistant", "content": "What email address should I use?"},
+            {"role": "user", "content": "No, thank you."},
+            {"role": "assistant", "content": "Thank you for calling. Goodbye."},
+        ]
+        self.assertFalse(_finish_call_is_authorized(messages))
+
     def test_finish_call_rejects_a_goodbye_without_a_closure_question(self):
         messages = [
             {"role": "user", "content": "No, that's all."},
