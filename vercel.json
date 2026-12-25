@@ -31,14 +31,14 @@
     }
   ],
   "functions": {
-    "api/dispatch.ts": {
-      "maxDuration": 60
-    },
-    "api/[...path].ts": {
-      "maxDuration": 60
-    },
     "api/voice.py": {
       "maxDuration": 300
+    },
+    "api/dispatch.js": {
+      "maxDuration": 60
+    },
+    "api/[...path].js": {
+      "maxDuration": 60
     }
   }
 }
