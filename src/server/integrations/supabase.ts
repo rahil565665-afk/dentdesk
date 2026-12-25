@@ -231,15 +231,8 @@ export async function recordReschedule(
   const row = previous.data as Record<string, unknown>;
   const updatedAt = new Date().toISOString();
   if (newUid && newUid !== oldUid) {
-    const archived = await db.from('receptionist_appointments')
-      .update({ status: 'rescheduled', updated_at: updatedAt })
-      .eq('tenant_id', tenantId)
-      .eq('cal_booking_uid', oldUid)
-      .select('id')
-      .maybeSingle();
-    if (archived.error) throw new Error(`Could not update the previous consultation: ${archived.error.message}`);
-    if (!archived.data) throw new HttpError(404, 'The original consultation disappeared while the reschedule was being saved.');
-
+    // Insert the replacement first so a failed insert cannot leave the only
+    // known appointment marked as rescheduled with no active replacement row.
     const inserted = await db.from('receptionist_appointments').upsert({
       tenant_id: tenantId,
       cal_booking_uid: newUid,
@@ -255,6 +248,25 @@ export async function recordReschedule(
     }, { onConflict: 'tenant_id,cal_booking_uid' }).select('id').maybeSingle();
     if (inserted.error) throw new Error(`Could not save the rescheduled consultation: ${inserted.error.message}`);
     if (!inserted.data) throw new HttpError(503, 'The new consultation row was not confirmed by the firm database.');
+
+    const archived = await db.from('receptionist_appointments')
+      .update({ status: 'rescheduled', updated_at: updatedAt })
+      .eq('tenant_id', tenantId)
+      .eq('cal_booking_uid', oldUid)
+      .select('id')
+      .maybeSingle();
+    if (archived.error || !archived.data) {
+      // Best-effort compensation: do not leave a duplicate active row if the old
+      // appointment could not be archived. Report failure even if cleanup fails.
+      const cleanup = await db.from('receptionist_appointments').delete()
+        .eq('tenant_id', tenantId)
+        .eq('cal_booking_uid', newUid);
+      if (cleanup.error) {
+        console.error('[tenant-db] reschedule compensation failed', { code: cleanup.error.code ?? 'unknown' });
+      }
+      if (archived.error) throw new Error(`Could not update the previous consultation: ${archived.error.message}`);
+      throw new HttpError(404, 'The original consultation disappeared while the reschedule was being saved.');
+    }
     return;
   }
 

@@ -749,6 +749,57 @@ test('updates an existing appointment in place when Cal.com retains the booking 
   assert.equal(appointmentWrites[0]!.body.ends_at, '2026-12-30T16:00:00.000Z');
 });
 
+test('archives the old row only after the replacement reschedule record is saved', async () => {
+  configure();
+  const appointmentWrites: Array<{ method: string; body: Record<string, unknown> }> = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+    if (url.includes('/rest/v1/dentdesk_schema_version')) return json([{ version: 3 }]);
+    if (url.includes('/rest/v1/receptionist_appointments') && method === 'GET') {
+      return json({
+        id: 'old-row',
+        tenant_id: TENANT_A,
+        cal_booking_uid: 'booking-old',
+        status: 'accepted',
+        starts_at: '2026-12-29T15:00:00.000Z',
+        ends_at: '2026-12-29T16:00:00.000Z',
+        appointment_type: 'Consultation',
+        attendee_name: 'Test Client',
+        attendee_email: 'client@example.com',
+      });
+    }
+    if (url.includes('/rest/v1/receptionist_appointments') && (method === 'POST' || method === 'PATCH')) {
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : {};
+      appointmentWrites.push({ method, body });
+      return json({ id: method === 'POST' ? 'new-row' : 'old-row' });
+    }
+    throw new Error(`Unexpected request: ${method} ${url}`);
+  }) as typeof fetch;
+
+  const context = requestContext(TENANT_A);
+  await runWithRequestContext(context.req, async () => {
+    await connectTenantSupabase(
+      TENANT_A,
+      'https://abcdefghijklmnopqrst.supabase.co',
+      'sb_secret_firm-test-key',
+      context.req,
+      context.res,
+    );
+    await recordReschedule(
+      TENANT_A,
+      'booking-old',
+      'booking-new',
+      '2026-12-30T15:00:00.000Z',
+      '2026-12-30T16:00:00.000Z',
+    );
+  });
+
+  assert.deepEqual(appointmentWrites.map((write) => write.method), ['POST', 'PATCH']);
+  assert.equal(appointmentWrites[0]!.body.cal_booking_uid, 'booking-new');
+  assert.equal(appointmentWrites[1]!.body.status, 'rescheduled');
+});
+
 test('does not report cancellation persistence when no appointment row was updated', async () => {
   configure();
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
