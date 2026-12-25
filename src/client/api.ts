@@ -145,6 +145,7 @@ export const api = {
     return tenant;
   },
   supabaseStatus: async (id: string) => (await request<{ supabase: { configured: boolean; projectRef?: string; schemaVersion?: number; lastVerifiedAt?: string } }>(`/api/tenants/${encodeURIComponent(id)}/supabase`)).supabase,
+  upgradeSupabaseSchema: async (id: string, managementToken: string) => request<{ ok: boolean; schemaVersion: number; projectRef: string; appliedMigrations: string[]; message: string }>(`/api/tenants/${encodeURIComponent(id)}/supabase/upgrade-schema`, { method: 'POST', body: JSON.stringify({ managementToken }) }, 180_000),
   connectSupabase: async (id: string, url: string, secretKey: string, workspace: Company, managementToken = '') => { const result = await request<{ ok: boolean; supabase: { configured: boolean; projectRef: string; schemaVersion: number }; message: string }>(`/api/tenants/${encodeURIComponent(id)}/supabase`, { method: 'PUT', body: JSON.stringify({ url, secretKey, managementToken, workspace: directoryEntry(workspace) }) }, 180_000); await api.getTenant(id); return result; },
   disconnectSupabase: async (id: string) => request<{ ok: boolean; message: string }>(`/api/tenants/${encodeURIComponent(id)}/supabase`, { method: 'DELETE' }),
   integrations: async (id: string) => (await request<{ integrations: Record<string, IntegrationStatus> }>(`/api/tenants/${encodeURIComponent(id)}/integrations`)).integrations,
