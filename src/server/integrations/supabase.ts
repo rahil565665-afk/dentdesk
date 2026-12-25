@@ -221,8 +221,9 @@ export async function getUsageSummary(tenantId: string, since = new Date(Date.no
     db.from('call_logs').select('started_at,ended_at,transfer_requested').eq('tenant_id', tenantId).gte('started_at', periodStart).order('started_at', { ascending: false }).limit(2000),
   ]);
   if (calls.error || appointments.error || rows.error) throw new HttpError(503, 'Could not calculate usage from this firm’s Supabase project.');
-  const callRows = rows.data ?? [];
-  const talkSeconds = callRows.reduce((sum, row) => {
+  type UsageCallRow = { started_at: string | null; ended_at: string | null; transfer_requested: boolean | null };
+  const callRows = (rows.data ?? []) as UsageCallRow[];
+  const talkSeconds = callRows.reduce<number>((sum: number, row: UsageCallRow) => {
     const start = Date.parse(String(row.started_at));
     const end = row.ended_at ? Date.parse(String(row.ended_at)) : NaN;
     return Number.isFinite(start) && Number.isFinite(end) && end >= start ? sum + (end - start) / 1000 : sum;
