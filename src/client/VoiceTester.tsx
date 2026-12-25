@@ -222,7 +222,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               summary?: unknown;
               reason?: unknown;
               accepted?: unknown;
-              operation?: unknown;
               requestRecorded?: unknown;
               staffNotified?: unknown;
               phoneTransferred?: unknown;
