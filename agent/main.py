@@ -168,7 +168,7 @@ def _clean_booking_uid(value: Any) -> str:
 
 
 def _booking_status(value: Any) -> str:
-    allowed = {"accepted", "pending", "cancelled", "rescheduled", "rejected"}
+    allowed = {"accepted", "pending", "awaiting_host", "cancelled", "rescheduled", "rejected"}
     status = value.strip().lower() if isinstance(value, str) else ""
     return status if status in allowed else "unknown"
 
@@ -308,23 +308,39 @@ class ApprovalGate:
     def __init__(self) -> None:
         self.pending: dict[str, asyncio.Future[bool]] = {}
 
-    async def request(self, rtvi: Any, operation: str, summary: dict[str, Any]) -> bool:
+    async def request(
+        self,
+        rtvi: Any,
+        operation: str,
+        summary: dict[str, Any],
+        *,
+        timeout_seconds: float = 60,
+    ) -> bool:
         approval_id = secrets.token_urlsafe(18)
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         self.pending[approval_id] = future
-        await rtvi.send_server_message(
-            {
-                "type": "repair.approval.request",
-                "approvalId": approval_id,
-                "operation": operation,
-                "summary": summary,
-                "expiresInSeconds": 60,
-            }
-        )
         try:
-            return await asyncio.wait_for(future, timeout=60)
-        except asyncio.TimeoutError:
-            return False
+            await rtvi.send_server_message(
+                {
+                    "type": "repair.approval.request",
+                    "approvalId": approval_id,
+                    "operation": operation,
+                    "summary": summary,
+                    "expiresInSeconds": timeout_seconds,
+                }
+            )
+            try:
+                return await asyncio.wait_for(future, timeout=timeout_seconds)
+            except asyncio.TimeoutError:
+                try:
+                    await rtvi.send_server_message({
+                        "type": "repair.approval.expired",
+                        "approvalId": approval_id,
+                        "operation": operation,
+                    })
+                except Exception:
+                    pass
+                return False
         finally:
             self.pending.pop(approval_id, None)
 
@@ -643,8 +659,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
 
     async def request_human_transfer(params: FunctionCallParams) -> None:
         reason = _clean_text(params.arguments.get("reason", "Prospective client requested help from the firm"), "reason", max_len=250)
-        call_log_state["escalated"] = True
-        await update_browser_call_log(
+        persisted = await update_browser_call_log(
             call_log_id,
             {
                 "transfer_requested": True,
@@ -652,10 +667,25 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                 "status": "transfer_requested",
             },
         )
-        await worker.rtvi.send_server_message(
-            {"type": "repair.escalation.requested", "tenantId": tenant_id, "reason": reason}
-        )
-        await params.result_callback({"ok": True, "message": "The browser escalation event was sent. No phone call was placed."})
+        call_log_state["escalated"] = persisted
+        await worker.rtvi.send_server_message({
+            "type": "repair.escalation.requested",
+            "reason": reason,
+            "requestRecorded": persisted,
+            "staffNotified": False,
+            "phoneTransferred": False,
+        })
+        await params.result_callback({
+            "ok": persisted,
+            "requestRecorded": persisted,
+            "staffNotified": False,
+            "phoneTransferred": False,
+            "message": (
+                "The handoff request was saved in this firm's call activity. No staff member was notified and no phone transfer occurred."
+                if persisted
+                else "The handoff request could not be confirmed in call activity. No staff member was notified and no phone transfer occurred."
+            ),
+        })
 
     async def finish_call(params: FunctionCallParams) -> None:
         """Request a graceful browser close after the spoken goodbye completes."""
