@@ -73,25 +73,44 @@ def _bridge_token(tenant_id: str, signing_secret: str) -> str:
     return jwt.encode(claims, signing_secret, algorithm="HS256")
 
 
-async def _bridge_request(method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
-    if not path.startswith("/api/agent/") or ".." in path:
-        raise TenantConfigError("The requested dashboard bridge path is invalid")
-    tenant_id, signing_secret, origin, tenant_cookie = _bridge_settings()
+def _bridge_headers(tenant_id: str, signing_secret: str, tenant_cookie: str) -> dict[str, str]:
+    """Build tenant-scoped bridge headers without exposing either secret."""
     headers = {
         "Authorization": f"Bearer {_bridge_token(tenant_id, signing_secret)}",
         "Accept": "application/json",
     }
-    if payload is not None:
-        headers["Content-Type"] = "application/json"
     if tenant_cookie:
         headers["Cookie"] = tenant_cookie
+    # Vercel SSO protection applies before requests reach Express. Python
+    # function-to-function calls do not inherit the browser's SSO cookie, so
+    # attach the project-scoped automation bypass header to this private hop.
+    # Vercel injects this system variable at deployment time; it is never sent
+    # to the browser and is never included in a URL or log message.
+    bypass_secret = os.getenv("VERCEL_AUTOMATION_BYPASS_SECRET", "").strip()
+    if bypass_secret:
+        headers["x-vercel-protection-bypass"] = bypass_secret
+    return headers
+
+
+async def _bridge_request(method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
+    if not path.startswith("/api/agent/") or ".." in path:
+        raise TenantConfigError("The requested dashboard bridge path is invalid")
+    tenant_id, signing_secret, origin, tenant_cookie = _bridge_settings()
+    headers = _bridge_headers(tenant_id, signing_secret, tenant_cookie)
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(8.0), follow_redirects=False) as client:
             response = await client.request(method, f"{origin}{path}", headers=headers, json=payload)
     except httpx.RequestError:
         raise TenantConfigError("The dashboard data bridge could not be reached") from None
     if response.status_code < 200 or response.status_code >= 300:
-        raise TenantConfigError("The dashboard rejected the firm-scoped data request")
+        if response.status_code in {401, 403, 307, 308}:
+            raise TenantConfigError(
+                f"The dashboard data bridge was blocked (HTTP {response.status_code}). "
+                "Check Vercel deployment protection and the tenant-scoped bridge authorization."
+            )
+        raise TenantConfigError(f"The dashboard data bridge failed (HTTP {response.status_code})")
     if not response.content:
         return None
     try:
