@@ -407,7 +407,7 @@ test('upgrades an existing connected firm to schema v3 using only a one-time Man
   assert.deepEqual(upgraded.appliedMigrations, ['202612250003_dentdesk_tenant_foreign_key_compatibility']);
   assert.deepEqual(postedMigrations, ['202612250003_dentdesk_tenant_foreign_key_compatibility']);
   assert.equal(context.cookieCalls.length, 2);
-  assert.match(context.cookieCalls[1]!.value, /^v2\\./);
+  assert.match(context.cookieCalls[1]!.value, /^v2\./);
   assert.equal(context.cookieCalls[1]!.value.includes(managementToken), false);
 });
 
