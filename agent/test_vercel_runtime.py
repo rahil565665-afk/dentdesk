@@ -30,8 +30,8 @@ TENANT_B = "00000000-0000-4000-8000-000000000002"
 class SharedVercelVoiceRuntimeTests(unittest.TestCase):
     def test_websocket_is_accepted_only_after_rtvi_ready_handler_is_registered(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
-        session = source.split("async def _run_session(", 1)[1].split("\\n\\n@APP.websocket", 1)[0]
-        endpoint = source.split("async def websocket_endpoint(", 1)[1].split("\\n\\nif __name__", 1)[0]
+        session = source.split("async def _run_session(", 1)[1].split("\n\n@APP.websocket", 1)[0]
+        endpoint = source.split("async def websocket_endpoint(", 1)[1].split("\n\nif __name__", 1)[0]
         self.assertLess(
             session.index('@rtvi.event_handler("on_client_ready")'),
             session.index("await websocket.accept()"),
