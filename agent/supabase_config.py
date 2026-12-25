@@ -206,7 +206,10 @@ async def insert_browser_call_log(tenant_id: str) -> str | None:
         result = await _bridge_request("POST", "/api/agent/call-logs", {})
         call_id = result.get("callId") if isinstance(result, dict) else None
         return call_id if isinstance(call_id, str) else None
-    except Exception:
+    except Exception as exc:
+        logging.getLogger("voice.supabase").error(
+            "Call-log creation failed (%s)", type(exc).__name__
+        )
         return None
 
 
@@ -220,7 +223,10 @@ async def update_browser_call_log(call_id: str | None, fields: dict[str, Any]) -
     try:
         await _bridge_request("PATCH", f"/api/agent/call-logs/{call_id}", fields)
         return True
-    except Exception:
+    except Exception as exc:
+        logging.getLogger("voice.supabase").error(
+            "Call-log update failed (%s)", type(exc).__name__
+        )
         return False
 
 

@@ -10,6 +10,8 @@ import {
   getTenantSupabaseStatus,
   saveTenantIntegrationSecret,
   getTenantIntegrationSecret,
+  isVoiceDatabaseSchemaReady,
+  VOICE_REQUIRED_SCHEMA_VERSION,
 } from './tenant-supabase.js';
 import { createCompany, deleteCompany } from './supabase.js';
 import { runWithRequestContext } from '../request-context.js';
@@ -648,4 +650,13 @@ test('creates a fresh firm without adopting or scanning legacy operational rows 
     'receptionist_appointments',
     'conversation_messages',
   ].includes(table)));
+});
+
+
+test('requires firm schema v3 before enabling voice call persistence', () => {
+  assert.equal(VOICE_REQUIRED_SCHEMA_VERSION, 3);
+  assert.equal(isVoiceDatabaseSchemaReady(undefined), false);
+  assert.equal(isVoiceDatabaseSchemaReady(2), false);
+  assert.equal(isVoiceDatabaseSchemaReady(3), true);
+  assert.equal(isVoiceDatabaseSchemaReady(4), true);
 });

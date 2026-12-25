@@ -23,7 +23,7 @@ from pipecat.frames.frames import LLMRunFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
-from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
+from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair, LLMUserAggregatorParams
 from pipecat.serializers.protobuf import ProtobufFrameSerializer
 from pipecat.services.cartesia.turns.stt import CartesiaTurnsSTTService
 from pipecat.services.google.gemini_live.stt import GeminiSTTService
@@ -70,6 +70,16 @@ DEFAULT_GEMINI_TEXT_MODEL = "gemini-3.5-flash-lite"
 VOICE_LLM_MAX_TOKENS = 512
 VOICE_LLM_RETRY_TIMEOUT_SECONDS = 5.0
 VOICE_LLM_STREAM_IDLE_TIMEOUT_SECONDS = 20.0
+VOICE_USER_TURN_STOP_TIMEOUT_SECONDS = 1.5
+CARTESIA_ENABLE_EAGER_END_OF_TURN = True
+
+
+def _voice_user_aggregator_params() -> LLMUserAggregatorParams:
+    """Prevent empty/noisy speech turns from re-running the LLM prompt."""
+    return LLMUserAggregatorParams(
+        user_turn_stop_timeout=VOICE_USER_TURN_STOP_TIMEOUT_SECONDS,
+        empty_user_turn=None,
+    )
 
 
 def _google_llm_settings(system_instruction: str) -> tuple[str, GoogleLLMService.Settings]:
@@ -796,6 +806,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                 ],
             ),
             watchdog_min_timeout=1.0,
+            enable_eager_end_of_turn=CARTESIA_ENABLE_EAGER_END_OF_TURN,
         )
         logging.getLogger("voice.stt").info("Cartesia Ink speech recognition selected")
     else:
@@ -857,10 +868,25 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
         ),
     )
     context = LLMContext(tools=tools)
-    user_aggregator, assistant_aggregator = LLMContextAggregatorPair(context)
+    user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
+        context,
+        user_params=_voice_user_aggregator_params(),
+    )
     pipeline = Pipeline([transport.input(), stt, user_aggregator, llm, tts, transport.output(), assistant_aggregator])
     worker = PipelineWorker(pipeline, params=PipelineParams(enable_metrics=False, enable_usage_metrics=False))
     rtvi = worker.rtvi
+
+    @user_aggregator.event_handler("on_user_turn_stopped")
+    async def on_user_turn_stopped(_aggregator: Any, _strategy: Any, message: Any) -> None:
+        # Empty turns are usually noise, speaker echo, or speech the STT could not decode.
+        # Never run the LLM for an empty turn: it can replay the original greeting.
+        content = getattr(message, "content", None)
+        if isinstance(content, str) and content.strip():
+            return
+        logging.getLogger("voice.turns").warning(
+            "User turn ended without a final transcript; waiting for another caller turn"
+        )
+        await rtvi.send_server_message({"type": "repair.transcription.empty"})
 
     @rtvi.event_handler("on_client_message")
     async def on_client_message(processor: Any, message: Any) -> None:
@@ -922,6 +948,12 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         call_log_state = {"escalated": False}
         completed = False
         try:
+            if not call_log_id:
+                await websocket.close(
+                    code=1011,
+                    reason="Firm call activity could not be saved. Check the firm database schema and reconnect it.",
+                )
+                return
             completed = await _run_session(websocket, call_log_id, call_log_state, voice_mode, tenant_id)
         except Exception:
             # Never serialize provider exception text; it can contain request or account data.
