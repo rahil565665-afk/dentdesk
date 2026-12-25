@@ -210,17 +210,18 @@ async def insert_browser_call_log(tenant_id: str) -> str | None:
         return None
 
 
-async def update_browser_call_log(call_id: str | None, fields: dict[str, Any]) -> None:
-    """Best-effort update of one call record; the dashboard checks tenant ownership."""
+async def update_browser_call_log(call_id: str | None, fields: dict[str, Any]) -> bool:
+    """Update one call record and report whether the dashboard confirmed persistence."""
     if not call_id or not re.fullmatch(r"[0-9a-fA-F-]{36}", call_id):
-        return
+        return False
     allowed = {"ended_at", "status", "transfer_requested", "transfer_reason"}
     if not fields or not set(fields).issubset(allowed):
-        return
+        return False
     try:
         await _bridge_request("PATCH", f"/api/agent/call-logs/{call_id}", fields)
+        return True
     except Exception:
-        return
+        return False
 
 
 async def record_appointment(payload: dict[str, Any]) -> bool:
