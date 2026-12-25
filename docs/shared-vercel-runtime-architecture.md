@@ -56,6 +56,12 @@ The current dashboard uses a single protected passcode operator. There is no pla
 
 The browser connects to the same-origin `/api/voice?tenant_id=<uuid>` endpoint. The dashboard issues a short-lived HS256 voice token bound to the clinic ID and purpose. Node and Python derive matching tenant signing keys from `PLATFORM_JWT_SIGNING_SECRET` with HKDF-SHA256. The name is retained for token-signing compatibility; it is **not** a database or platform registry setting.
 
+## Conversation and media reliability
+
+The shared runtime uses committed Cartesia Ink-2 turns rather than speculative eager responses. Turn-end is configured at 2.8 seconds, the dangling-turn watchdog at 3.5 seconds, and the user-aggregator safety timeout at 5 seconds. This is intended to preserve multi-part answers such as dictated contact details across natural pauses. The booking-intent prompt skips the general new/existing screening question once the caller has clearly requested a consultation and advances through one missing field at a time.
+
+The browser initializes microphone and speaker playback before asynchronous token/network work, then opens the WebSocket directly. This avoids a separate health request that did not guarantee the same Vercel function instance and gives the browser an opportunity to unlock its AudioContext during the Start gesture. Playback-level monitoring distinguishes generated transcript text from audio actually detected by the browser. The server refuses a finish-call tool request unless conversation history contains a closure question, a clear caller confirmation, and an assistant goodbye; new caller speech cancels a pending browser close.
+
 The voice runtime stores the active clinic ID, signing key, origin, and opaque clinic connection cookie in a task-local Python `ContextVar`. Concurrent voice sessions do not share tenant connection context. The Node API checks the signed bridge token and uses the forwarded encrypted clinic cookie for all clinic database operations.
 
 ## Vercel runtime and duration

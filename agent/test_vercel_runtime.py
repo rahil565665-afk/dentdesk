@@ -8,7 +8,10 @@ from unittest.mock import patch
 
 import jwt
 
-from main import APP, ApprovalGate, _booking_status, _tenant_signing_secret, _voice_claims_from_token
+from main import (
+    APP, ApprovalGate, _booking_status, _finish_call_is_authorized,
+    _tenant_signing_secret, _voice_claims_from_token,
+)
 from supabase_config import (
     TenantConfigError,
     _bridge_settings,
@@ -163,6 +166,47 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertEqual(rtvi.messages[0]["approvalId"], rtvi.messages[1]["approvalId"])
         self.assertEqual(gate.pending, {})
         self.assertFalse(gate.answer(rtvi.messages[1]["approvalId"], True))
+
+    def test_finish_call_requires_closure_question_caller_confirmation_and_goodbye(self):
+        messages = [
+            {"role": "assistant", "content": "Is there anything else I can help you with today?"},
+            {"role": "user", "content": "No, that's all. Thank you."},
+            {"role": "assistant", "content": "Thank you for calling. Goodbye and take care."},
+        ]
+        self.assertTrue(_finish_call_is_authorized(messages))
+
+    def test_finish_call_rejects_a_caller_who_has_not_confirmed_they_are_done(self):
+        messages = [
+            {"role": "assistant", "content": "Is there anything else I can help you with today?"},
+            {"role": "user", "content": "Actually, I have another question."},
+            {"role": "assistant", "content": "Thank you for calling. Goodbye."},
+        ]
+        self.assertFalse(_finish_call_is_authorized(messages))
+
+    def test_finish_call_rejects_stale_closure_question_before_an_unrelated_question(self):
+        messages = [
+            {"role": "assistant", "content": "Is there anything else I can help you with today?"},
+            {"role": "user", "content": "Yes, I have another question."},
+            {"role": "assistant", "content": "What email address should I use?"},
+            {"role": "user", "content": "No, thank you."},
+            {"role": "assistant", "content": "Thank you for calling. Goodbye."},
+        ]
+        self.assertFalse(_finish_call_is_authorized(messages))
+
+    def test_finish_call_rejects_a_goodbye_without_a_closure_question(self):
+        messages = [
+            {"role": "user", "content": "No, that's all."},
+            {"role": "assistant", "content": "Thank you for calling. Goodbye."},
+        ]
+        self.assertFalse(_finish_call_is_authorized(messages))
+
+    def test_finish_call_rejects_confirmation_without_an_assistant_goodbye(self):
+        messages = [
+            {"role": "assistant", "content": "Is there anything else I can help you with today?"},
+            {"role": "user", "content": "No, that's all."},
+            {"role": "assistant", "content": "Okay."},
+        ]
+        self.assertFalse(_finish_call_is_authorized(messages))
 
     def test_booking_status_normalizes_case_and_supports_awaiting_host(self):
         self.assertEqual(_booking_status("ACCEPTED"), "accepted")

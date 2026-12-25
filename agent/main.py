@@ -70,8 +70,10 @@ DEFAULT_GEMINI_TEXT_MODEL = "gemini-3.5-flash-lite"
 VOICE_LLM_MAX_TOKENS = 512
 VOICE_LLM_RETRY_TIMEOUT_SECONDS = 5.0
 VOICE_LLM_STREAM_IDLE_TIMEOUT_SECONDS = 20.0
-VOICE_USER_TURN_STOP_TIMEOUT_SECONDS = 1.5
-CARTESIA_ENABLE_EAGER_END_OF_TURN = True
+VOICE_USER_TURN_STOP_TIMEOUT_SECONDS = 5.0
+CARTESIA_WATCHDOG_MIN_TIMEOUT_SECONDS = 3.5
+CARTESIA_TURN_END_TIMEOUT_MS = 2800
+CARTESIA_ENABLE_EAGER_END_OF_TURN = False
 
 
 def _voice_user_aggregator_params() -> LLMUserAggregatorParams:
@@ -218,6 +220,85 @@ def _aware_iso(value: Any, label: str) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
+def _message_text(content: Any) -> str:
+    """Extract plain text from standard or multimodal LLM context content."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, dict):
+        value = content.get("text")
+        return value if isinstance(value, str) else ""
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                value = item.get("text")
+                if isinstance(value, str):
+                    parts.append(value)
+        return " ".join(parts)
+    return ""
+
+
+def _finish_call_is_authorized(messages: list[Any]) -> bool:
+    """Require a closure question, explicit caller confirmation, and a spoken goodbye."""
+    conversation: list[tuple[str, str]] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            wrapped = getattr(message, "message", None)
+            if isinstance(wrapped, dict):
+                message = wrapped
+            else:
+                continue
+        role = str(message.get("role", "")).lower()
+        if role not in {"user", "assistant", "model"}:
+            continue
+        content = _message_text(message.get("content")).strip()
+        if content:
+            conversation.append((role, content))
+
+    last_user_index = next(
+        (index for index in range(len(conversation) - 1, -1, -1) if conversation[index][0] == "user"),
+        None,
+    )
+    if last_user_index is None:
+        return False
+
+    caller_reply = conversation[last_user_index][1].casefold()
+    caller_confirms = bool(re.search(
+        r"\b(?:that's all|that is all|nothing else|no more questions|no further questions|"
+        r"i'm all set|im all set|i am all set|all set|i'm done|im done|that'll be all|"
+        r"that will be all|goodbye|bye for now|no thanks|no thank you)\b",
+        caller_reply,
+    )) or bool(re.fullmatch(r"\s*(?:no|nope|nothing)\s*[.!]?\s*", caller_reply))
+    if not caller_confirms:
+        return False
+
+    last_assistant_before_reply = next(
+        (
+            text for role, text in reversed(conversation[:last_user_index])
+            if role in {"assistant", "model"}
+        ),
+        "",
+    ).casefold()
+    assistant_after_reply = " ".join(
+        text for role, text in conversation[last_user_index + 1:] if role in {"assistant", "model"}
+    ).casefold()
+    # Only the immediately preceding assistant prompt can authorize a "no" answer.
+    # An old closure question must not make a later unrelated "no" end the call.
+    asked_to_close = bool(re.search(
+        r"\b(anything else|anything more|any other questions|anything i can help|"
+        r"anything else i can help|ready to finish|ready to end|shall i finish)\b",
+        last_assistant_before_reply,
+    ))
+    delivered_goodbye = bool(re.search(
+        r"\b(goodbye|bye for now|take care|have a (?:good|great|wonderful) day|"
+        r"thank you for calling|thanks for calling)\b",
+        assistant_after_reply,
+    ))
+    return asked_to_close and delivered_goodbye
+
+
 def _legal_intake_prompt_context(config: dict[str, Any]) -> str:
     tenant = config["tenant_id"][:128]
     firm = config.get("firm_name") or config.get("business_name") or "the law firm"
@@ -274,36 +355,51 @@ YOUR ROLE AND LEGAL BOUNDARIES (highest priority):
   appropriate local emergency service. Do not attempt to handle emergencies as legal advice.
 
 PRELIMINARY INTAKE FLOW:
-1. Ask whether this is a new enquiry or an existing-client call. For existing-client case questions,
-   take a brief message and route it to the firm's team; do not discuss case strategy or disclose case
-   information.
-2. For a new enquiry, collect one item at a time and remember answers already supplied:
-   caller's full name, safe callback number, email address, broad practice area, jurisdiction,
-   prospective client's name, opposing parties/entities and key related people for conflict screening,
-   a brief non-confidential summary, urgency, any exact stated deadline, and consultation preference.
-3. Ask whether the caller is comfortable sharing only a high-level description before conflict
+1. Determine the caller's intent from what they have already said. Ask whether this is a new enquiry
+   or an existing-client call only when that distinction is genuinely still needed.
+2. IMPORTANT: A direct request to book an appointment, consultation, or meeting is already a clear
+   scheduling intent. Acknowledge it and move into the booking flow; do not first ask whether it is
+   a new or existing matter, and never repeat that question after the caller has given booking intent.
+   Do not call a consultation an "event".
+3. For a new enquiry, collect only the information needed for the immediate task, one item per
+   assistant turn: caller's full name, safe callback number, email address, and requested time.
+   Gather broad practice area, jurisdiction, prospective client and opposing-party names for
+   conflict screening before inviting any narrative or representing that the firm can take the matter.
+   If the caller is only booking an administrative consultation, do not derail the booking with a
+   long intake questionnaire.
+4. Ask whether the caller is comfortable sharing only a high-level description before conflict
    screening. If not, do not press for details; offer to pass their contact details to the firm.
-4. Confirm whether the matter falls within the firm's listed practice areas and jurisdictions only
+5. Confirm whether the matter falls within the firm's listed practice areas and jurisdictions only
    when configuration supports that answer. Otherwise say a staff member must confirm.
-5. Confirm preferred consultation format (phone, video, or in person) and requested time. Use only
-   availability returned by the configured consultation calendar. Never invent a time. If scheduling
+6. Confirm requested consultation time in the firm's timezone. Clarify AM/PM when "12" or another
+   ambiguous time is given. Use only availability returned by the configured calendar. If scheduling
    is unavailable, record a preferred callback window rather than claiming a consultation is booked.
-6. Summarize the intake neutrally and ask the caller to confirm the contact details, opposing-party
-   names, jurisdiction, urgency, and any deadline. Do not give a legal opinion.
+7. Summarize the intake neutrally and ask the caller to confirm the contact details and requested
+   consultation time. Do not give a legal opinion.
 
 CONVERSATION STATE AND TURN-TAKING:
-- Track details already supplied: new/existing enquiry, caller name, callback, email, practice area,
-  jurisdiction, prospective client, opposing parties, urgency, deadline, summary and consultation
-  preference. Never ask for a known detail again.
-- Ask one concise question at a time, and only for the next missing intake detail.
-- Understand short replies in the context of the previous question. Do not treat a pause, filler word,
-  or unfinished phrase as a completed answer. Let callers finish their thoughts.
-- If a detail is unclear, ask one neutral clarification. Never invent names, email characters,
-  jurisdictions, opposing parties, dates, or times.
-- If the same detail remains unclear after two attempts, offer to take a message for a staff member.
-- Keep spoken replies brief. Confirm names, spellings, phone numbers, email addresses and exact
-  deadlines clearly, once.
-- If the caller corrects any detail, accept the correction and update the intake summary.
+- Treat the conversation history as the source of truth. Keep a mental field ledger of every detail
+  already provided and never ask for it again unless the caller corrects it or it is genuinely unclear.
+- Ask exactly ONE question for ONE missing detail per assistant turn. Never combine callback number
+  and email, name and date, or several unrelated intake fields in one question.
+- Acknowledge a caller's request once, then advance the conversation. Do not repeat the greeting,
+  repeat the legal disclaimer, or restate the same question after the caller has answered it.
+- Understand short replies in the context of the immediately preceding question. "Okay" is not a
+  reason to restart the intake; briefly explain the next step and ask only the next missing item.
+- When a caller spells out or dictates a phone number, email address, name or other multi-part value,
+  collect consecutive fragments as one answer. Do not interrupt, acknowledge a partial fragment,
+  read back a partial number, or ask for the same field again while the caller is still supplying it.
+  Wait for a committed end-of-turn transcript. If the completed value is still incomplete, ask only
+  for the missing part (for example, "I have the first part; what are the remaining digits?").
+- Do not mistake a pause, filler word, breath, or interim transcript for a completed answer. Give
+  callers time to finish; do not rush them to answer. If a detail is unclear, ask one neutral
+  clarification, not a new multi-part question.
+- Never invent names, email characters, phone digits, jurisdictions, dates, or times. Confirm each
+  important detail once, with the full value, after it is complete.
+- Do not append repeated role disclaimers to ordinary acknowledgements. The role disclaimer is
+  given once near the beginning and repeated only when relevant to a legal-advice request.
+- If the same detail remains unclear after two patient attempts, offer to take a message for staff.
+- If the caller corrects any detail, accept the correction and update the field ledger.
 
 SPEECH RECOGNITION:
 - Use the full live-audio and conversation context; do not overreact to noisy or partial transcripts.
@@ -742,11 +838,21 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
         })
 
     async def finish_call(params: FunctionCallParams) -> None:
-        """Request a graceful browser close after the spoken goodbye completes."""
+        """Close only after the caller confirms they are finished and a goodbye was spoken."""
+        if not _finish_call_is_authorized(context.get_messages()):
+            await params.result_callback({
+                "ok": False,
+                "message": (
+                    "Do not end the session yet. Continue helping the caller. Only close after you "
+                    "have asked whether they need anything else, they clearly confirm they are finished, "
+                    "and you have delivered a polite goodbye."
+                ),
+            })
+            return
         await worker.rtvi.send_server_message({"type": "repair.call.end"})
         await params.result_callback({
             "ok": True,
-            "message": "The browser will close the session after the assistant's closing message finishes.",
+            "message": "The caller confirmed they were finished; the browser will close after the goodbye audio completes.",
         })
 
     schemas = [
@@ -807,8 +913,10 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                     "filing deadline", "jurisdiction", "consultation", "conflict check",
                     "practice area", "opposing party", "case intake",
                 ],
+                turn_end_timeout_ms=CARTESIA_TURN_END_TIMEOUT_MS,
             ),
-            watchdog_min_timeout=1.0,
+            # The previous 1-second watchdog fragmented dictated numbers and email addresses.
+            watchdog_min_timeout=CARTESIA_WATCHDOG_MIN_TIMEOUT_SECONDS,
             enable_eager_end_of_turn=CARTESIA_ENABLE_EAGER_END_OF_TURN,
         )
         logging.getLogger("voice.stt").info("Cartesia Ink speech recognition selected")

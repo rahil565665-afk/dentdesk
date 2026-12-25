@@ -9,8 +9,6 @@ interface Transcript { role: 'assistant' | 'user' | 'system'; text: string; }
 interface Pending { approvalId: string; summary: string; }
 interface VoiceTokenResponse { token: string; expiresInSeconds: number; }
 
-const RUNTIME_CONNECT_TIMEOUT_MS = 20_000;
-const HEALTH_REQUEST_TIMEOUT_MS = 4_000;
 const TURN_RESPONSE_TIMEOUT_MS = 35_000;
 
 function makeWebSocketUrl(agentUrl: string, tenantId: string): string {
@@ -24,15 +22,6 @@ function makeWebSocketUrl(agentUrl: string, tenantId: string): string {
   if (url.searchParams.get('tenant_id') !== tenantId) url.searchParams.set('tenant_id', tenantId);
   return url.toString();
 }
-function abortableDelay(milliseconds: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) { reject(new DOMException('Aborted', 'AbortError')); return; }
-    const timer = window.setTimeout(() => { signal.removeEventListener('abort', cancel); resolve(); }, milliseconds);
-    const cancel = () => { window.clearTimeout(timer); signal.removeEventListener('abort', cancel); reject(new DOMException('Aborted', 'AbortError')); };
-    signal.addEventListener('abort', cancel, { once: true });
-  });
-}
-
 export function VoiceTester({ tenant }: { tenant: Company }) {
   const [status, setStatus] = useState<VoiceStatus>('idle');
   const [transcript, setTranscript] = useState<Transcript[]>([]);
@@ -49,8 +38,27 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const outputSegmentRef = useRef<number | string | null>(null);
   const endCallTimerRef = useRef<number | null>(null);
   const turnResponseTimerRef = useRef<number | null>(null);
+  const botAudioPlaybackWarningRef = useRef<number | null>(null);
+  const botAudioOutputObservedRef = useRef(false);
 
   useEffect(() => { transcriptRef.current?.scrollTo({ top: transcriptRef.current.scrollHeight, behavior: 'smooth' }); }, [transcript]);
+  // Warm the shared Python function as soon as the voice screen is opened.
+  // This is non-blocking; Start no longer waits on an extra health request.
+  useEffect(() => {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 5_000);
+    void fetch('/api/voice', {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    }).catch(() => {}).finally(() => window.clearTimeout(timeout));
+    return () => {
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [tenant.id]);
+
   useEffect(() => {
     if (status === 'idle' || status === 'disconnected' || status === 'error') return;
     const timer = window.setInterval(() => setElapsed((value) => value + 1), 1000);
@@ -61,6 +69,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
     if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
     if (turnResponseTimerRef.current !== null) window.clearTimeout(turnResponseTimerRef.current);
+    if (botAudioPlaybackWarningRef.current !== null) window.clearTimeout(botAudioPlaybackWarningRef.current);
     const client = clientRef.current;
     clientRef.current = null;
     if (client) void client.disconnect().catch(() => {});
@@ -100,40 +109,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     turnResponseTimerRef.current = null;
   }
 
-  async function waitForAgent(signal: AbortSignal): Promise<boolean> {
-    const deadline = Date.now() + RUNTIME_CONNECT_TIMEOUT_MS;
-    while (Date.now() < deadline && !signal.aborted) {
-      const remaining = deadline - Date.now();
-      const requestController = new AbortController();
-      const abortRequest = () => requestController.abort();
-      signal.addEventListener('abort', abortRequest, { once: true });
-      const timeout = window.setTimeout(() => requestController.abort(), Math.min(HEALTH_REQUEST_TIMEOUT_MS, remaining));
-      try {
-        const response = await fetch('/api/voice', {
-          method: 'GET',
-          credentials: 'same-origin',
-          headers: { Accept: 'application/json' },
-          signal: requestController.signal,
-        });
-        if (response.ok) {
-          const health = await response.json().catch(() => null) as { status?: unknown; runtime?: unknown } | null;
-          if (health?.status === 'ok' && health.runtime === 'vercel') return true;
-        }
-      } catch {
-        if (signal.aborted) return false;
-      } finally {
-        window.clearTimeout(timeout);
-        signal.removeEventListener('abort', abortRequest);
-      }
-      const untilNextPoll = deadline - Date.now();
-      if (untilNextPoll > 0) {
-        try { await abortableDelay(Math.min(1000, untilNextPoll), signal); }
-        catch { return false; }
-      }
-    }
-    return false;
-  }
-
   async function start() {
     if (startingRef.current || clientRef.current) return;
     clearTurnResponseTimer();
@@ -154,32 +129,11 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     runAbortRef.current = runController;
     try {
       const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id);
-      setStatus('connecting');
-      const isReady = await waitForAgent(runController.signal);
-      if (runController.signal.aborted) return;
-      if (!isReady) {
-        setError('The shared Vercel voice runtime did not respond. Check the deployment status and try again.');
-        setStatus('error');
-        return;
-      }
 
-      const tokenResponse = await fetch(`/api/tenants/${encodeURIComponent(tenant.id)}/voice-token`, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
-        signal: runController.signal,
-      });
-      const tokenPayload = await tokenResponse.json().catch(() => null) as (VoiceTokenResponse & { error?: string; message?: string }) | null;
-      if (!tokenResponse.ok) throw new Error(getVoiceAuthorizationError(tokenResponse.status, tokenPayload));
-      if (!tokenPayload || typeof tokenPayload.token !== 'string' || !tokenPayload.token) {
-        throw new Error('The voice authorization response was invalid. Reload the dashboard and try again.');
-      }
-      const tokenData: VoiceTokenResponse = tokenPayload;
-      if (runController.signal.aborted) return;
-
-      let client: PipecatClient | null = null;
-      client = new PipecatClient({
+      // Create and initialize the media manager directly from the Start gesture.
+      // This opens/resumes the browser AudioContext before network awaits, avoiding
+      // autoplay policies that can otherwise leave incoming TTS silent.
+      const client = new PipecatClient({
         transport: new WebSocketTransport({
           serializer: new ProtobufFrameSerializer(),
           recorderSampleRate: 16000,
@@ -198,6 +152,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (clientRef.current !== client) return;
             if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
             heartbeatRef.current = null;
+            if (botAudioPlaybackWarningRef.current !== null) window.clearTimeout(botAudioPlaybackWarningRef.current);
+            botAudioPlaybackWarningRef.current = null;
             if (clientRef.current === client) clientRef.current = null;
             setPending(null);
             const wasIntentionalEnd = intentionalEnd;
@@ -216,6 +172,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             setError(failure.message);
             setPending(null);
             clearTurnResponseTimer();
+            if (botAudioPlaybackWarningRef.current !== null) window.clearTimeout(botAudioPlaybackWarningRef.current);
+            botAudioPlaybackWarningRef.current = null;
             if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
             endCallTimerRef.current = null;
             if (failure.fatal) {
@@ -256,9 +214,51 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               return [...rows, { role: 'assistant', text: data.text }];
             });
           },
-          onUserStartedSpeaking: () => { setError(''); setStatus('processing'); },
-          onBotStartedSpeaking: () => { clearTurnResponseTimer(); setError(''); setStatus('speaking'); },
+          onUserStartedSpeaking: () => {
+            if (botAudioPlaybackWarningRef.current !== null) window.clearTimeout(botAudioPlaybackWarningRef.current);
+            botAudioPlaybackWarningRef.current = null;
+            // A caller can change their mind during the goodbye. Cancel any pending close.
+            if (intentionalEnd) {
+              intentionalEnd = false;
+              if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
+              endCallTimerRef.current = null;
+            }
+            setError('');
+            setStatus('processing');
+          },
+          onRemoteAudioLevel: (level) => {
+            if (Number.isFinite(level) && level > 0.003) {
+              botAudioOutputObservedRef.current = true;
+              if (botAudioPlaybackWarningRef.current !== null) {
+                window.clearTimeout(botAudioPlaybackWarningRef.current);
+                botAudioPlaybackWarningRef.current = null;
+              }
+            }
+          },
+          onBotStartedSpeaking: () => {
+            clearTurnResponseTimer();
+            setError('');
+            botAudioOutputObservedRef.current = false;
+            if (botAudioPlaybackWarningRef.current !== null) window.clearTimeout(botAudioPlaybackWarningRef.current);
+            botAudioPlaybackWarningRef.current = window.setTimeout(() => {
+              botAudioPlaybackWarningRef.current = null;
+              if (clientRef.current === client && !botAudioOutputObservedRef.current) {
+                setError('The assistant generated speech, but this browser is not detecting speaker output. Check the selected output device, system volume, and whether this browser tab is muted.');
+              }
+            }, 3000);
+            setStatus('speaking');
+          },
           onBotStoppedSpeaking: () => {
+            if (botAudioPlaybackWarningRef.current !== null) window.clearTimeout(botAudioPlaybackWarningRef.current);
+            botAudioPlaybackWarningRef.current = null;
+            if (!botAudioOutputObservedRef.current) {
+              botAudioPlaybackWarningRef.current = window.setTimeout(() => {
+                botAudioPlaybackWarningRef.current = null;
+                if (clientRef.current === client && !botAudioOutputObservedRef.current) {
+                  setError('The assistant response arrived, but no audible playback level was detected. Check the speaker/output device and browser tab audio.');
+                }
+              }, 800);
+            }
             setStatus('listening');
             if (intentionalEnd) {
               if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
@@ -268,7 +268,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 clientRef.current = null;
                 if (activeClient) void activeClient.disconnect().catch(() => {});
                 setStatus('disconnected');
-              }, 1800);
+              }, 3500);
             }
           },
           onServerMessage: (data: unknown) => {
@@ -326,7 +326,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 clientRef.current = null;
                 if (activeClient) void activeClient.disconnect().catch(() => {});
                 setStatus('disconnected');
-              }, 20_000);
+              }, 30_000);
             }
             if (message.type === 'repair.escalation.requested') {
               setStatus('transfer_requested');
@@ -340,6 +340,34 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       });
       clientRef.current = client;
       setStatus('connecting');
+      await client.initDevices();
+      if (runController.signal.aborted) {
+        if (clientRef.current === client) clientRef.current = null;
+        await client.disconnect().catch(() => {});
+        return;
+      }
+
+      // Do not call a separate health endpoint before the WebSocket. The WebSocket
+      // invocation itself wakes the shared Vercel voice function; the old health
+      // poll added another cold request without guaranteeing the same instance.
+      const tokenResponse = await fetch(`/api/tenants/${encodeURIComponent(tenant.id)}/voice-token`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+        signal: runController.signal,
+      });
+      const tokenPayload = await tokenResponse.json().catch(() => null) as (VoiceTokenResponse & { error?: string; message?: string }) | null;
+      if (!tokenResponse.ok) throw new Error(getVoiceAuthorizationError(tokenResponse.status, tokenPayload));
+      if (!tokenPayload || typeof tokenPayload.token !== 'string' || !tokenPayload.token) {
+        throw new Error('The voice authorization response was invalid. Reload the dashboard and try again.');
+      }
+      const tokenData: VoiceTokenResponse = tokenPayload;
+      if (runController.signal.aborted) {
+        if (clientRef.current === client) clientRef.current = null;
+        await client.disconnect().catch(() => {});
+        return;
+      }
       websocketConnectAttempted = true;
       await client.connect({ wsUrl: websocketUrl, token: tokenData.token });
       if (runController.signal.aborted) {
@@ -374,6 +402,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
     endCallTimerRef.current = null;
     clearTurnResponseTimer();
+    if (botAudioPlaybackWarningRef.current !== null) window.clearTimeout(botAudioPlaybackWarningRef.current);
+    botAudioPlaybackWarningRef.current = null;
     const client = clientRef.current;
     clientRef.current = null;
     if (client) void client.disconnect().catch(() => {});

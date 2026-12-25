@@ -8,8 +8,11 @@ from main import (
     VOICE_LLM_RETRY_TIMEOUT_SECONDS,
     VOICE_LLM_STREAM_IDLE_TIMEOUT_SECONDS,
     VOICE_USER_TURN_STOP_TIMEOUT_SECONDS,
+    CARTESIA_WATCHDOG_MIN_TIMEOUT_SECONDS,
+    CARTESIA_TURN_END_TIMEOUT_MS,
     CARTESIA_ENABLE_EAGER_END_OF_TURN,
     _google_llm_settings,
+    _legal_intake_prompt_context,
     _voice_user_aggregator_params,
 )
 
@@ -35,10 +38,25 @@ class VoiceRuntimeConfigTests(unittest.TestCase):
         params = _voice_user_aggregator_params()
         self.assertIsNone(params.empty_user_turn)
         self.assertEqual(params.user_turn_stop_timeout, VOICE_USER_TURN_STOP_TIMEOUT_SECONDS)
-        self.assertEqual(VOICE_USER_TURN_STOP_TIMEOUT_SECONDS, 1.5)
+        self.assertEqual(VOICE_USER_TURN_STOP_TIMEOUT_SECONDS, 5.0)
 
-    def test_cartesia_eager_end_of_turn_is_enabled(self):
-        self.assertTrue(CARTESIA_ENABLE_EAGER_END_OF_TURN)
+    def test_cartesia_waits_for_committed_turns_instead_of_speculative_early_answers(self):
+        self.assertFalse(CARTESIA_ENABLE_EAGER_END_OF_TURN)
+        self.assertEqual(CARTESIA_WATCHDOG_MIN_TIMEOUT_SECONDS, 3.5)
+        self.assertEqual(CARTESIA_TURN_END_TIMEOUT_MS, 2800)
+
+
+    def test_booking_intent_skips_irrelevant_screening_and_asks_one_field_at_a_time(self):
+        prompt = _legal_intake_prompt_context({
+            "tenant_id": "00000000-0000-4000-8000-000000000001",
+            "firm_name": "Northstar Legal",
+            "timezone": "America/New_York",
+        })
+        self.assertIn("A direct request to book an appointment", prompt)
+        self.assertIn("Ask exactly ONE question", prompt)
+        self.assertIn("Never combine callback number", prompt)
+        self.assertIn("and email", prompt)
+        self.assertIn("collect consecutive fragments as one answer", prompt)
 
     def test_timeout_retry_budget_is_explicit(self):
         self.assertEqual(VOICE_LLM_RETRY_TIMEOUT_SECONDS, 5.0)

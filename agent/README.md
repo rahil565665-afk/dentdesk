@@ -6,6 +6,14 @@ The Python/FastAPI service in `agent/main.py` is imported by `api/voice.py` and 
 
 The pipeline streams browser microphone audio over Pipecat's protobuf WebSocket transport. Gemini handles conversation reasoning in both speech modes. Gemini mode uses Gemini speech recognition/output; Cartesia mode uses Cartesia Ink speech recognition and Cartesia Sonic speech output.
 
+## Conversation turn-taking and browser audio
+
+Cartesia Ink-2 is configured for committed (non-speculative) end-of-turn handling. The runtime does not enable Cartesia's eager end-of-turn inference, because speculative responses can be withdrawn when a caller resumes speaking and can answer partial phone numbers or email fragments. Cartesia's turn-end timeout is 2.8 seconds; the separate watchdog waits 3.5 seconds before injecting silence to recover a dangling turn. The LLM aggregator has a 5-second safety timeout and does not submit empty turns.
+
+The intake prompt treats an explicit consultation-booking request as the current intent, asks for one missing field per assistant turn, and keeps fragmented names, phone numbers and email addresses together until a committed caller turn. It avoids asking for details already supplied and uses the existing calendar approval path before making a booking.
+
+The browser initializes Pipecat media devices and the playback AudioContext immediately from the Start-button action, before waiting for the voice-token request. It then opens the authenticated WebSocket directly rather than making a separate health poll first. The client monitors the browser's remote-audio level and can show an output-device warning if TTS text arrives but no speaker playback is detected. Call completion is guarded by conversation history: the assistant must have asked whether the caller needs anything else, the caller must clearly confirm they are finished, and the assistant must have delivered a goodbye before the session can close. A caller who starts speaking during the pending goodbye cancels the close.
+
 This is an administrative legal-intake assistant, not an attorney, paralegal, legal-advice service, or law firm. It must not give legal advice, assess merits, calculate deadlines, imply privilege, or say the firm has accepted representation. Authorized firm staff must complete conflict checks and the firm's written engagement process.
 
 ## Hosted runtime and clinic data access
