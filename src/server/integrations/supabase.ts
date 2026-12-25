@@ -199,33 +199,81 @@ export async function recordAppointment(input: { tenantId: string; bookingUid: s
 
 export async function updateAppointmentStatus(tenantId: string, bookingUid: string, status: string): Promise<void> {
   const db = await getTenantSupabase(tenantId);
-  const result = await db.from('receptionist_appointments').update({ status, updated_at: new Date().toISOString() }).eq('tenant_id', tenantId).eq('cal_booking_uid', bookingUid);
+  const result = await db.from('receptionist_appointments')
+    .update({ status, updated_at: new Date().toISOString() })
+    .eq('tenant_id', tenantId)
+    .eq('cal_booking_uid', bookingUid)
+    .select('id')
+    .maybeSingle();
   if (result.error) throw new Error(`Could not update the consultation status: ${result.error.message}`);
+  if (!result.data) throw new HttpError(404, 'No matching consultation record exists in this firm’s dashboard.');
 }
 
-export async function recordReschedule(tenantId: string, oldUid: string, newUid: string | undefined, start: string, callId?: string): Promise<void> {
+export async function recordReschedule(
+  tenantId: string,
+  oldUid: string,
+  newUid: string | undefined,
+  start: string,
+  end?: string,
+  callId?: string,
+): Promise<void> {
   const db = await getTenantSupabase(tenantId);
-  const previous = await db.from('receptionist_appointments').select('*').eq('tenant_id', tenantId).eq('cal_booking_uid', oldUid).maybeSingle();
+  const previous = await db.from('receptionist_appointments')
+    .select('*')
+    .eq('tenant_id', tenantId)
+    .eq('cal_booking_uid', oldUid)
+    .maybeSingle();
   if (previous.error) throw new Error(`Could not find the previous consultation: ${previous.error.message}`);
-  const updated = await db.from('receptionist_appointments').update({ status: 'rescheduled', updated_at: new Date().toISOString() }).eq('tenant_id', tenantId).eq('cal_booking_uid', oldUid);
-  if (updated.error) throw new Error(`Could not update the previous consultation: ${updated.error.message}`);
-  if (newUid && previous.data) {
-    const row = previous.data as Record<string, unknown>;
+  if (!previous.data) {
+    throw new HttpError(404, 'The original consultation is not present in this firm’s dashboard history. The calendar reschedule succeeded, but its dashboard record could not be linked.');
+  }
+
+  const row = previous.data as Record<string, unknown>;
+  const updatedAt = new Date().toISOString();
+  if (newUid && newUid !== oldUid) {
+    const archived = await db.from('receptionist_appointments')
+      .update({ status: 'rescheduled', updated_at: updatedAt })
+      .eq('tenant_id', tenantId)
+      .eq('cal_booking_uid', oldUid)
+      .select('id')
+      .maybeSingle();
+    if (archived.error) throw new Error(`Could not update the previous consultation: ${archived.error.message}`);
+    if (!archived.data) throw new HttpError(404, 'The original consultation disappeared while the reschedule was being saved.');
+
     const inserted = await db.from('receptionist_appointments').upsert({
       tenant_id: tenantId,
       cal_booking_uid: newUid,
       status: 'accepted',
       starts_at: start,
-      ends_at: row.ends_at ?? null,
+      ends_at: end ?? row.ends_at ?? null,
       appointment_type: row.appointment_type ?? 'Consultation',
       attendee_name: row.attendee_name,
       attendee_email: row.attendee_email ?? null,
       attendee_phone: row.attendee_phone ?? null,
       last_call_id: callId ?? row.last_call_id ?? null,
-      updated_at: new Date().toISOString(),
-    }, { onConflict: 'tenant_id,cal_booking_uid' });
+      updated_at: updatedAt,
+    }, { onConflict: 'tenant_id,cal_booking_uid' }).select('id').maybeSingle();
     if (inserted.error) throw new Error(`Could not save the rescheduled consultation: ${inserted.error.message}`);
+    if (!inserted.data) throw new HttpError(503, 'The new consultation row was not confirmed by the firm database.');
+    return;
   }
+
+  // Cal.com can retain the original UID. In that case update its row in place;
+  // never mark it rescheduled and accidentally leave no active dashboard row.
+  const updated = await db.from('receptionist_appointments')
+    .update({
+      status: 'accepted',
+      starts_at: start,
+      ends_at: end ?? row.ends_at ?? null,
+      last_call_id: callId ?? row.last_call_id ?? null,
+      updated_at: updatedAt,
+    })
+    .eq('tenant_id', tenantId)
+    .eq('cal_booking_uid', oldUid)
+    .select('id')
+    .maybeSingle();
+  if (updated.error) throw new Error(`Could not save the rescheduled consultation: ${updated.error.message}`);
+  if (!updated.data) throw new HttpError(404, 'The consultation row disappeared while the reschedule was being saved.');
 }
 
 export async function listRecentCalls(tenantId: string, limit = 20): Promise<unknown[]> {
