@@ -155,7 +155,7 @@ def _voice_claims_from_token(token: str | None, tenant_id: str) -> tuple[str, st
     tenant_connection = claims.get("tenantConnection")
     if mode not in {"native", "cartesia"} or not isinstance(tenant_connection, str):
         return None
-    if not re.fullmatch(r"v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", tenant_connection):
+    if not re.fullmatch(r"v[12]\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", tenant_connection):
         return None
     if len(tenant_connection) > 3600:
         return None
