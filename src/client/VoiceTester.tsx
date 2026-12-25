@@ -373,7 +373,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             setError('');
             setStatus('processing');
           },
-          onClientBotAudioLevel: (level) => {
+          // client-js 1.15.0 exposes onRemoteAudioLevel for playback output metering.
+          onRemoteAudioLevel: (level) => {
             if (Number.isFinite(level) && level > 0.003) {
               botAudioOutputObservedRef.current = true;
               if (botAudioPlaybackWarningRef.current !== null) {
