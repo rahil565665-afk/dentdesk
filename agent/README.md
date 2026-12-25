@@ -1,6 +1,6 @@
 # CounselDesk shared Pipecat voice runtime
 
-> **Production status — checked 25 December 2026:** PR #18 is merged into `main` as `6245e8e085f8b10f3e9f0846c99a19ad9ddf092a`. Production deployment `dpl_FvhxZXtS5RDgcBFjFpKZe6FmsY9S` is `READY` and owns the stable alias https://dentdesk-hobby-preview.vercel.app. `GET /api/voice` returns HTTP 200. Automated Python voice-runtime tests and repository build pass, but a real microphone session against live Gemini/Cartesia credentials has not yet been run; complete that provider-backed validation before client-facing use.
+> **Production status — checked 25 December 2026:** PR #22 is merged into `main` as `6fbc5138134853fd756e1677a5922ee9ee51a726`. Production deployment `dpl_5EduqmGwc3F1UJfMzVZAhbeUrYDi` is `READY` and owns https://dentdesk-hobby-preview.vercel.app. `GET /api/voice` returns HTTP 200. CI passed the Python runtime tests and Vercel import smoke test, but a real microphone session against live Gemini/Cartesia credentials has not yet been run; complete that provider-backed validation before client-facing use.
 
 The Python/FastAPI service in `agent/main.py` is imported by `api/voice.py` and deployed as **one Vercel Python Function** alongside the Vite dashboard and Node API. Every clinic shares this runtime. Clinic onboarding saves configuration into that clinic's own Supabase project; it does not create a separate service or deployment.
 

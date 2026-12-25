@@ -1,6 +1,6 @@
 # CounselDesk delivery checklist
 
-> **Production status — checked 25 December 2026:** PR #18 is merged as `6245e8e085f8b10f3e9f0846c99a19ad9ddf092a`; Production deployment `dpl_FvhxZXtS5RDgcBFjFpKZe6FmsY9S` is `READY` and owns https://dentdesk-hobby-preview.vercel.app. Build/TypeScript checks, 17 Node tests, 21 Python voice-runtime tests, and HTTP health checks passed. Live first-time Supabase provisioning and real provider-backed audio sessions remain to be validated with a firm's own project/token and Gemini or Cartesia credentials.
+> **Production status — checked 25 December 2026:** PR #22 is merged as `6fbc5138134853fd756e1677a5922ee9ee51a726`; Production deployment `dpl_5EduqmGwc3F1UJfMzVZAhbeUrYDi` is `READY` and owns https://dentdesk-hobby-preview.vercel.app. Build/TypeScript checks, Node and Python CI suites, and HTTP health checks passed. Live first-time Supabase provisioning and provider-backed audio sessions remain external validation steps requiring a firm's project/token and provider credentials.
 
 
 ## Implemented in the corrective per-clinic architecture
