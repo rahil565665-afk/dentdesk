@@ -17,6 +17,18 @@ type TenantConnection = {
 };
 type CachedClient = { cookieFingerprint: string; client: SupabaseClient; connection: TenantConnection };
 type RequestWithTenantCookies = Request & { cookies?: Record<string, string> };
+type TenantCookieOptions = {
+  httpOnly: boolean;
+  secure: boolean;
+  sameSite: 'lax';
+  path: string;
+  maxAge?: number;
+};
+type ResponseWithTenantCookies = {
+  cookie(name: string, value: string, options: TenantCookieOptions): unknown;
+  clearCookie(name: string, options: TenantCookieOptions): unknown;
+  setHeader(name: string, value: string): unknown;
+};
 
 const clients = new Map<string, CachedClient>();
 const SECRET_INTEGRATION_PROVIDERS = new Set(['gemini', 'cartesia', 'calcom', 'twilio']);
@@ -47,7 +59,8 @@ function firmProjectApiHeaders(secretKey: string): Record<string, string> {
 }
 
 function secureRequest(req?: Request): boolean {
-  return Boolean(req?.get('origin')?.startsWith('https://') || process.env.APP_PUBLIC_URL?.startsWith('https://') || process.env.VERCEL_URL);
+  const requestWithOrigin = req as (Request & { get?: (name: string) => string | undefined }) | undefined;
+  return Boolean(requestWithOrigin?.get?.('origin')?.startsWith('https://') || process.env.APP_PUBLIC_URL?.startsWith('https://') || process.env.VERCEL_URL);
 }
 
 function cookieKey(tenantId: string): Buffer {
@@ -399,7 +412,8 @@ export async function connectTenantSupabase(
   }
 
   const name = tenantConnectionCookieName(tenantId);
-  res.cookie(name, cookieValue, {
+  const responseWithCookies = res as unknown as ResponseWithTenantCookies;
+  responseWithCookies.cookie(name, cookieValue, {
     httpOnly: true,
     secure: secureRequest(req),
     sameSite: 'lax',
@@ -415,7 +429,7 @@ export async function connectTenantSupabase(
     client,
     connection,
   });
-  res.setHeader('Cache-Control', 'no-store');
+  responseWithCookies.setHeader('Cache-Control', 'no-store');
   return {
     connected: true,
     projectRef: `${projectRef.slice(0, 5)}…${projectRef.slice(-4)}`,
@@ -480,10 +494,8 @@ export async function getTenantSupabaseStatus(tenantId: string): Promise<{
 
 export function disconnectTenantSupabase(tenantId: string, req: Request, res: Response): void {
   const name = tenantConnectionCookieName(tenantId);
-  const responseWithClearCookie = res as unknown as {
-    clearCookie(cookieName: string, options: { httpOnly: boolean; secure: boolean; sameSite: 'lax'; path: string }): unknown;
-  };
-  responseWithClearCookie.clearCookie(name, {
+  const responseWithCookies = res as unknown as ResponseWithTenantCookies;
+  responseWithCookies.clearCookie(name, {
     httpOnly: true,
     secure: secureRequest(req),
     sameSite: 'lax',
