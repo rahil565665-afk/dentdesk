@@ -94,6 +94,7 @@ export interface NewTenantInput {
     calcomTeamSlug: string;
     supabaseUrl: string;
     supabaseSecretKey: string;
+    supabaseManagementToken: string;
   };
 }
 

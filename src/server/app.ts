@@ -1,3 +1,4 @@
+import type {} from './express.js';
 import 'dotenv/config';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
@@ -19,12 +20,12 @@ app.use((req: Request, _res: Response, next: NextFunction) => {
     try { cookies[name] = decodeURIComponent(part.slice(separator + 1).trim()); } catch { /* Ignore malformed cookies. */ }
   }
   req.cookies = cookies;
-  runWithRequestContext(req, next);
+  runWithRequestContext(req, () => next());
 });
 app.use(sessionMiddleware);
-app.post('/api/auth/login', (req, res, next) => { void login(req, res).catch(next); });
-app.post('/api/auth/logout', (req, res, next) => { try { logout(req, res); } catch (error) { next(error); } });
-app.use('/api', (req, _res, next) => {
+app.post('/api/auth/login', (req: Request, res: Response, next: NextFunction) => { void login(req, res).catch(next); });
+app.post('/api/auth/logout', (req: Request, res: Response, next: NextFunction) => { try { logout(req, res); } catch (error) { next(error); } });
+app.use('/api', (req: Request, _res: Response, next: NextFunction) => {
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && req.path !== '/auth/login' && req.path !== '/auth/logout') {
     // Python's private server-to-server bridge has no browser Origin header.
     // Its /agent/* handlers independently require a short-lived, tenant-bound

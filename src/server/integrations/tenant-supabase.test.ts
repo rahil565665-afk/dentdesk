@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import type { Request, Response } from 'express';
 import {
+  applyTenantMigrations,
   connectTenantSupabase,
   discoverExistingTenantWorkspace,
   disconnectTenantSupabase,
@@ -56,6 +57,161 @@ function requestContext(tenantId: string, cookieValue?: string) {
   return { req, res, cookieCalls, clearCalls };
 }
 
+test('automatically applies both fixed migrations to a fresh firm project and verifies schema v2', async () => {
+  configure();
+  const migrationRequests: Array<{ name: string; query: string }> = [];
+  let currentVersion = 0;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+
+    if (url.includes('/rest/v1/dentdesk_schema_version')) {
+      assert.equal(headers.get('apikey'), 'sb_secret_firm-test-key');
+      assert.equal(headers.get('authorization'), null);
+      return currentVersion === 0
+        ? json({ message: 'relation does not exist' }, 404)
+        : json([{ version: currentVersion }]);
+    }
+
+    if (url === 'https://api.supabase.com/v1/projects/abcdefghijklmnopqrst/database/migrations' && method === 'GET') {
+      assert.equal(headers.get('authorization'), 'Bearer sbp_test_management_token');
+      return json(migrationRequests.map((migration, index) => ({
+        version: String(index + 1),
+        name: migration.name,
+      })));
+    }
+
+    if (url === 'https://api.supabase.com/v1/projects/abcdefghijklmnopqrst/database/migrations' && method === 'POST') {
+      assert.equal(headers.get('authorization'), 'Bearer sbp_test_management_token');
+      const payload = typeof init?.body === 'string' ? JSON.parse(init.body) as { name: string; query: string } : null;
+      assert.ok(payload);
+      migrationRequests.push(payload);
+      currentVersion = migrationRequests.length;
+      return json({ version: String(currentVersion), name: payload.name }, 201);
+    }
+
+    throw new Error(`Unexpected request: ${method} ${url}`);
+  }) as typeof fetch;
+
+  const result = await applyTenantMigrations(
+    'https://abcdefghijklmnopqrst.supabase.co',
+    'sb_secret_firm-test-key',
+    'sbp_test_management_token',
+  );
+
+  assert.equal(result.schemaVersion, 2);
+  assert.deepEqual(result.appliedMigrations, [
+    '202612250001_dentdesk_operational_schema',
+    '202612250002_dentdesk_workspace_and_integrations',
+  ]);
+  assert.equal(migrationRequests.length, 2);
+  assert.match(migrationRequests[0]!.query, /CREATE TABLE IF NOT EXISTS public\.call_logs/);
+  assert.match(migrationRequests[1]!.query, /CREATE TABLE IF NOT EXISTS public\.dentdesk_firm/);
+  assert.doesNotMatch(JSON.stringify(migrationRequests), /sb_secret_firm-test-key|sbp_test_management_token/);
+});
+
+test('does not need a Management API token when firm schema version 2 is already installed', async () => {
+  configure();
+  let managementCalls = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.includes('/rest/v1/dentdesk_schema_version')) return json([{ version: 2 }]);
+    managementCalls += 1;
+    throw new Error('Existing schema must not call the Management API');
+  }) as typeof fetch;
+
+  const result = await applyTenantMigrations(
+    'https://abcdefghijklmnopqrst.supabase.co',
+    'sb_secret_firm-test-key',
+    '',
+  );
+  assert.deepEqual(result, { schemaVersion: 2, appliedMigrations: [] });
+  assert.equal(managementCalls, 0);
+});
+
+test('explains the one-time Management API permission required for a fresh firm project', async () => {
+  configure();
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.includes('/rest/v1/dentdesk_schema_version')) return json({ message: 'relation does not exist' }, 404);
+    throw new Error(`Unexpected request: ${url}`);
+  }) as typeof fetch;
+
+  await assert.rejects(
+    applyTenantMigrations(
+      'https://abcdefghijklmnopqrst.supabase.co',
+      'sb_secret_firm-test-key',
+      '',
+    ),
+    { message: /database_migrations_read and database_migrations_write/ },
+  );
+});
+
+test('uses migration history to avoid rerunning the first migration when retrying a partial setup', async () => {
+  configure();
+  const posts: string[] = [];
+  let currentVersion = 1;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+    if (url.includes('/rest/v1/dentdesk_schema_version')) {
+      return currentVersion >= 2 ? json([{ version: currentVersion }]) : json({ message: 'relation does not exist' }, 404);
+    }
+    if (url.endsWith('/database/migrations') && method === 'GET') {
+      // The Management API guarantees version but may omit the optional name.
+      return json([{ version: '202612250001' }]);
+    }
+    if (url.endsWith('/database/migrations') && method === 'POST') {
+      const payload = JSON.parse(String(init?.body)) as { name: string };
+      posts.push(payload.name);
+      currentVersion = 2;
+      return json({ version: '2', name: payload.name }, 201);
+    }
+    throw new Error(`Unexpected request: ${method} ${url}`);
+  }) as typeof fetch;
+
+  const result = await applyTenantMigrations(
+    'https://abcdefghijklmnopqrst.supabase.co',
+    'sb_secret_firm-test-key',
+    'sbp_test_management_token',
+  );
+  assert.equal(result.schemaVersion, 2);
+  assert.deepEqual(posts, ['202612250002_dentdesk_workspace_and_integrations']);
+});
+
+test('reapplies the idempotent first migration when version marker exists but migration history is empty', async () => {
+  configure();
+  let currentVersion = 1;
+  const posts: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+    if (url.includes('/rest/v1/dentdesk_schema_version')) {
+      return json([{ version: currentVersion }]);
+    }
+    if (url.endsWith('/database/migrations') && method === 'GET') return json([]);
+    if (url.endsWith('/database/migrations') && method === 'POST') {
+      const payload = JSON.parse(String(init?.body)) as { name: string };
+      posts.push(payload.name);
+      currentVersion = payload.name === '202612250002_dentdesk_workspace_and_integrations' ? 2 : 1;
+      return json({ version: String(currentVersion), name: payload.name }, 201);
+    }
+    throw new Error(`Unexpected request: ${method} ${url}`);
+  }) as typeof fetch;
+
+  const result = await applyTenantMigrations(
+    'https://abcdefghijklmnopqrst.supabase.co',
+    'sb_secret_firm-test-key',
+    'sbp_test_management_token',
+  );
+  assert.equal(result.schemaVersion, 2);
+  assert.deepEqual(posts, [
+    '202612250001_dentdesk_operational_schema',
+    '202612250002_dentdesk_workspace_and_integrations',
+  ]);
+});
+
 test('stores each clinic connection in a clinic-scoped encrypted HttpOnly cookie', async () => {
   configure();
   const requests: Array<{ url: string; headers: Headers }> = [];
@@ -95,6 +251,35 @@ test('stores each clinic connection in a clinic-scoped encrypted HttpOnly cookie
   assert.equal(savedCookie.value.includes('abcdefghijklmnopqrst'), false);
   assert.equal(savedCookie.value.includes('sb_secret_firm-test-key'), false);
   assert.equal(requests.length, 1);
+});
+
+test('verifies legacy service_role JWT keys with both apikey and Authorization headers', async () => {
+  configure();
+  const legacyServiceRoleKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.signature';
+  let apikeyHeader = '';
+  let authorizationHeader = '';
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    assert.ok(url.startsWith('https://abcdefghijklmnopqrst.supabase.co/rest/v1/dentdesk_schema_version'));
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    apikeyHeader = headers.get('apikey') ?? '';
+    authorizationHeader = headers.get('authorization') ?? '';
+    return json([{ version: 2 }]);
+  }) as typeof fetch;
+
+  const context = requestContext(TENANT_A);
+  await runWithRequestContext(context.req, () =>
+    connectTenantSupabase(
+      TENANT_A,
+      'https://abcdefghijklmnopqrst.supabase.co',
+      legacyServiceRoleKey,
+      context.req,
+      context.res,
+    ),
+  );
+
+  assert.equal(apikeyHeader, legacyServiceRoleKey);
+  assert.equal(authorizationHeader, `Bearer ${legacyServiceRoleKey}`);
 });
 
 test('discovers exactly one existing clinic from the Supabase project that is connected', async () => {

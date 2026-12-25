@@ -30,6 +30,7 @@ from pipecat.services.google.gemini_live.stt import GeminiSTTService
 from pipecat.services.google.llm import GoogleLLMService
 from pipecat.services.google.tts import GeminiTTSService
 from pipecat.services.llm_service import FunctionCallParams
+from pipecat.transcriptions.language import Language
 from pipecat.transports.websocket.fastapi import (
     FastAPIWebsocketParams,
     FastAPIWebsocketTransport,
@@ -137,9 +138,12 @@ def _valid_origin(websocket: WebSocket) -> bool:
     return bool(expected_origin and request_origin and request_origin == expected_origin)
 
 
+@APP.get("/")
 @APP.get("/health")
+@APP.get("/api/voice")
+@APP.get("/api/voice/health")
 async def health() -> dict[str, str]:
-    """Unauthenticated Vercel Function health endpoint; does not probe providers."""
+    """Health endpoint at both the function root and explicit Vercel route paths."""
     return {"status": "ok", "runtime": "vercel"}
 
 
@@ -168,7 +172,7 @@ def _clean_booking_uid(value: Any) -> str:
 
 
 def _booking_status(value: Any) -> str:
-    allowed = {"accepted", "pending", "cancelled", "rescheduled", "rejected"}
+    allowed = {"accepted", "pending", "awaiting_host", "cancelled", "rescheduled", "rejected"}
     status = value.strip().lower() if isinstance(value, str) else ""
     return status if status in allowed else "unknown"
 
@@ -308,23 +312,39 @@ class ApprovalGate:
     def __init__(self) -> None:
         self.pending: dict[str, asyncio.Future[bool]] = {}
 
-    async def request(self, rtvi: Any, operation: str, summary: dict[str, Any]) -> bool:
+    async def request(
+        self,
+        rtvi: Any,
+        operation: str,
+        summary: dict[str, Any],
+        *,
+        timeout_seconds: float = 60,
+    ) -> bool:
         approval_id = secrets.token_urlsafe(18)
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         self.pending[approval_id] = future
-        await rtvi.send_server_message(
-            {
-                "type": "repair.approval.request",
-                "approvalId": approval_id,
-                "operation": operation,
-                "summary": summary,
-                "expiresInSeconds": 60,
-            }
-        )
         try:
-            return await asyncio.wait_for(future, timeout=60)
-        except asyncio.TimeoutError:
-            return False
+            await rtvi.send_server_message(
+                {
+                    "type": "repair.approval.request",
+                    "approvalId": approval_id,
+                    "operation": operation,
+                    "summary": summary,
+                    "expiresInSeconds": timeout_seconds,
+                }
+            )
+            try:
+                return await asyncio.wait_for(future, timeout=timeout_seconds)
+            except asyncio.TimeoutError:
+                try:
+                    await rtvi.send_server_message({
+                        "type": "repair.approval.expired",
+                        "approvalId": approval_id,
+                        "operation": operation,
+                    })
+                except Exception:
+                    pass
+                return False
         finally:
             self.pending.pop(approval_id, None)
 
@@ -535,6 +555,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                     logged = False
             await worker.rtvi.send_server_message({
                 "type": "repair.booking.result",
+                "operation": "book",
                 "calendarBooked": True,
                 "dashboardSaved": logged,
             })
@@ -608,9 +629,17 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                     })
                 except ValueError:
                     logged = False
+            await worker.rtvi.send_server_message({
+                "type": "repair.booking.result",
+                "operation": "reschedule",
+                "calendarBooked": True,
+                "dashboardSaved": logged,
+            })
             await params.result_callback({
                 "ok": True,
                 "booking": result,
+                "calendarBooked": True,
+                "dashboardSaved": logged,
                 "dashboardNote": None if logged else "The reschedule succeeded in Cal.com, but its dashboard metadata could not be saved.",
             })
         except (ValueError, CalComError) as exc:
@@ -633,9 +662,17 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             await require_cal().require_attendee_identity(uid, email)
             result = await require_cal().cancel_booking(uid, reason=reason)
             logged = await update_appointment(uid, "cancelled")
+            await worker.rtvi.send_server_message({
+                "type": "repair.booking.result",
+                "operation": "cancel",
+                "calendarBooked": True,
+                "dashboardSaved": logged,
+            })
             await params.result_callback({
                 "ok": True,
                 "booking": result,
+                "calendarBooked": True,
+                "dashboardSaved": logged,
                 "dashboardNote": None if logged else "The cancellation succeeded in Cal.com; no matching dashboard consultation record was updated.",
             })
         except (ValueError, CalComError) as exc:
@@ -643,8 +680,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
 
     async def request_human_transfer(params: FunctionCallParams) -> None:
         reason = _clean_text(params.arguments.get("reason", "Prospective client requested help from the firm"), "reason", max_len=250)
-        call_log_state["escalated"] = True
-        await update_browser_call_log(
+        persisted = await update_browser_call_log(
             call_log_id,
             {
                 "transfer_requested": True,
@@ -652,10 +688,25 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                 "status": "transfer_requested",
             },
         )
-        await worker.rtvi.send_server_message(
-            {"type": "repair.escalation.requested", "tenantId": tenant_id, "reason": reason}
-        )
-        await params.result_callback({"ok": True, "message": "The browser escalation event was sent. No phone call was placed."})
+        call_log_state["escalated"] = persisted
+        await worker.rtvi.send_server_message({
+            "type": "repair.escalation.requested",
+            "reason": reason,
+            "requestRecorded": persisted,
+            "staffNotified": False,
+            "phoneTransferred": False,
+        })
+        await params.result_callback({
+            "ok": persisted,
+            "requestRecorded": persisted,
+            "staffNotified": False,
+            "phoneTransferred": False,
+            "message": (
+                "The handoff request was saved in this firm's call activity. No staff member was notified and no phone transfer occurred."
+                if persisted
+                else "The handoff request could not be confirmed in call activity. No staff member was notified and no phone transfer occurred."
+            ),
+        })
 
     async def finish_call(params: FunctionCallParams) -> None:
         """Request a graceful browser close after the spoken goodbye completes."""
@@ -732,7 +783,9 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
         stt = GeminiSTTService(
             api_key=gemini_key,
             settings=GeminiSTTService.Settings(
-                model=os.getenv("GEMINI_STT_MODEL", "gemini-transcribe-live-1"),
+                model=os.getenv("GEMINI_STT_MODEL", "gemini-3.5-transcribe-live"),
+                languages=[Language.EN_US],
+                mode="VERBATIM",
                 adaptation_phrases=[
                     "CounselDesk", "law firm", "attorney", "lawyer", "legal matter", "court date",
                     "filing deadline", "jurisdiction", "consultation", "conflict check",
@@ -745,9 +798,8 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
     llm = GoogleLLMService(
         api_key=gemini_key,
         settings=GoogleLLMService.Settings(
-            model=os.getenv("GEMINI_TEXT_MODEL", "gemini-2.5-flash"),
+            model=os.getenv("GEMINI_TEXT_MODEL", "gemini-3.8-flash"),
             system_instruction=system_instruction,
-            temperature=0.3,
         ),
     )
     if mode == "native":

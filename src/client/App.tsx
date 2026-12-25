@@ -128,7 +128,7 @@ export function App() {
   async function createTenant(input: {
     name: string; slug: string; timezone: string;
     receptionist_config: { firm_name: string; practice_areas: string[]; jurisdictions: string[]; greeting: string; knowledge_base: string; voice_output_mode: 'native' | 'cartesia'; working_hours: Record<string, { enabled: boolean; start: string; end: string }> };
-    integrations: { geminiApiKey: string; cartesiaApiKey: string; cartesiaVoiceId: string; calcomApiKey: string; calcomEventTypeId: number | null; calcomEventTypeSlug: string; calcomUsername: string; calcomTeamSlug: string; supabaseUrl: string; supabaseSecretKey: string };
+    integrations: { geminiApiKey: string; cartesiaApiKey: string; cartesiaVoiceId: string; calcomApiKey: string; calcomEventTypeId: number | null; calcomEventTypeSlug: string; calcomUsername: string; calcomTeamSlug: string; supabaseUrl: string; supabaseSecretKey: string; supabaseManagementToken: string };
   }) {
     const created = await api.createTenant(input);
     setTenants((current) => [created, ...current]);
@@ -181,11 +181,11 @@ export function App() {
         {!active && user.isPlatformAdmin && tenantsLoading && <div className="workspace-loading"><span className="spinner" /><span>Loading law firm workspaces…</span></div>}
         {!active && user.isPlatformAdmin && !tenantsLoading && tenantsLoadFailed && <div className="empty-state"><div className="empty-icon"><Activity size={22} /></div><h2>Could not load law firm workspaces</h2><p>Your session is active, but the firm list could not be retrieved. Check your connection and retry.</p><button className="button secondary" onClick={() => void load(false, true)}>Retry loading firms</button></div>}
         {!active && user.isPlatformAdmin && !tenantsLoading && !tenantsLoadFailed && <div className="empty-state"><div className="empty-icon"><Scale size={22} /></div><h2>Create your first firm intake assistant</h2><p>Each firm's assistant runs inside the same Vercel deployment. Creating a firm adds configuration, not another deployment.</p><div className="modal-actions"><button className="button primary" onClick={() => setShowConnectExisting(true)}>Connect existing clinic</button><button className="button secondary" onClick={() => setShowCreate(true)}><Plus size={16} /> Add new clinic</button></div></div>}
-        {active && page === 'overview' && <Overview tenant={active} go={setPage} />}
-        {active && page === 'voice' && voiceTenant && <React.Suspense fallback={<div className="loading-screen"><div className="spinner" /><span>Loading voice test tools</span></div>}><VoiceTester tenant={voiceTenant} /></React.Suspense>}
-        {active && page === 'firm' && <FirmSetup tenant={active} onUpdate={(next) => setTenants((items) => items.map((item) => item.id === next.id ? next : item))} />}
-        {active && page === 'integrations' && <Integrations tenant={active} />}
-        {active && page === 'calls' && <CallActivity tenant={active} />}
+        {active && page === 'overview' && <Overview key={active.id} tenant={active} go={setPage} />}
+        {active && page === 'voice' && voiceTenant && <React.Suspense fallback={<div className="loading-screen"><div className="spinner" /><span>Loading voice test tools</span></div>}><VoiceTester key={active.id} tenant={voiceTenant} /></React.Suspense>}
+        {active && page === 'firm' && <FirmSetup key={active.id} tenant={active} onUpdate={(next) => setTenants((items) => items.map((item) => item.id === next.id ? next : item))} />}
+        {active && page === 'integrations' && <Integrations key={active.id} tenant={active} />}
+        {active && page === 'calls' && <CallActivity key={active.id} tenant={active} />}
       </div>
     </main>
     {showConnectExisting && <ConnectExistingClinicModal
@@ -204,6 +204,8 @@ export function App() {
 function Overview({ tenant, go }: { tenant: Company; go: (page: Page) => void }) {
   const [integrations, setIntegrations] = useState<Record<string, IntegrationStatus>>({});
   const [calls, setCalls] = useState<any[]>([]);
+  const [callsLoading, setCallsLoading] = useState(true);
+  const [activityError, setActivityError] = useState('');
   const [usage, setUsage] = useState<UsageSummary | null>(null);
   const [usageLoading, setUsageLoading] = useState(true);
   const [usageError, setUsageError] = useState('');
@@ -224,9 +226,22 @@ function Overview({ tenant, go }: { tenant: Company; go: (page: Page) => void })
     } finally { setRefreshing(false); }
   }
   useEffect(() => {
-    void Promise.all([api.integrations(tenant.id), api.calls(tenant.id)]).then(([i, c]) => { setIntegrations(i); setCalls(c); }).catch(() => {});
-    void refreshDeployment();
     let current = true;
+    setIntegrations({});
+    setCalls([]);
+    setCallsLoading(true);
+    setActivityError('');
+    void Promise.allSettled([api.integrations(tenant.id), api.calls(tenant.id)]).then(([integrationResult, callResult]) => {
+      if (!current) return;
+      const errors: string[] = [];
+      if (integrationResult.status === 'fulfilled') setIntegrations(integrationResult.value);
+      else errors.push(integrationResult.reason instanceof Error ? integrationResult.reason.message : 'Could not load provider settings.');
+      if (callResult.status === 'fulfilled') setCalls(callResult.value);
+      else errors.push(callResult.reason instanceof Error ? callResult.reason.message : 'Could not load recent calls.');
+      setActivityError(errors.join(' '));
+      setCallsLoading(false);
+    });
+    void refreshDeployment();
     setUsage(null);
     setUsageLoading(true);
     setUsageError('');
@@ -259,7 +274,7 @@ function Overview({ tenant, go }: { tenant: Company; go: (page: Page) => void })
   return <><div className="overview-grid"><section className="panel readiness-panel"><div className="panel-head"><div><div className="eyebrow">SERVICE CONFIGURATION</div><h2>Intake stack</h2></div><div className="readiness-score"><strong>{ready}<small>/4</small></strong><span>CONFIGURED</span></div></div><div className="readiness-list">{checks.map((item) => <div className="readiness-row" key={item.id}><span className={`provider-icon ${item.id}`}><i /></span><span className="provider-name">{item.label}</span><span className={`readiness-state ${item.value ? 'ok' : ''}`}><i />{item.value ? 'Configured' : 'Needs setup'}</span></div>)}</div><button className="text-link" onClick={() => go('integrations')}>Manage provider settings <ChevronRight size={15} /></button></section><section className="panel test-panel"><div className="eyebrow">BROWSER TEST</div><div className="test-visual"><div className="test-orbit"><Mic2 size={24} /></div><div className="test-wave"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></div><h2>Try a conversation</h2><p>Check the greeting, audio quality, and escalation flow before phone integration.</p><button className="button secondary" onClick={() => go('voice')}>Open voice test <ChevronRight size={15} /></button></section></div>
     <section className="panel deployment-panel"><div className="panel-head"><div><div className="eyebrow">USAGE SUMMARY</div><h2>Last 30 days</h2></div><span className="mini-badge">{usage ? periodLabel : '30-day period'}</span></div>{usageLoading ? <div className="readiness-list"><div className="readiness-row"><span className="provider-name">Loading firm usage…</span></div></div> : usageError ? <div className="alert error">{usageError}</div> : usage && usage.calls === 0 && usage.appointments === 0 && usage.escalationCount === 0 && usage.talkSeconds === 0 ? <div className="panel empty-activity"><CalendarDays size={20} /><span>No usage recorded for this period.</span></div> : usage ? <div className="readiness-list"><div className="readiness-row"><span className="provider-name">Calls</span><span className="readiness-state">{usage.calls.toLocaleString()}</span></div><div className="readiness-row"><span className="provider-name">Consultations</span><span className="readiness-state">{usage.appointments.toLocaleString()}</span></div><div className="readiness-row"><span className="provider-name">Handoffs</span><span className="readiness-state">{usage.escalationCount.toLocaleString()}</span></div><div className="readiness-row"><span className="provider-name">Talk time</span><span className="readiness-state">{talkTime(usage.talkSeconds)}</span></div></div> : null}</section>
     <section className="panel deployment-panel"><div className="panel-head"><div><div className="eyebrow">SHARED VERCEL RUNTIME</div><h2>Voice runtime and configuration</h2></div><button className="button secondary" onClick={() => void refreshDeployment()} disabled={refreshing}>{refreshing ? 'Checking…' : 'Refresh status'}</button></div><div className="readiness-list"><div className="readiness-row"><span className="provider-name">Shared deployment</span><span className="readiness-state ok"><i />Active</span></div><div className="readiness-row"><span className="provider-name">Firm configuration</span><span className={`readiness-state ${deployment.runtimeReady ? 'ok' : ''}`}><i />{deployment.runtimeReady === null ? 'Not checked' : deployment.runtimeReady ? 'Ready' : 'Needs setup'}</span></div><div className="readiness-row"><span className="provider-name">Runtime status</span><span className="readiness-state">{deployment.status}</span></div></div><div className="privacy-note"><ShieldCheck size={16} /><span>All firms use the same Python/Pipecat voice function in this Vercel project. Adding a firm does not create a separate service or deployment. On the current Vercel Hobby plan, a WebSocket session is limited to about five minutes.</span></div>{deployment.error && <div className="alert error">Runtime status: {deployment.error}</div>}</section>
-    <div className="section-title-row"><div><div className="eyebrow">LATEST ACTIVITY</div><h2>Recent calls</h2></div><button className="text-link" onClick={() => go('calls')}>View call history <ChevronRight size={15} /></button></div><CallTable rows={calls.slice(0, 5)} />{!calls.length && <div className="panel empty-activity"><CalendarDays size={20} /><span>No enquiry calls recorded yet. Start a browser voice test to see activity here.</span></div>}</>;
+    <div className="section-title-row"><div><div className="eyebrow">LATEST ACTIVITY</div><h2>Recent calls</h2></div><button className="text-link" onClick={() => go('calls')}>View call history <ChevronRight size={15} /></button></div>{activityError && <div className="alert error">{activityError}</div>}{callsLoading ? <div className="panel empty-activity"><span>Loading recent calls…</span></div> : activityError && !calls.length ? null : <><CallTable rows={calls.slice(0, 5)} />{!calls.length && <div className="panel empty-activity"><CalendarDays size={20} /><span>No enquiry calls recorded yet. Start a browser voice test to see activity here.</span></div>}</>}</>;
 }
 
 function FirmSetup({ tenant, onUpdate }: { tenant: Company; onUpdate: (next: Company) => void }) {
@@ -523,6 +538,7 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
       calcomTeamSlug: string;
       supabaseUrl: string;
       supabaseSecretKey: string;
+      supabaseManagementToken: string;
     };
   }) => Promise<Company>;
   onOpenFirm: () => void;
@@ -546,6 +562,7 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
   const [calcomTeamSlug, setCalcomTeamSlug] = useState('');
   const [supabaseUrl, setSupabaseUrl] = useState('');
   const [supabaseSecretKey, setSupabaseSecretKey] = useState('');
+  const [supabaseManagementToken, setSupabaseManagementToken] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [createdTenant, setCreatedTenant] = useState<Company | null>(null);
@@ -652,12 +669,14 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
           calcomTeamSlug: calcomTeamSlug.trim(),
           supabaseUrl: supabaseUrl.trim(),
           supabaseSecretKey,
+          supabaseManagementToken: supabaseManagementToken.trim(),
         },
       });
       if (mountedRef.current) {
+        setSupabaseManagementToken('');
         setCreatedTenant(created);
         setBuildState('live');
-        setBuildStatus('The firm settings are saved. Its voice agent uses the shared Vercel runtime; no separate deployment was created.');
+        setBuildStatus('The firm database was provisioned, both schema migrations were verified, and the receptionist settings were saved. Its voice agent uses the shared Vercel runtime; no separate deployment was created.');
       }
     } catch (cause) {
       if (mountedRef.current) setError(cause instanceof Error ? cause.message : 'Could not create the firm intake assistant. Check the details and try again.');
@@ -693,9 +712,10 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
           <WorkingHoursEditor value={workingHours} onChange={setWorkingHours} />
           <div className="privacy-note legal-intake-note"><Scale size={16} /><span>This is an intake and scheduling assistant, not a lawyer. It must not provide legal advice or promise representation. Do not share confidential matter details until the firm confirms its conflict check and engagement process.</span></div>
           <div className="eyebrow">REQUIRED FIRM DATABASE</div>
-          <div className="privacy-note"><ShieldCheck size={16} /><span>Each firm must use its own Supabase project. Before continuing, run <a href="https://github.com/rahil565665-afk/dentdesk/blob/main/supabase/tenant-migrations/0001_dentdesk_operational_schema.sql" target="_blank" rel="noreferrer">migration 0001 (operational tables)</a> and <a href="https://github.com/rahil565665-afk/dentdesk/blob/main/supabase/tenant-migrations/0002_dentdesk_workspace_and_integrations.sql" target="_blank" rel="noreferrer">migration 0002 (clinic workspace and integrations)</a> in that project’s SQL Editor. No shared Supabase project is used.</span></div>
+          <div className="privacy-note"><ShieldCheck size={16} /><span>Each firm uses its own Supabase project. CounselDesk will create its operational tables, workspace, and encrypted-integration tables automatically. To install the schema, provide a Supabase Management API token with <code>database_migrations_read</code> and <code>database_migrations_write</code> access to this project. The token is used only for this request and is never saved. No shared Supabase project is used.</span></div>
           <label className="form-field"><span>Supabase project URL</span><input required type="url" value={supabaseUrl} onChange={(event) => setSupabaseUrl(event.target.value)} placeholder="https://your-project-ref.supabase.co" /></label>
           {secretField('Supabase secret key (backend-only)', supabaseSecretKey, setSupabaseSecretKey, true)}
+          <label className="form-field"><span>Supabase Management API token (one-time schema setup)</span><input type="password" autoComplete="new-password" value={supabaseManagementToken} onChange={(event) => setSupabaseManagementToken(event.target.value)} placeholder="sbp_… (database migrations read + write)" /><small>Required only when this project does not already have the CounselDesk schema. Create a scoped token in Supabase Account Settings → Access Tokens. The token is not stored in the firm database or browser directory.</small></label>
           <div className="eyebrow">VOICE PROVIDERS</div>
           <div className="privacy-note"><ShieldCheck size={16} /><span>Gemini always handles conversation reasoning. Cartesia mode uses Cartesia Ink for speech recognition and Cartesia Sonic for speech output. Gemini mode uses Gemini for both recognition and output. No Deepgram key is required.</span></div>
           <label className="form-field"><span>Voice provider</span><select value={voiceOutputMode} onChange={(event) => setVoiceOutputMode(event.target.value as 'native' | 'cartesia')}><option value="cartesia">Cartesia Ink + Sonic (recommended)</option><option value="native">Gemini speech recognition + speech output</option></select></label>

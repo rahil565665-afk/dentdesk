@@ -1,3 +1,4 @@
+import type {} from '../express.js';
 import { randomUUID } from 'node:crypto';
 import { Router, type Request } from 'express';
 import { decodeJwt, jwtVerify, SignJWT } from 'jose';
@@ -21,6 +22,7 @@ import {
 } from '../integrations/supabase.js';
 import { assertServerConfig, voiceTokenSigningKeyHex } from '../config.js';
 import {
+  applyTenantMigrations,
   connectTenantSupabase,
   discoverExistingTenantWorkspace,
   disconnectTenantSupabase,
@@ -73,7 +75,7 @@ async function assertAgentBridge(req: Request): Promise<string> {
 
 const agentAppointmentSchema = z.object({
   bookingUid: z.string().trim().regex(/^[A-Za-z0-9_-]{6,128}$/),
-  status: z.enum(['accepted', 'pending', 'cancelled', 'rescheduled', 'rejected', 'unknown']),
+  status: z.enum(['accepted', 'pending', 'awaiting_host', 'cancelled', 'rescheduled', 'rejected', 'unknown']),
   startsAt: z.string().datetime({ offset: true }),
   endsAt: z.string().datetime({ offset: true }).nullable().optional(),
   appointmentType: z.string().trim().min(1).max(160),
@@ -150,7 +152,7 @@ apiRouter.patch('/agent/appointments/:bookingUid', asyncRoute(async (req, res) =
   const id = await assertAgentBridge(req);
   const bookingUid = typeof req.params.bookingUid === 'string' ? req.params.bookingUid : '';
   if (!/^[A-Za-z0-9_-]{6,128}$/.test(bookingUid)) throw new HttpError(400, 'Booking identifier is invalid.');
-  const input = parseBody(z.object({ status: z.enum(['accepted', 'pending', 'cancelled', 'rescheduled', 'rejected', 'unknown']) }).strict(), req.body);
+  const input = parseBody(z.object({ status: z.enum(['accepted', 'pending', 'awaiting_host', 'cancelled', 'rescheduled', 'rejected', 'unknown']) }).strict(), req.body);
   await updateAppointmentStatus(id, bookingUid, input.status);
   res.json({ ok: true });
 }));
@@ -167,7 +169,7 @@ apiRouter.post('/agent/appointments/reschedule', asyncRoute(async (req, res) => 
   res.json({ ok: true });
 }));
 
-apiRouter.get('/health', (_req, res) => {
+apiRouter.get('/health', (_req: Request, res: import('express').Response) => {
   try {
     assertServerConfig();
     res.json({ ok: true, service: 'counseldesk-dashboard', configurationReady: true });
@@ -209,6 +211,7 @@ const createTenantSchema = z.object({
     calcomTeamSlug: z.string().trim().max(160),
     supabaseUrl: z.string().trim().min(1).max(300),
     supabaseSecretKey: z.string().min(1).max(3000),
+    supabaseManagementToken: z.string().trim().max(512).optional(),
   }).strict(),
 }).strict();
 
@@ -241,6 +244,7 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   const cartesiaApiKey = integration.cartesiaApiKey || process.env.CARTESIA_API_KEY?.trim() || '';
   const cartesiaVoiceId = integration.cartesiaVoiceId || process.env.CARTESIA_VOICE_ID?.trim() || '';
   const calcomApiKey = integration.calcomApiKey || process.env.CALCOM_API_KEY?.trim() || '';
+  const supabaseManagementToken = integration.supabaseManagementToken || process.env.SUPABASE_ACCESS_TOKEN?.trim() || '';
   const voiceOutputMode = input.receptionist_config.voice_output_mode ?? 'cartesia';
   if (!geminiApiKey) throw new HttpError(400, 'A Gemini API key is required for conversation reasoning.');
   if (voiceOutputMode === 'cartesia' && (!cartesiaApiKey || !cartesiaVoiceId)) {
@@ -251,6 +255,15 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   if ((hasEventId && hasEventSlug) || (hasEventSlug && Boolean(integration.calcomUsername) === Boolean(integration.calcomTeamSlug))) {
     throw new HttpError(400, 'Use a numeric Cal.com event type ID, or a slug with exactly one username or team slug.');
   }
+
+  // Provision the database schema before discovery. A Supabase project secret key
+  // can access tables but cannot create them; this one-time Management API token
+  // is used only to apply the two fixed, versioned CounselDesk migrations.
+  await applyTenantMigrations(
+    integration.supabaseUrl,
+    integration.supabaseSecretKey,
+    supabaseManagementToken,
+  );
 
   const priorClinic = await (async () => {
     try {

@@ -8,7 +8,7 @@ interface Transcript { role: 'assistant' | 'user' | 'system'; text: string; }
 interface Pending { approvalId: string; summary: string; }
 interface VoiceTokenResponse { token: string; expiresInSeconds: number; }
 
-const RUNTIME_CONNECT_TIMEOUT_MS = 20_000;
+const RUNTIME_CONNECT_TIMEOUT_MS = 60_000;
 const HEALTH_REQUEST_TIMEOUT_MS = 4_000;
 
 function makeWebSocketUrl(agentUrl: string, tenantId: string): string {
@@ -73,13 +73,16 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       signal.addEventListener('abort', abortRequest, { once: true });
       const timeout = window.setTimeout(() => requestController.abort(), Math.min(HEALTH_REQUEST_TIMEOUT_MS, remaining));
       try {
-        const response = await fetch('/api/health', {
+        const response = await fetch('/api/voice', {
           method: 'GET',
           credentials: 'same-origin',
           headers: { Accept: 'application/json' },
           signal: requestController.signal,
         });
-        if (response.ok) return true;
+        if (response.ok) {
+          const health = await response.json().catch(() => null) as { status?: unknown; runtime?: unknown } | null;
+          if (health?.status === 'ok' && health.runtime === 'vercel') return true;
+        }
       } catch {
         if (signal.aborted) return false;
       } finally {
@@ -149,6 +152,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
             heartbeatRef.current = null;
             if (clientRef.current === client) clientRef.current = null;
+            setPending(null);
+            pendingEndRef.current = false;
+            if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
+            endCallTimerRef.current = null;
             setStatus((current) => current === 'error' ? 'error' : 'disconnected');
             if (!pendingEndRef.current && !runController.signal.aborted) {
               setError('The voice connection ended unexpectedly. Vercel Hobby allows a maximum of five minutes per function session; shorter disconnects can also be caused by network or provider issues. Start a new test session to continue.');
@@ -159,6 +166,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
             heartbeatRef.current = null;
             setError('The voice session encountered a connection error. Please try again.');
+            setPending(null);
+            pendingEndRef.current = false;
+            if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
+            endCallTimerRef.current = null;
             setStatus('error');
             if (clientRef.current === client) clientRef.current = null;
             void client?.disconnect().catch(() => {});
@@ -211,6 +222,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               summary?: unknown;
               reason?: unknown;
               accepted?: unknown;
+              requestRecorded?: unknown;
+              staffNotified?: unknown;
+              phoneTransferred?: unknown;
               calendarBooked?: unknown;
               dashboardSaved?: unknown;
             };
@@ -221,6 +235,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
             if (message.type === 'repair.approval.received') {
               appendTranscript({ role: 'system', text: message.accepted === true ? 'Approval received. Processing the booking request…' : 'The approval could not be matched to an active request. No booking was submitted.' });
+            }
+            if (message.type === 'repair.approval.expired' && typeof message.approvalId === 'string') {
+              setPending((current) => current?.approvalId === message.approvalId ? null : current);
+              appendTranscript({ role: 'system', text: 'The consultation approval request expired. No calendar change was made.' });
             }
             if (message.type === 'repair.booking.result') {
               appendTranscript({
@@ -248,7 +266,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
             if (message.type === 'repair.escalation.requested') {
               setStatus('transfer_requested');
-              setError(typeof message.reason === 'string' ? `A member of the firm's intake team has been requested: ${message.reason}. This browser test cannot transfer the call to a phone line.` : "A member of the firm's intake team has been requested. This browser test cannot transfer the call to a phone line.");
+              const reason = typeof message.reason === 'string' ? ` Reason: ${message.reason}` : '';
+              setError(message.requestRecorded === true
+                ? `A handoff request was saved in this firm's call activity.${reason} No staff member was notified and this browser test cannot transfer the call to a phone line.`
+                : `The handoff request could not be confirmed as saved.${reason} No staff member was notified and this browser test cannot transfer the call to a phone line.`);
             }
           },
         },
@@ -317,7 +338,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       <div className="voice-timer">{minutes}:{seconds}</div>
       <p className="voice-caption">{status === 'idle' ? 'Your microphone is off until you begin a test call.' : status === 'waking' ? 'Checking the shared voice runtime.' : status === 'listening' ? 'Briefly describe the legal help you are seeking. Do not share confidential matter details before conflict screening.' : status === 'speaking' ? 'Listen to the response, or speak to interrupt.' : status === 'transfer_requested' ? 'A handoff event has been recorded for firm staff. No phone transfer occurred.' : status === 'disconnected' ? 'The test session has ended.' : statusLabel[status] + '…'}</p>
       {visibleError && <div className="alert error voice-error">{visibleError}</div>}
-      {live && elapsed >= 240 && <div className="alert voice-error">Vercel Hobby will end this WebSocket function at its 300-second limit. This session may close in about one minute; finish or save the current interaction first.</div>}
       {live && elapsed >= 240 && <div className="alert voice-error">This deployment is on Vercel Hobby. The current WebSocket session limit is approximately five minutes; finish or save the current interaction before the connection closes.</div>}
       <div className="voice-controls">{live ? <button className="button danger" onClick={stop}><CircleStop size={17} /> End test call</button> : <button className="button primary" onClick={() => void start()}><Phone size={16} /> Start browser test</button>}</div>
       <div className="audio-privacy"><ShieldAlert size={14} /> Audio streams live and is not recorded.</div>

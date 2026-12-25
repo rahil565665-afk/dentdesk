@@ -1,3 +1,4 @@
+import type {} from '../express.js';
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
 import type { Request, Response } from 'express';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -5,6 +6,7 @@ import { HttpError } from '../http.js';
 import { sessionSigningKey } from '../config.js';
 import { currentRequest } from '../request-context.js';
 import { createServerSupabaseClient } from './supabase-server-client.js';
+import { TENANT_MIGRATIONS } from './tenant-migrations.js';
 
 type TenantConnection = {
   tenantId: string;
@@ -15,6 +17,19 @@ type TenantConnection = {
   verifiedAt: string;
 };
 type CachedClient = { cookieFingerprint: string; client: SupabaseClient; connection: TenantConnection };
+type RequestWithTenantCookies = Request & { cookies?: Record<string, string> };
+type TenantCookieOptions = {
+  httpOnly: boolean;
+  secure: boolean;
+  sameSite: 'lax';
+  path: string;
+  maxAge?: number;
+};
+type ResponseWithTenantCookies = {
+  cookie(name: string, value: string, options: TenantCookieOptions): unknown;
+  clearCookie(name: string, options: TenantCookieOptions): unknown;
+  setHeader(name: string, value: string): unknown;
+};
 
 const clients = new Map<string, CachedClient>();
 const SECRET_INTEGRATION_PROVIDERS = new Set(['gemini', 'cartesia', 'calcom', 'twilio']);
@@ -30,8 +45,23 @@ function tenantConnectionCookiePath(tenantId: string): string {
   return `/api/tenants/${tenantId.toLowerCase()}`;
 }
 
+/** Build PostgREST headers for both new Supabase API keys and legacy JWT service-role keys. */
+function firmProjectApiHeaders(secretKey: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    apikey: secretKey,
+    accept: 'application/json',
+  };
+  // New sb_secret_* keys are opaque API keys; legacy service_role keys are JWTs
+  // and must also be supplied as the PostgREST Authorization bearer identity.
+  if (!secretKey.startsWith('sb_secret_')) {
+    headers.Authorization = `Bearer ${secretKey}`;
+  }
+  return headers;
+}
+
 function secureRequest(req?: Request): boolean {
-  return Boolean(req?.get('origin')?.startsWith('https://') || process.env.APP_PUBLIC_URL?.startsWith('https://') || process.env.VERCEL_URL);
+  const requestWithOrigin = req as (Request & { get?: (name: string) => string | undefined }) | undefined;
+  return Boolean(requestWithOrigin?.get?.('origin')?.startsWith('https://') || process.env.APP_PUBLIC_URL?.startsWith('https://') || process.env.VERCEL_URL);
 }
 
 function cookieKey(tenantId: string): Buffer {
@@ -141,7 +171,7 @@ export async function discoverExistingTenantWorkspace(
   const existing = await client.from('dentdesk_firm').select('id').limit(2);
   if (existing.error) {
     console.error('[tenant-db] existing workspace discovery failed', { code: existing.error.code ?? 'unknown' });
-    throw new HttpError(400, 'This project does not contain a readable CounselDesk workspace. Apply both clinic migrations and retry.');
+    throw new HttpError(400, 'This Supabase project has not been provisioned for CounselDesk. To create a new receptionist, use Add Law Firm and provide a Supabase Management API token for automatic setup. To reconnect an existing clinic, apply both clinic migrations first.');
   }
   const existingRows = existing.data ?? [];
   if (existingRows.length > 1) {
@@ -213,7 +243,7 @@ async function verifyFirmProject(url: string, secretKey: string): Promise<number
   try {
     response = await fetch(`${url}/rest/v1/dentdesk_schema_version?select=version&order=version.desc&limit=1`, {
       // New sb_secret_* keys are API keys, not JWTs. Send them only in apikey.
-      headers: { apikey: secretKey, accept: 'application/json' },
+      headers: firmProjectApiHeaders(secretKey),
       signal: AbortSignal.timeout(8000),
       redirect: 'error',
     });
@@ -225,7 +255,7 @@ async function verifyFirmProject(url: string, secretKey: string): Promise<number
       throw new HttpError(400, 'Supabase rejected this key. Use the project secret key (sb_secret_*) or legacy service_role key, not a publishable/anon key.');
     }
     if (response.status === 404) {
-      throw new HttpError(400, 'The firm database is missing the CounselDesk workspace migration. Apply both tenant migrations, then reconnect.');
+      throw new HttpError(400, 'This Supabase project has not been provisioned for CounselDesk. For a new receptionist, use Add Law Firm with a Supabase Management API token; for an existing clinic, apply both clinic migrations before reconnecting.');
     }
     throw new HttpError(502, `Firm Supabase project verification failed with HTTP ${response.status}. Check its URL, key and migrations.`);
   }
@@ -233,9 +263,133 @@ async function verifyFirmProject(url: string, secretKey: string): Promise<number
   const row = Array.isArray(rows) ? rows[0] as Record<string, unknown> | undefined : undefined;
   const version = Number(row?.version);
   if (!Number.isInteger(version) || version < 2) {
-    throw new HttpError(400, 'Apply supabase/tenant-migrations/0002_dentdesk_workspace_and_integrations.sql in this firm’s project, then reconnect.');
+    throw new HttpError(400, 'This Supabase project has only a partial CounselDesk schema. To finish provisioning a new firm, use Add Law Firm with a Supabase Management API token. For an existing clinic, apply migration 0002 before reconnecting.');
   }
   return version;
+}
+
+/**
+ * Install the two CounselDesk schema migrations in a newly connected firm project.
+ * The Supabase project API key cannot execute DDL. The project-scoped Management API
+ * token is used only for these migration requests and is never persisted.
+ */
+export async function applyTenantMigrations(
+  rawUrl: string,
+  rawKey: string,
+  rawManagementToken: string,
+): Promise<{ schemaVersion: number; appliedMigrations: string[] }> {
+  const secretKey = rawKey.trim();
+  if (!secretKey || secretKey.length > 3000 || /[\r\n]/.test(secretKey) || secretKey.startsWith('sb_publishable_')) {
+    throw new HttpError(400, 'Enter a Supabase project secret/service-role key, not a publishable or anon key.');
+  }
+  const { url, projectRef } = validateSupabaseUrl(rawUrl);
+
+  let currentVersion = 0;
+  try {
+    const schemaResponse = await fetch(`${url}/rest/v1/dentdesk_schema_version?select=version&order=version.desc&limit=1`, {
+      headers: firmProjectApiHeaders(secretKey),
+      signal: AbortSignal.timeout(8000),
+      redirect: 'error',
+    });
+    if (schemaResponse.status === 401 || schemaResponse.status === 403) {
+      throw new HttpError(400, 'Supabase rejected this key. Use the project secret key (sb_secret_*) or legacy service_role key, not a publishable/anon key.');
+    }
+    if (schemaResponse.status !== 404 && !schemaResponse.ok) {
+      throw new HttpError(502, `Could not inspect the firm database (HTTP ${schemaResponse.status}). Check the project URL and API key.`);
+    }
+    if (schemaResponse.ok) {
+      const rows: unknown = await schemaResponse.json().catch(() => null);
+      if (!Array.isArray(rows)) throw new HttpError(502, 'Supabase returned an invalid schema-version response.');
+      const latest = rows[0] as Record<string, unknown> | undefined;
+      currentVersion = latest ? Number(latest.version) : 0;
+      if (!Number.isInteger(currentVersion) || currentVersion < 0) {
+        throw new HttpError(502, 'The firm database returned an invalid CounselDesk schema version.');
+      }
+    }
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(503, 'Could not reach this firm Supabase project to inspect its schema. Check its URL and network access.');
+  }
+
+  if (currentVersion >= 2) return { schemaVersion: currentVersion, appliedMigrations: [] };
+
+  const managementToken = rawManagementToken.trim();
+  if (!managementToken || managementToken.length > 512 || /[\r\n]/.test(managementToken)) {
+    throw new HttpError(
+      400,
+      'This Supabase project is reachable, but it does not contain the CounselDesk schema. Add a Supabase Management API token with database_migrations_read and database_migrations_write permissions so CounselDesk can install its two migrations automatically.',
+    );
+  }
+
+  const managementHeaders = {
+    Authorization: `Bearer ${managementToken}`,
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+  };
+  const historyUrl = `https://api.supabase.com/v1/projects/${encodeURIComponent(projectRef)}/database/migrations`;
+  let historyResponse: globalThis.Response;
+  try {
+    historyResponse = await fetch(historyUrl, {
+      method: 'GET',
+      headers: managementHeaders,
+      signal: AbortSignal.timeout(15000),
+      redirect: 'error',
+    });
+  } catch {
+    throw new HttpError(503, 'Could not reach the Supabase Management API to install the firm schema. Check the network and try again.');
+  }
+  if (historyResponse.status === 401 || historyResponse.status === 403) {
+    throw new HttpError(403, 'The Supabase Management API token is invalid or lacks access to this project. Grant database_migrations_read and database_migrations_write permissions, then retry.');
+  }
+  if (!historyResponse.ok) {
+    throw new HttpError(502, `Supabase could not read migration history (HTTP ${historyResponse.status}). No firm workspace was created.`);
+  }
+  const historyPayload: unknown = await historyResponse.json().catch(() => null);
+  if (!Array.isArray(historyPayload)) {
+    throw new HttpError(502, 'Supabase returned an invalid migration-history response. No firm workspace was created.');
+  }
+  const migrationHistory = historyPayload
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      version: typeof item.version === 'string' ? item.version : '',
+      name: typeof item.name === 'string' ? item.name : '',
+    }));
+
+  // Supabase guarantees migration.version but its response schema makes name
+  // optional. Match the timestamp version first, and use the full name as an
+  // additional guard. The schema-version marker is intentionally not used:
+  // migration 0001 inserts it before the rest of its idempotent DDL completes.
+  const requiredMigrations = TENANT_MIGRATIONS.filter((migration) => {
+    const version = migration.name.split('_', 1)[0] ?? '';
+    return !migrationHistory.some((applied) =>
+      applied.version === version || applied.name === migration.name
+    );
+  });
+  const appliedMigrations: string[] = [];
+  for (const migration of requiredMigrations) {
+    let response: globalThis.Response;
+    try {
+      response = await fetch(historyUrl, {
+        method: 'POST',
+        headers: managementHeaders,
+        body: JSON.stringify({ name: migration.name, query: migration.sql }),
+        signal: AbortSignal.timeout(30000),
+        redirect: 'error',
+      });
+    } catch {
+      throw new HttpError(503, `The ${migration.name} migration could not reach Supabase. Retry creation; completed migrations will not be applied twice.`);
+    }
+    if (response.status === 401 || response.status === 403) {
+      throw new HttpError(403, 'Supabase rejected the Management API token while applying the firm schema. Check its database_migrations_write permission.');
+    }
+    if (!response.ok) {
+      throw new HttpError(502, `Supabase could not apply the ${migration.name} migration (HTTP ${response.status}). No receptionist was created. Retry after checking the project migration history.`);
+    }
+    appliedMigrations.push(migration.name);
+  }
+
+  const schemaVersion = await verifyFirmProject(url, secretKey);
+  return { schemaVersion, appliedMigrations };
 }
 
 export async function connectTenantSupabase(
@@ -259,7 +413,8 @@ export async function connectTenantSupabase(
   }
 
   const name = tenantConnectionCookieName(tenantId);
-  res.cookie(name, cookieValue, {
+  const responseWithCookies = res as unknown as ResponseWithTenantCookies;
+  responseWithCookies.cookie(name, cookieValue, {
     httpOnly: true,
     secure: secureRequest(req),
     sameSite: 'lax',
@@ -267,14 +422,15 @@ export async function connectTenantSupabase(
     maxAge: COOKIE_MAX_AGE_MS,
   });
   // Make the newly issued connection available to other operations in this request.
-  req.cookies = { ...(req.cookies ?? {}), [name]: cookieValue };
+  const requestWithCookies = req as RequestWithTenantCookies;
+  requestWithCookies.cookies = { ...(requestWithCookies.cookies ?? {}), [name]: cookieValue };
   const client = createServerSupabaseClient(url, secretKey);
   clients.set(tenantId, {
     cookieFingerprint: createHash('sha256').update(cookieValue).digest('hex'),
     client,
     connection,
   });
-  res.setHeader('Cache-Control', 'no-store');
+  responseWithCookies.setHeader('Cache-Control', 'no-store');
   return {
     connected: true,
     projectRef: `${projectRef.slice(0, 5)}…${projectRef.slice(-4)}`,
@@ -284,7 +440,8 @@ export async function connectTenantSupabase(
 }
 
 export function getTenantSupabaseConnectionCookie(tenantId: string): string {
-  const cookieValue = currentRequest()?.cookies?.[tenantConnectionCookieName(tenantId)];
+  const requestWithCookies = currentRequest() as RequestWithTenantCookies | undefined;
+  const cookieValue = requestWithCookies?.cookies?.[tenantConnectionCookieName(tenantId)];
   if (!cookieValue || typeof cookieValue !== 'string') {
     throw new HttpError(409, 'Connect this clinic’s own Supabase project before starting a voice session.');
   }
@@ -294,8 +451,8 @@ export function getTenantSupabaseConnectionCookie(tenantId: string): string {
 }
 
 export async function getTenantSupabase(tenantId: string): Promise<SupabaseClient> {
-  const req = currentRequest();
-  const cookieValue = req?.cookies?.[tenantConnectionCookieName(tenantId)];
+  const requestWithCookies = currentRequest() as RequestWithTenantCookies | undefined;
+  const cookieValue = requestWithCookies?.cookies?.[tenantConnectionCookieName(tenantId)];
   if (!cookieValue || typeof cookieValue !== 'string') {
     throw new HttpError(409, 'Connect this firm’s own Supabase project in Provider Connections before using this workspace.');
   }
@@ -315,8 +472,8 @@ export async function getTenantSupabaseStatus(tenantId: string): Promise<{
   schemaVersion?: number;
   lastVerifiedAt?: string;
 }> {
-  const req = currentRequest();
-  const cookieValue = req?.cookies?.[tenantConnectionCookieName(tenantId)];
+  const requestWithCookies = currentRequest() as RequestWithTenantCookies | undefined;
+  const cookieValue = requestWithCookies?.cookies?.[tenantConnectionCookieName(tenantId)];
   if (!cookieValue || typeof cookieValue !== 'string') return { configured: false };
   const connection = decryptConnection(tenantId, cookieValue);
   const result = await (await getTenantSupabase(tenantId))
@@ -338,13 +495,15 @@ export async function getTenantSupabaseStatus(tenantId: string): Promise<{
 
 export function disconnectTenantSupabase(tenantId: string, req: Request, res: Response): void {
   const name = tenantConnectionCookieName(tenantId);
-  res.clearCookie(name, {
+  const responseWithCookies = res as unknown as ResponseWithTenantCookies;
+  responseWithCookies.clearCookie(name, {
     httpOnly: true,
     secure: secureRequest(req),
     sameSite: 'lax',
     path: tenantConnectionCookiePath(tenantId),
   });
-  if (req.cookies) delete req.cookies[name];
+  const requestWithCookies = req as RequestWithTenantCookies;
+  if (requestWithCookies.cookies) delete requestWithCookies.cookies[name];
   clients.delete(tenantId);
 }
 

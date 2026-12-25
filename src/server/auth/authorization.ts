@@ -1,3 +1,4 @@
+import type {} from '../express.js';
 import type { Request } from 'express';
 import type { AppUser } from '../types.js';
 import { HttpError } from '../http.js';

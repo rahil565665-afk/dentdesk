@@ -174,11 +174,20 @@ class CalComClient:
         email: str,
         start: datetime,
         time_zone: str,
+        length_in_minutes: int | None = None,
     ) -> dict[str, Any]:
+        if length_in_minutes is not None and (
+            isinstance(length_in_minutes, bool)
+            or not isinstance(length_in_minutes, int)
+            or length_in_minutes < 1
+            or length_in_minutes > 1440
+        ):
+            raise CalComError("Consultation length must be between 1 and 1440 minutes")
         body = {
             **self._booking_body_event(),
             "start": start.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
             "attendee": {"name": name, "email": email, "timeZone": time_zone, "language": "en"},
+            **({"lengthInMinutes": length_in_minutes} if length_in_minutes is not None else {}),
         }
         payload = await self._request("POST", "/bookings", version="2026-02-25", json_body=body)
         return self._booking_summary(payload["data"])
@@ -206,16 +215,30 @@ class CalComClient:
                     break
         if not matching:
             raise CalComError("Attendee identity does not match this consultation; change denied")
-        if booking.get("status") not in {"accepted", "pending"}:
+        status = str(booking.get("status") or "").strip().lower()
+        if status not in {"accepted", "pending", "awaiting_host"}:
             raise CalComError("This booking cannot be changed in its current status")
 
     async def reschedule_booking(
-        self, booking_uid: str, *, email: str, new_start: datetime
+        self,
+        booking_uid: str,
+        *,
+        email: str,
+        new_start: datetime,
+        length_in_minutes: int | None = None,
     ) -> dict[str, Any]:
+        if length_in_minutes is not None and (
+            isinstance(length_in_minutes, bool)
+            or not isinstance(length_in_minutes, int)
+            or length_in_minutes < 1
+            or length_in_minutes > 1440
+        ):
+            raise CalComError("Consultation length must be between 1 and 1440 minutes")
         body = {
             "start": new_start.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
             "rescheduledBy": email,
             "reschedulingReason": "Prospective client requested rescheduling through the legal intake assistant",
+            **({"lengthInMinutes": length_in_minutes} if length_in_minutes is not None else {}),
         }
         payload = await self._request(
             "POST", f"/bookings/{booking_uid}/reschedule", version="2026-02-25", json_body=body
