@@ -38,14 +38,29 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
                     "tenantId": TENANT_A,
                     "purpose": "voice",
                     "voiceOutputMode": "cartesia",
-                    "tenantConnection": "v1.abc.def.ghi",
+                    "tenantConnection": "v2.abc.def.ghi",
                     "iat": int(time.time()),
                     "exp": int(time.time()) + 90,
                 },
                 key,
                 algorithm="HS256",
             )
-            self.assertEqual(_voice_claims_from_token(token, TENANT_A), ("cartesia", "v1.abc.def.ghi"))
+            self.assertEqual(_voice_claims_from_token(token, TENANT_A), ("cartesia", "v2.abc.def.ghi"))
+            # Existing firm connections may still use legacy V1 cookies; accept them during rotation.
+            legacy_connection = "v1.abc.def.ghi"
+            legacy_token = jwt.encode(
+                {
+                    "tenantId": TENANT_A,
+                    "purpose": "voice",
+                    "voiceOutputMode": "native",
+                    "tenantConnection": legacy_connection,
+                    "iat": int(time.time()),
+                    "exp": int(time.time()) + 90,
+                },
+                key,
+                algorithm="HS256",
+            )
+            self.assertEqual(_voice_claims_from_token(legacy_token, TENANT_A), ("native", legacy_connection))
             self.assertIsNone(_voice_claims_from_token(token, TENANT_B))
             self.assertIsNone(_voice_claims_from_token("not-a-token", TENANT_A))
             invalid_connection = jwt.encode(
@@ -61,6 +76,19 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
                 algorithm="HS256",
             )
             self.assertIsNone(_voice_claims_from_token(invalid_connection, TENANT_A))
+            unsupported_version = jwt.encode(
+                {
+                    "tenantId": TENANT_A,
+                    "purpose": "voice",
+                    "voiceOutputMode": "native",
+                    "tenantConnection": "v3.abc.def.ghi",
+                    "iat": int(time.time()),
+                    "exp": int(time.time()) + 90,
+                },
+                key,
+                algorithm="HS256",
+            )
+            self.assertIsNone(_voice_claims_from_token(unsupported_version, TENANT_A))
 
     def test_firm_provider_credentials_are_returned_only_in_the_agent_config_object(self):
         row = {

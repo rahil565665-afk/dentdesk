@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { getVoiceAuthorizationError, getVoiceErrorDetails, shouldReportUnexpectedDisconnect } from './voice-session.js';
+import { getVoiceAuthorizationError, getVoiceConnectError, getVoiceErrorDetails, shouldReportUnexpectedDisconnect } from './voice-session.js';
 
 test('graceful assistant goodbye does not report a transport failure', () => assert.equal(shouldReportUnexpectedDisconnect(true, false, false), false));
 test('user-requested stop does not report a transport failure', () => assert.equal(shouldReportUnexpectedDisconnect(false, true, false), false));
@@ -40,4 +40,14 @@ test('gives a useful session-expired fallback when an authorization response is 
 test('does not expose arbitrary response objects as voice authorization errors', () => {
   assert.match(getVoiceAuthorizationError(503, { detail: 'private diagnostic payload' }), /HTTP 503/);
   assert.doesNotMatch(getVoiceAuthorizationError(503, { detail: 'private diagnostic payload' }), /private diagnostic payload/);
+});
+
+test('maps the Pipecat 1006 websocket handshake failure to firm setup guidance', () => {
+  const result = getVoiceConnectError(new Error('Failed to connect to websocket: WEBSOCKET_ERROR: WebSocket connection error (1006)'));
+  assert.match(result ?? '', /Supabase schema is v3/i);
+  assert.match(result ?? '', /Vercel voice-runtime configuration/i);
+});
+
+test('does not replace unrelated startup or provider errors with websocket guidance', () => {
+  assert.equal(getVoiceConnectError(new Error('Microphone permission denied')), null);
 });

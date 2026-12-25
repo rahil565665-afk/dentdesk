@@ -3,7 +3,7 @@ import { PipecatClient } from '@pipecat-ai/client-js';
 import { ProtobufFrameSerializer, WebSocketTransport } from '@pipecat-ai/websocket-transport';
 import { AudioLines, Check, CircleStop, Headphones, Mic, MicOff, Phone, ShieldAlert, X } from 'lucide-react';
 import type { Company, VoiceStatus } from './types.js';
-import { getVoiceAuthorizationError, getVoiceErrorDetails, shouldReportUnexpectedDisconnect } from './voice-session.js';
+import { getVoiceAuthorizationError, getVoiceConnectError, getVoiceErrorDetails, shouldReportUnexpectedDisconnect } from './voice-session.js';
 
 interface Transcript { role: 'assistant' | 'user' | 'system'; text: string; }
 interface Pending { approvalId: string; summary: string; }
@@ -150,6 +150,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     const runController = new AbortController();
     let intentionalEnd = false;
     let sessionFailed = false;
+    let websocketConnectAttempted = false;
     runAbortRef.current = runController;
     try {
       const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id);
@@ -339,6 +340,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       });
       clientRef.current = client;
       setStatus('connecting');
+      websocketConnectAttempted = true;
       await client.connect({ wsUrl: websocketUrl, token: tokenData.token });
       if (runController.signal.aborted) {
         if (clientRef.current === client) clientRef.current = null;
@@ -351,7 +353,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     } catch (cause) {
       if (!runController.signal.aborted) {
         sessionFailed = true;
-        setError(cause instanceof Error ? cause.message : 'Could not start the voice test. Please try again.');
+        const connectError = websocketConnectAttempted ? getVoiceConnectError(cause) : null;
+        setError(connectError ?? (cause instanceof Error ? cause.message : 'Could not start the voice test. Please try again.'));
         setStatus('error');
         const client = clientRef.current;
         clientRef.current = null;
