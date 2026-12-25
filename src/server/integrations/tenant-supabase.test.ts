@@ -101,9 +101,9 @@ test('automatically applies both fixed migrations to a fresh firm project and ve
   );
 
   assert.equal(result.schemaVersion, 2);
-  assert.deepEqual(result.appliedMigrations.map((migration) => migration.split('_').slice(-2).join('_')), [
-    'operational_schema',
-    'workspace_and_integrations',
+  assert.deepEqual(result.appliedMigrations, [
+    '202612250001_dentdesk_operational_schema',
+    '202612250002_dentdesk_workspace_and_integrations',
   ]);
   assert.equal(migrationRequests.length, 2);
   assert.match(migrationRequests[0]!.query, /CREATE TABLE IF NOT EXISTS public\.call_logs/);
