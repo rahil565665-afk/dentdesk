@@ -5,6 +5,7 @@ import { HttpError } from '../http.js';
 import { sessionSigningKey } from '../config.js';
 import { currentRequest } from '../request-context.js';
 import { createServerSupabaseClient } from './supabase-server-client.js';
+import { TENANT_MIGRATIONS } from './tenant-migrations.js';
 
 type TenantConnection = {
   tenantId: string;
@@ -236,6 +237,125 @@ async function verifyFirmProject(url: string, secretKey: string): Promise<number
     throw new HttpError(400, 'Apply supabase/tenant-migrations/0002_dentdesk_workspace_and_integrations.sql in this firm’s project, then reconnect.');
   }
   return version;
+}
+
+/**
+ * Install the two CounselDesk schema migrations in a newly connected firm project.
+ * The Supabase project API key cannot execute DDL. The project-scoped Management API
+ * token is used only for these migration requests and is never persisted.
+ */
+export async function applyTenantMigrations(
+  rawUrl: string,
+  rawKey: string,
+  rawManagementToken: string,
+): Promise<{ schemaVersion: number; appliedMigrations: string[] }> {
+  const secretKey = rawKey.trim();
+  if (!secretKey || secretKey.length > 3000 || /[\\r\\n]/.test(secretKey) || secretKey.startsWith('sb_publishable_')) {
+    throw new HttpError(400, 'Enter a Supabase project secret/service-role key, not a publishable or anon key.');
+  }
+  const { url, projectRef } = validateSupabaseUrl(rawUrl);
+
+  let currentVersion = 0;
+  try {
+    const schemaResponse = await fetch(`${url}/rest/v1/dentdesk_schema_version?select=version&order=version.desc&limit=1`, {
+      headers: { apikey: secretKey, accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
+      redirect: 'error',
+    });
+    if (schemaResponse.status === 401 || schemaResponse.status === 403) {
+      throw new HttpError(400, 'Supabase rejected this key. Use the project secret key (sb_secret_*) or legacy service_role key, not a publishable/anon key.');
+    }
+    if (schemaResponse.status !== 404 && !schemaResponse.ok) {
+      throw new HttpError(502, `Could not inspect the firm database (HTTP ${schemaResponse.status}). Check the project URL and API key.`);
+    }
+    if (schemaResponse.ok) {
+      const rows: unknown = await schemaResponse.json().catch(() => null);
+      if (!Array.isArray(rows)) throw new HttpError(502, 'Supabase returned an invalid schema-version response.');
+      const latest = rows[0] as Record<string, unknown> | undefined;
+      currentVersion = latest ? Number(latest.version) : 0;
+      if (!Number.isInteger(currentVersion) || currentVersion < 0) {
+        throw new HttpError(502, 'The firm database returned an invalid CounselDesk schema version.');
+      }
+    }
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(503, 'Could not reach this firm Supabase project to inspect its schema. Check its URL and network access.');
+  }
+
+  if (currentVersion >= 2) return { schemaVersion: currentVersion, appliedMigrations: [] };
+
+  const managementToken = rawManagementToken.trim();
+  if (!managementToken || managementToken.length > 512 || /[\\r\\n]/.test(managementToken)) {
+    throw new HttpError(
+      400,
+      'This Supabase project is reachable, but it does not contain the CounselDesk schema. Add a Supabase Management API token with database_migrations_read and database_migrations_write permissions so CounselDesk can install its two migrations automatically.',
+    );
+  }
+
+  const managementHeaders = {
+    Authorization: `Bearer ${managementToken}`,
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+  };
+  const historyUrl = `https://api.supabase.com/v1/projects/${encodeURIComponent(projectRef)}/database/migrations`;
+  let historyResponse: globalThis.Response;
+  try {
+    historyResponse = await fetch(historyUrl, {
+      method: 'GET',
+      headers: managementHeaders,
+      signal: AbortSignal.timeout(15000),
+      redirect: 'error',
+    });
+  } catch {
+    throw new HttpError(503, 'Could not reach the Supabase Management API to install the firm schema. Check the network and try again.');
+  }
+  if (historyResponse.status === 401 || historyResponse.status === 403) {
+    throw new HttpError(403, 'The Supabase Management API token is invalid or lacks access to this project. Grant database_migrations_read and database_migrations_write permissions, then retry.');
+  }
+  if (!historyResponse.ok) {
+    throw new HttpError(502, `Supabase could not read migration history (HTTP ${historyResponse.status}). No firm workspace was created.`);
+  }
+  const historyPayload: unknown = await historyResponse.json().catch(() => null);
+  if (!Array.isArray(historyPayload)) {
+    throw new HttpError(502, 'Supabase returned an invalid migration-history response. No firm workspace was created.');
+  }
+  const appliedNames = new Set(
+    historyPayload
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item) => typeof item.name === 'string' ? item.name : '')
+      .filter(Boolean),
+  );
+
+  const requiredMigrations = TENANT_MIGRATIONS.filter((migration, index) => {
+    if (currentVersion >= index + 1) return false;
+    if (appliedNames.has(migration.name)) return false;
+    return true;
+  });
+  const appliedMigrations: string[] = [];
+  for (const migration of requiredMigrations) {
+    let response: globalThis.Response;
+    try {
+      response = await fetch(historyUrl, {
+        method: 'POST',
+        headers: managementHeaders,
+        body: JSON.stringify({ name: migration.name, query: migration.sql }),
+        signal: AbortSignal.timeout(30000),
+        redirect: 'error',
+      });
+    } catch {
+      throw new HttpError(503, `The ${migration.name} migration could not reach Supabase. Retry creation; completed migrations will not be applied twice.`);
+    }
+    if (response.status === 401 || response.status === 403) {
+      throw new HttpError(403, 'Supabase rejected the Management API token while applying the firm schema. Check its database_migrations_write permission.');
+    }
+    if (!response.ok) {
+      throw new HttpError(502, `Supabase could not apply the ${migration.name} migration (HTTP ${response.status}). No receptionist was created. Retry after checking the project migration history.`);
+    }
+    appliedMigrations.push(migration.name);
+  }
+
+  const schemaVersion = await verifyFirmProject(url, secretKey);
+  return { schemaVersion, appliedMigrations };
 }
 
 export async function connectTenantSupabase(
