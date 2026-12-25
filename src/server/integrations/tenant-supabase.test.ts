@@ -274,7 +274,7 @@ test('stores each clinic connection in a clinic-scoped encrypted HttpOnly cookie
   assert.equal(savedCookie.options.secure, true);
   assert.equal(savedCookie.options.sameSite, 'lax');
   assert.equal(savedCookie.options.path, `/api/tenants/${TENANT_A}`);
-  assert.match(savedCookie.value, /^v1\./);
+  assert.match(savedCookie.value, /^v2\./);
   assert.equal(savedCookie.value.includes('abcdefghijklmnopqrst'), false);
   assert.equal(savedCookie.value.includes('sb_secret_firm-test-key'), false);
   assert.equal(requests.length, 1);
@@ -285,7 +285,7 @@ test('stores each clinic connection in a clinic-scoped encrypted HttpOnly cookie
   const status = await runWithRequestContext(context.req, () => getTenantSupabaseStatus(TENANT_A));
   assert.equal(status.configured, true);
   assert.equal(status.schemaVersion, 3);
-  assert.equal(requests.length, 1);
+  assert.equal(requests.length, 2);
 });
 
 function makeLegacyV1ConnectionCookie(tenantId: string): string {
