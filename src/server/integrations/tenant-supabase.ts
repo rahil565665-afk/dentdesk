@@ -16,6 +16,7 @@ type TenantConnection = {
   verifiedAt: string;
 };
 type CachedClient = { cookieFingerprint: string; client: SupabaseClient; connection: TenantConnection };
+type RequestWithTenantCookies = Request & { cookies?: Record<string, string> };
 
 const clients = new Map<string, CachedClient>();
 const SECRET_INTEGRATION_PROVIDERS = new Set(['gemini', 'cartesia', 'calcom', 'twilio']);
@@ -400,7 +401,8 @@ export async function connectTenantSupabase(
     maxAge: COOKIE_MAX_AGE_MS,
   });
   // Make the newly issued connection available to other operations in this request.
-  req.cookies = { ...(req.cookies ?? {}), [name]: cookieValue };
+  const requestWithCookies = req as RequestWithTenantCookies;
+  requestWithCookies.cookies = { ...(requestWithCookies.cookies ?? {}), [name]: cookieValue };
   const client = createServerSupabaseClient(url, secretKey);
   clients.set(tenantId, {
     cookieFingerprint: createHash('sha256').update(cookieValue).digest('hex'),
@@ -417,7 +419,8 @@ export async function connectTenantSupabase(
 }
 
 export function getTenantSupabaseConnectionCookie(tenantId: string): string {
-  const cookieValue = currentRequest()?.cookies?.[tenantConnectionCookieName(tenantId)];
+  const requestWithCookies = currentRequest() as RequestWithTenantCookies | undefined;
+  const cookieValue = requestWithCookies?.cookies?.[tenantConnectionCookieName(tenantId)];
   if (!cookieValue || typeof cookieValue !== 'string') {
     throw new HttpError(409, 'Connect this clinic’s own Supabase project before starting a voice session.');
   }
@@ -428,7 +431,8 @@ export function getTenantSupabaseConnectionCookie(tenantId: string): string {
 
 export async function getTenantSupabase(tenantId: string): Promise<SupabaseClient> {
   const req = currentRequest();
-  const cookieValue = req?.cookies?.[tenantConnectionCookieName(tenantId)];
+  const requestWithCookies = currentRequest() as RequestWithTenantCookies | undefined;
+  const cookieValue = requestWithCookies?.cookies?.[tenantConnectionCookieName(tenantId)];
   if (!cookieValue || typeof cookieValue !== 'string') {
     throw new HttpError(409, 'Connect this firm’s own Supabase project in Provider Connections before using this workspace.');
   }
@@ -449,7 +453,8 @@ export async function getTenantSupabaseStatus(tenantId: string): Promise<{
   lastVerifiedAt?: string;
 }> {
   const req = currentRequest();
-  const cookieValue = req?.cookies?.[tenantConnectionCookieName(tenantId)];
+  const requestWithCookies = currentRequest() as RequestWithTenantCookies | undefined;
+  const cookieValue = requestWithCookies?.cookies?.[tenantConnectionCookieName(tenantId)];
   if (!cookieValue || typeof cookieValue !== 'string') return { configured: false };
   const connection = decryptConnection(tenantId, cookieValue);
   const result = await (await getTenantSupabase(tenantId))
@@ -471,13 +476,17 @@ export async function getTenantSupabaseStatus(tenantId: string): Promise<{
 
 export function disconnectTenantSupabase(tenantId: string, req: Request, res: Response): void {
   const name = tenantConnectionCookieName(tenantId);
-  res.clearCookie(name, {
+  const responseWithClearCookie = res as unknown as {
+    clearCookie(cookieName: string, options: { httpOnly: boolean; secure: boolean; sameSite: 'lax'; path: string }): unknown;
+  };
+  responseWithClearCookie.clearCookie(name, {
     httpOnly: true,
     secure: secureRequest(req),
     sameSite: 'lax',
     path: tenantConnectionCookiePath(tenantId),
   });
-  if (req.cookies) delete req.cookies[name];
+  const requestWithCookies = req as RequestWithTenantCookies;
+  if (requestWithCookies.cookies) delete requestWithCookies.cookies[name];
   clients.delete(tenantId);
 }
 
