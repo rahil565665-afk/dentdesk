@@ -23,7 +23,7 @@ When you create a new receptionist, the server checks the selected project's mig
 
 A project secret/service-role key is sufficient for normal server-side table access, but it cannot invoke Supabase's Management API to run DDL. For a project that has not been provisioned, provide a **Supabase Management API token** with `database_migrations_read` and `database_migrations_write` permissions for that project. The token is used only for the provisioning request; it is not stored in the browser directory, clinic database, cookie, or Python voice runtime. The token is supplied separately for each firm in the Add Law Firm form and is never stored or configured as a shared environment variable.
 
-If the project already has schema version 2, the Management API token is not needed. If setup stops after the first migration, retrying checks migration history and applies only the missing migration. Never run these migrations in a shared platform database.
+If the project already has schema version 2, the Management API token is not needed. If setup stops after the first migration, retrying checks migration history and applies only the missing migration. Never run these migrations in a shared platform database. New-firm onboarding checks for an existing `dentdesk_firm` workspace, then assigns a fresh tenant ID; it does not attempt to adopt legacy call or appointment rows. Those historical rows are left untouched and are not visible to the new workspace. **Connect existing clinic** is a separate recovery path and requires the operational records in that project to identify exactly one legacy tenant ID.
 
 ### Where clinic connections are kept
 
