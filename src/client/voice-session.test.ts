@@ -25,3 +25,19 @@ test('preserves fatality while sanitizing unknown transport errors', () => {
   assert.equal(result.fatal, true);
   assert.doesNotMatch(result.message, /secret-token/);
 });
+
+test('shows the backend voice-token rejection reason instead of hiding it', () => {
+  assert.equal(
+    getVoiceAuthorizationError(409, { error: 'This firm’s Supabase schema is version 2. Upgrade it to v3.' }),
+    'This firm’s Supabase schema is version 2. Upgrade it to v3.',
+  );
+});
+
+test('gives a useful session-expired fallback when an authorization response is not JSON', () => {
+  assert.match(getVoiceAuthorizationError(401, null), /sign-in has expired/i);
+});
+
+test('does not expose arbitrary response objects as voice authorization errors', () => {
+  assert.match(getVoiceAuthorizationError(503, { detail: 'private diagnostic payload' }), /HTTP 503/);
+  assert.doesNotMatch(getVoiceAuthorizationError(503, { detail: 'private diagnostic payload' }), /private diagnostic payload/);
+});
