@@ -5,6 +5,14 @@
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 
 
+/* Dedicated first step for per-firm database provisioning credentials. */
+.database-setup-section{margin:0 0 24px;padding:17px;border:1px solid #3c5c53;border-radius:9px;background:linear-gradient(145deg,#1a302e,#19272a)}
+.database-setup-section h3{font-size:14px;color:#e3ece8;margin:8px 0 4px;letter-spacing:-.2px}
+.database-setup-section>p{font-size:10px;line-height:1.65;color:#91a4a1;margin:0 0 12px}
+.database-setup-section .privacy-note{margin-top:12px}
+.database-setup-section .form-field small a{color:#91e0c5;text-decoration:underline;text-underline-offset:2px}
+.form-step-label{margin:2px 0 5px}
+
 /* Dialog sizing, scrolling and keyboard-accessible progress states. */
 .modal-backdrop{
   display:flex;

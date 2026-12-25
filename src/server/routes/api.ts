@@ -8,6 +8,7 @@ import { requirePlatformAdmin, requireTenantRole, requireUser } from '../auth/au
 import { assertTrustedOrigin, login, logout } from '../auth/passcode.js';
 import {
   createCompany,
+  deleteCompany,
   createCallLog,
   getCompany,
   getUsageSummary,
@@ -237,6 +238,8 @@ apiRouter.post('/tenants/connect-existing', asyncRoute(async (req, res) => {
 }));
 
 apiRouter.post('/tenants', asyncRoute(async (req, res) => {
+  // The request carries this firm's Supabase secret and a one-time Management API token.
+  res.setHeader('Cache-Control', 'no-store');
   await requirePlatformAdmin(req);
   const input = parseBody(createTenantSchema, req.body);
   const integration = input.integrations;
@@ -244,7 +247,8 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   const cartesiaApiKey = integration.cartesiaApiKey || process.env.CARTESIA_API_KEY?.trim() || '';
   const cartesiaVoiceId = integration.cartesiaVoiceId || process.env.CARTESIA_VOICE_ID?.trim() || '';
   const calcomApiKey = integration.calcomApiKey || process.env.CALCOM_API_KEY?.trim() || '';
-  const supabaseManagementToken = integration.supabaseManagementToken || process.env.SUPABASE_ACCESS_TOKEN?.trim() || '';
+  // Migration authority is always supplied per firm, never inherited from a shared Vercel env var.
+  const supabaseManagementToken = integration.supabaseManagementToken?.trim() ?? '';
   const voiceOutputMode = input.receptionist_config.voice_output_mode ?? 'cartesia';
   if (!geminiApiKey) throw new HttpError(400, 'A Gemini API key is required for conversation reasoning.');
   if (voiceOutputMode === 'cartesia' && (!cartesiaApiKey || !cartesiaVoiceId)) {
@@ -300,8 +304,10 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
     },
   };
 
+  let connectionEstablished = false;
   try {
     const supabase = await connectTenantSupabase(id, integration.supabaseUrl, integration.supabaseSecretKey, req, res);
+    connectionEstablished = true;
     const company = await createCompany({
       id,
       slug: input.slug,
@@ -340,7 +346,18 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.status(201).json({ tenant: { ...tenant, supabase: { configured: true, projectRef: supabase.projectRef, schemaVersion: supabase.schemaVersion, lastVerifiedAt: supabase.lastVerifiedAt } } });
   } catch (error) {
-    // Do not leave a browser connection behind when workspace setup fails.
+    // The project was proven empty before this random ID was issued. Remove any
+    // workspace/credential rows that may have committed before a later write failed.
+    if (connectionEstablished) {
+      try {
+        await deleteCompany(id);
+      } catch (cleanupError) {
+        console.error('[tenant-provisioning] rollback incomplete', {
+          tenantId: id,
+          errorType: cleanupError instanceof Error ? cleanupError.name : 'UnknownError',
+        });
+      }
+    }
     disconnectTenantSupabase(id, req, res);
     throw error;
   }

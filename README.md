@@ -21,7 +21,7 @@ When you create a new receptionist, the server checks the selected project's mig
 1. `supabase/tenant-migrations/0001_dentdesk_operational_schema.sql` — call logs, conversation metadata, appointments, and schema-version tracking.
 2. `supabase/tenant-migrations/0002_dentdesk_workspace_and_integrations.sql` — the firm's `dentdesk_firm` workspace, encrypted provider-integration table, and audit metadata.
 
-A project secret/service-role key is sufficient for normal server-side table access, but it cannot invoke Supabase's Management API to run DDL. For a project that has not been provisioned, provide a **Supabase Management API token** with `database_migrations_read` and `database_migrations_write` permissions for that project. The token is used only for the provisioning request; it is not stored in the browser directory, clinic database, cookie, or Python voice runtime. Alternatively, configure `SUPABASE_ACCESS_TOKEN` as a protected server-only Vercel environment variable so the Add Law Firm form does not need to collect it each time.
+A project secret/service-role key is sufficient for normal server-side table access, but it cannot invoke Supabase's Management API to run DDL. For a project that has not been provisioned, provide a **Supabase Management API token** with `database_migrations_read` and `database_migrations_write` permissions for that project. The token is used only for the provisioning request; it is not stored in the browser directory, clinic database, cookie, or Python voice runtime. The token is supplied separately for each firm in the Add Law Firm form and is never stored or configured as a shared environment variable.
 
 If the project already has schema version 2, the Management API token is not needed. If setup stops after the first migration, retrying checks migration history and applies only the missing migration. Never run these migrations in a shared platform database.
 
@@ -64,7 +64,6 @@ Required:
 - `APP_PUBLIC_URL` — exact HTTPS origin used by the dashboard and shared voice runtime.
 
 Optional server-side provisioning credential:
-- `SUPABASE_ACCESS_TOKEN` — project-scoped Supabase Management API token with `database_migrations_read` and `database_migrations_write`. Needed only to auto-provision a project that does not already have CounselDesk schema version 2. Keep it server-only; never use a `VITE_*` name or pass it to the voice runtime. A one-time token can instead be entered in the Add Law Firm form.
 
 Optional server-side defaults:
 - `GEMINI_API_KEY`

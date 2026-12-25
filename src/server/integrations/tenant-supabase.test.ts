@@ -11,6 +11,7 @@ import {
   saveTenantIntegrationSecret,
   getTenantIntegrationSecret,
 } from './tenant-supabase.js';
+import { deleteCompany } from './supabase.js';
 import { runWithRequestContext } from '../request-context.js';
 
 const TENANT_A = '00000000-0000-4000-8000-000000000001';
@@ -476,4 +477,41 @@ test('disconnect clears only the current clinic browser cookie and leaves its da
   assert.equal(context.clearCalls[0]!.name, `counseldesk_tenant_${TENANT_A}`);
   assert.equal(context.clearCalls[0]!.options.path, `/api/tenants/${TENANT_A}`);
   assert.equal((context.req.cookies as Record<string, string>)[`counseldesk_tenant_${TENANT_A}`], undefined);
+});
+
+test('rolls back the partially created firm row and encrypted provider secrets after onboarding fails', async () => {
+  configure();
+  const deleted: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+    if (url.includes('/rest/v1/dentdesk_schema_version')) return json([{ version: 2 }]);
+    if (method === 'DELETE' && url.includes('/dentdesk_tenant_integrations')) {
+      deleted.push('integrations');
+      assert.match(url, /provider=in\./);
+      return new Response(null, { status: 204 });
+    }
+    if (method === 'DELETE' && url.includes('/dentdesk_firm')) {
+      deleted.push('firm');
+      assert.ok(url.includes('id=eq.' + TENANT_A));
+      return new Response(null, { status: 204 });
+    }
+    throw new Error('Unexpected request: ' + method + ' ' + url);
+  }) as typeof fetch;
+
+  const context = requestContext(TENANT_A);
+  await runWithRequestContext(context.req, async () => {
+    await connectTenantSupabase(
+      TENANT_A,
+      'https://abcdefghijklmnopqrst.supabase.co',
+      'sb_secret_firm-test-key',
+      context.req,
+      context.res,
+    );
+    await deleteCompany(TENANT_A);
+    disconnectTenantSupabase(TENANT_A, context.req, context.res);
+  });
+
+  assert.deepEqual(deleted.sort(), ['firm', 'integrations']);
+  assert.equal(context.clearCalls.length, 1);
 });
