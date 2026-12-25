@@ -158,6 +158,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         }
         self.assertIn("/", http_paths)
         self.assertIn("/health", http_paths)
+        self.assertIn("/api/voice", http_paths)
+        self.assertIn("/api/voice/health", http_paths)
 
 
 if __name__ == "__main__":
