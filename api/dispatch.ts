@@ -2,10 +2,10 @@ import type {} from '../src/server/express.js';
 /// <reference path="../src/server/express.d.ts" />
 import type { IncomingHttpHeaders } from 'node:http';
 import type { Request, Response } from 'express';
+import { app } from '../src/server/app.js';
 
 type DispatchRequest = Request & { url?: string; headers: IncomingHttpHeaders };
 type DispatchResponse = Response & { statusCode: number };
-import { app } from '../src/server/app.js';
 
 /**
  * Vercel rewrites API URLs to this fixed function and provides the original
