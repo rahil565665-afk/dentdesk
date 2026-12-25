@@ -31,6 +31,7 @@ import {
   getTenantSupabase,
   getTenantSupabaseConnectionCookie,
   getTenantIntegrationSecret,
+  isVoiceDatabaseSchemaReady,
   saveTenantIntegrationSecret,
 } from '../integrations/tenant-supabase.js';
 import { calcomIntegrationStatus, cartesiaIntegrationStatus, type ProviderIntegrationStatus } from '../integrations/provider-status.js';
@@ -587,7 +588,17 @@ apiRouter.get('/tenants/:tenantId/deployment-status', asyncRoute(async (req, res
   const geminiReady = Boolean(gemini?.apiKey || process.env.GEMINI_API_KEY);
   const cartesiaReady = mode !== 'cartesia'
     || Boolean((cartesia?.apiKey || process.env.CARTESIA_API_KEY) && typeof cartesiaVoiceId === 'string' && cartesiaVoiceId.trim());
-  const runtimeReady = Boolean(tenantSupabase.configured && geminiReady && cartesiaReady);
+  const databaseReady = Boolean(tenantSupabase.configured && isVoiceDatabaseSchemaReady(tenantSupabase.schemaVersion));
+  const runtimeReady = Boolean(databaseReady && geminiReady && cartesiaReady);
+  const readinessMessage = !tenantSupabase.configured
+    ? 'Connect this firm’s own Supabase project before starting voice.'
+    : !databaseReady
+      ? `This firm’s Supabase schema is version ${tenantSupabase.schemaVersion ?? 'unknown'}. Upgrade it to v3 in Provider Connections before starting voice so call logs and consultation records can be saved reliably.`
+      : !geminiReady
+        ? 'Configure the firm’s Gemini API key before starting voice.'
+        : !cartesiaReady
+          ? 'Configure the firm’s Cartesia API key and voice ID before starting voice.'
+          : 'This firm is configured to use the shared Vercel voice runtime.';
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     runtimeAvailable: true,
@@ -595,9 +606,7 @@ apiRouter.get('/tenants/:tenantId/deployment-status', asyncRoute(async (req, res
     status: runtimeReady ? 'ready' : 'configuration_required',
     runtime: 'vercel',
     tenant: company,
-    message: runtimeReady
-      ? 'This firm is configured to use the shared Vercel voice runtime.'
-      : 'The shared Vercel runtime is deployed. Complete this firm’s database and selected voice-provider configuration to start a session.',
+    message: readinessMessage,
   });
 }));
 
@@ -609,10 +618,17 @@ apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => 
   if (!company.is_active) throw new HttpError(409, 'This firm is inactive.');
   const receptionist = company.receptionist_config ?? {};
   const voiceOutputMode = receptionist.voice_output_mode === 'cartesia' ? 'cartesia' : 'native';
-  const [gemini, cartesia] = await Promise.all([
+  const [tenantSupabase, gemini, cartesia] = await Promise.all([
+    getTenantSupabaseStatus(id),
     getTenantIntegrationSecret(id, 'gemini'),
     getTenantIntegrationSecret(id, 'cartesia'),
   ]);
+  if (!tenantSupabase.configured) {
+    throw new HttpError(409, 'Connect this firm’s own Supabase project before starting voice.');
+  }
+  if (!isVoiceDatabaseSchemaReady(tenantSupabase.schemaVersion)) {
+    throw new HttpError(409, `This firm’s Supabase schema is version ${tenantSupabase.schemaVersion ?? 'unknown'}. Upgrade it to v3 in Provider Connections using the one-time Supabase Management API token with database_migrations_read and database_migrations_write permissions. No voice session will start until call logging is compatible.`);
+  }
   if (!gemini?.apiKey && !process.env.GEMINI_API_KEY) {
     throw new HttpError(409, 'Configure the Gemini API key before starting the voice assistant.');
   }

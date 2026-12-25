@@ -36,6 +36,14 @@ const SECRET_INTEGRATION_PROVIDERS = new Set(['gemini', 'cartesia', 'calcom', 't
 const COOKIE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+export const VOICE_REQUIRED_SCHEMA_VERSION = 3;
+
+export function isVoiceDatabaseSchemaReady(schemaVersion: number | undefined): boolean {
+  return typeof schemaVersion === 'number'
+    && Number.isInteger(schemaVersion)
+    && schemaVersion >= VOICE_REQUIRED_SCHEMA_VERSION;
+}
+
 export function tenantConnectionCookieName(tenantId: string): string {
   if (!UUID_RE.test(tenantId)) throw new HttpError(400, 'Firm identifier is invalid.');
   return `counseldesk_tenant_${tenantId.toLowerCase()}`;

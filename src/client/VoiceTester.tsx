@@ -45,6 +45,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const startingRef = useRef(false);
   const transcriptRef = useRef<HTMLDivElement | null>(null);
   const userDraftRef = useRef(false);
+  const lastUserEventRef = useRef<{ text: string; final: boolean; timestamp: string; receivedAt: number } | null>(null);
   const outputSegmentRef = useRef<number | string | null>(null);
   const endCallTimerRef = useRef<number | null>(null);
   const turnResponseTimerRef = useRef<number | null>(null);
@@ -66,6 +67,33 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   }, []);
 
   function appendTranscript(item: Transcript) { setTranscript((rows) => [...rows, item]); }
+
+  function handleUserTranscript(data: { text: string; final: boolean; timestamp?: string }) {
+    const text = data.text?.trim() ?? '';
+    if (!text) return;
+    const timestamp = data.timestamp ?? '';
+    const now = Date.now();
+    const previous = lastUserEventRef.current;
+    if (previous && previous.text === text && previous.final === data.final
+      && ((timestamp && previous.timestamp === timestamp) || now - previous.receivedAt < 250)) return;
+    lastUserEventRef.current = { text, final: data.final, timestamp, receivedAt: now };
+    if (data.final) {
+      clearTurnResponseTimer();
+      turnResponseTimerRef.current = window.setTimeout(() => {
+        turnResponseTimerRef.current = null;
+        if (!clientRef.current) return;
+        setError('The assistant did not respond within 35 seconds. You can try speaking again; check the firm’s Gemini and Cartesia connections if this continues.');
+        setStatus('listening');
+      }, TURN_RESPONSE_TIMEOUT_MS);
+    }
+    const replaceDraft = userDraftRef.current;
+    userDraftRef.current = !data.final;
+    setTranscript((rows) => {
+      const last = rows[rows.length - 1];
+      if (replaceDraft && last?.role === 'user') return [...rows.slice(0, -1), { role: 'user', text }];
+      return [...rows, { role: 'user', text }];
+    });
+  }
 
   function clearTurnResponseTimer() {
     if (turnResponseTimerRef.current !== null) window.clearTimeout(turnResponseTimerRef.current);
@@ -109,7 +137,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   async function start() {
     if (startingRef.current || clientRef.current) return;
     setError(''); setTranscript([]); setElapsed(0); setPending(null); setStatus('connecting');
-    userDraftRef.current = false; outputSegmentRef.current = null;
+    userDraftRef.current = false; lastUserEventRef.current = null; outputSegmentRef.current = null;
     if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
     endCallTimerRef.current = null;
     if (!tenant.agentUrl?.trim()) {
@@ -174,7 +202,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             clearTurnResponseTimer();
             setStatus((current) => current === 'error' ? 'error' : 'disconnected');
             if (shouldReportUnexpectedDisconnect(wasIntentionalEnd, runController.signal.aborted, sessionFailed)) {
-              setError('The voice connection ended unexpectedly. Vercel Hobby allows a maximum of five minutes per function session; shorter disconnects can also be caused by network or provider issues. Start a new test session to continue.');
+              setError('The voice connection ended unexpectedly. This can be caused by microphone permissions, a provider outage, the firm database connection, or network instability. Check the connection status and start a new session.');
             }
           },
           onBotReady: () => { clearTurnResponseTimer(); setError(''); setStatus('listening'); },
@@ -197,24 +225,16 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               setStatus('listening');
             }
           },
-          onUserInput: (data) => {
-            if (!data.text?.trim()) return;
-            if (data.final) {
-              clearTurnResponseTimer();
-              turnResponseTimerRef.current = window.setTimeout(() => {
-                turnResponseTimerRef.current = null;
-                if (clientRef.current !== client) return;
-                setError('The assistant did not respond within 35 seconds. You can try speaking again; check the firm’s Gemini and Cartesia connections if this continues.');
-                setStatus('listening');
-              }, TURN_RESPONSE_TIMEOUT_MS);
+          // The server emits both modern user-input and the deprecated transcript event.
+          // Handle both with de-duplication so the caller's text stays visible across versions.
+          onUserInput: (data) => handleUserTranscript(data),
+          onUserTranscript: (data) => handleUserTranscript(data),
+          onDeviceError: (deviceError) => {
+            if (deviceError.devices?.includes('mic')) {
+              sessionFailed = true;
+              setError(deviceError.message || 'Microphone access failed. Allow microphone permission in your browser, select a working microphone, and restart the test.');
+              setStatus('error');
             }
-            const replaceDraft = userDraftRef.current;
-            userDraftRef.current = !data.final;
-            setTranscript((rows) => {
-              const last = rows[rows.length - 1];
-              if (replaceDraft && last?.role === 'user') return [...rows.slice(0, -1), { role: 'user', text: data.text }];
-              return [...rows, { role: 'user', text: data.text }];
-            });
           },
           onBotOutput: (data) => {
             if (!data.text?.trim()) return;
@@ -261,6 +281,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               calendarBooked?: unknown;
               dashboardSaved?: unknown;
             };
+            if (message.type === 'repair.transcription.empty') {
+              clearTurnResponseTimer();
+              setStatus('listening');
+              const feedback = 'I couldn’t make out clear speech. Please repeat after the receptionist finishes speaking; headphones can help prevent speaker echo.';
+              setError(feedback);
+              appendTranscript({ role: 'system', text: feedback });
+            }
             if (message.type === 'repair.approval.request' && typeof message.approvalId === 'string' && typeof message.operation === 'string' && message.summary && typeof message.summary === 'object') {
               const details = message.summary as Record<string, unknown>;
               const readable = Object.entries(details).map(([key, value]) => `${key.replaceAll(/([A-Z])/g, ' $1').replaceAll('_', ' ')}: ${String(value)}`).join('\n');
