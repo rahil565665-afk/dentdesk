@@ -783,7 +783,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
         stt = GeminiSTTService(
             api_key=gemini_key,
             settings=GeminiSTTService.Settings(
-                model=os.getenv("GEMINI_STT_MODEL", "gemini-3.5-transcribe-live"),
+                model=os.getenv("GEMINI_STT_MODEL", "gemini-transcribe-live-1"),
                 languages=[Language.EN_US],
                 mode="VERBATIM",
                 adaptation_phrases=[
