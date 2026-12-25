@@ -179,6 +179,38 @@ test('uses migration history to avoid rerunning the first migration when retryin
   assert.deepEqual(posts, ['202612250002_dentdesk_workspace_and_integrations']);
 });
 
+test('reapplies the idempotent first migration when version marker exists but migration history is empty', async () => {
+  configure();
+  let currentVersion = 1;
+  const posts: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+    if (url.includes('/rest/v1/dentdesk_schema_version')) {
+      return json([{ version: currentVersion }]);
+    }
+    if (url.endsWith('/database/migrations') && method === 'GET') return json([]);
+    if (url.endsWith('/database/migrations') && method === 'POST') {
+      const payload = JSON.parse(String(init?.body)) as { name: string };
+      posts.push(payload.name);
+      currentVersion += 1;
+      return json({ version: String(currentVersion), name: payload.name }, 201);
+    }
+    throw new Error(`Unexpected request: ${method} ${url}`);
+  }) as typeof fetch;
+
+  const result = await applyTenantMigrations(
+    'https://abcdefghijklmnopqrst.supabase.co',
+    'sb_secret_firm-test-key',
+    'sbp_test_management_token',
+  );
+  assert.equal(result.schemaVersion, 3);
+  assert.deepEqual(posts, [
+    '202612250001_dentdesk_operational_schema',
+    '202612250002_dentdesk_workspace_and_integrations',
+  ]);
+});
+
 test('stores each clinic connection in a clinic-scoped encrypted HttpOnly cookie', async () => {
   configure();
   const requests: Array<{ url: string; headers: Headers }> = [];
@@ -218,6 +250,33 @@ test('stores each clinic connection in a clinic-scoped encrypted HttpOnly cookie
   assert.equal(savedCookie.value.includes('abcdefghijklmnopqrst'), false);
   assert.equal(savedCookie.value.includes('sb_secret_firm-test-key'), false);
   assert.equal(requests.length, 1);
+});
+
+test('verifies legacy service_role JWT keys with both apikey and Authorization headers', async () => {
+  configure();
+  const legacyServiceRoleKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.signature';
+  let checkedHeaders: Headers | null = null;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    assert.ok(url.startsWith('https://abcdefghijklmnopqrst.supabase.co/rest/v1/dentdesk_schema_version'));
+    checkedHeaders = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    return json([{ version: 2 }]);
+  }) as typeof fetch;
+
+  const context = requestContext(TENANT_A);
+  await runWithRequestContext(context.req, () =>
+    connectTenantSupabase(
+      TENANT_A,
+      'https://abcdefghijklmnopqrst.supabase.co',
+      legacyServiceRoleKey,
+      context.req,
+      context.res,
+    ),
+  );
+
+  assert.ok(checkedHeaders);
+  assert.equal(checkedHeaders.get('apikey'), legacyServiceRoleKey);
+  assert.equal(checkedHeaders.get('authorization'), `Bearer ${legacyServiceRoleKey}`);
 });
 
 test('discovers exactly one existing clinic from the Supabase project that is connected', async () => {
