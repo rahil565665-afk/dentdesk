@@ -95,6 +95,22 @@ class CalComAvailabilityTests(unittest.TestCase):
         self.assertEqual(captured["body"]["lengthInMinutes"], 45)
         self.assertEqual(result["uid"], "booking-123")
 
+    def test_create_booking_rejects_invalid_duration_before_provider_request(self):
+        async def fail_if_called(*args, **kwargs):
+            raise AssertionError("Invalid duration must be rejected before calling Cal.com")
+
+        self.client._request = fail_if_called
+        for value in (0, -1, 1441, True, 1.5):
+            with self.subTest(length_in_minutes=value):
+                with self.assertRaises(CalComError):
+                    asyncio.run(self.client.create_booking(
+                        name="Client",
+                        email="client@example.com",
+                        start=datetime(2026, 6, 1, 13, tzinfo=timezone.utc),
+                        time_zone="America/New_York",
+                        length_in_minutes=value,
+                    ))
+
     def test_reschedule_uses_normal_v2_endpoint_and_request_body(self):
         captured = {}
 
