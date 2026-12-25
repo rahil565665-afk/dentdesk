@@ -1,5 +1,3 @@
-import type {} from '../src/server/express.js';
-/// <reference path="../src/server/express.d.ts" />
 import type { Request, Response } from 'express';
 import { app } from '../src/server/app.js';
 
