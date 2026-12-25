@@ -30,6 +30,7 @@ from pipecat.services.google.gemini_live.stt import GeminiSTTService
 from pipecat.services.google.llm import GoogleLLMService
 from pipecat.services.google.tts import GeminiTTSService
 from pipecat.services.llm_service import FunctionCallParams
+from pipecat.transcriptions.language import Language
 from pipecat.transports.websocket.fastapi import (
     FastAPIWebsocketParams,
     FastAPIWebsocketTransport,
@@ -551,6 +552,7 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                     logged = False
             await worker.rtvi.send_server_message({
                 "type": "repair.booking.result",
+                "operation": "book",
                 "calendarBooked": True,
                 "dashboardSaved": logged,
             })
@@ -624,9 +626,17 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
                     })
                 except ValueError:
                     logged = False
+            await worker.rtvi.send_server_message({
+                "type": "repair.booking.result",
+                "operation": "reschedule",
+                "calendarBooked": True,
+                "dashboardSaved": logged,
+            })
             await params.result_callback({
                 "ok": True,
                 "booking": result,
+                "calendarBooked": True,
+                "dashboardSaved": logged,
                 "dashboardNote": None if logged else "The reschedule succeeded in Cal.com, but its dashboard metadata could not be saved.",
             })
         except (ValueError, CalComError) as exc:
@@ -649,9 +659,17 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
             await require_cal().require_attendee_identity(uid, email)
             result = await require_cal().cancel_booking(uid, reason=reason)
             logged = await update_appointment(uid, "cancelled")
+            await worker.rtvi.send_server_message({
+                "type": "repair.booking.result",
+                "operation": "cancel",
+                "calendarBooked": True,
+                "dashboardSaved": logged,
+            })
             await params.result_callback({
                 "ok": True,
                 "booking": result,
+                "calendarBooked": True,
+                "dashboardSaved": logged,
                 "dashboardNote": None if logged else "The cancellation succeeded in Cal.com; no matching dashboard consultation record was updated.",
             })
         except (ValueError, CalComError) as exc:
@@ -762,7 +780,9 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
         stt = GeminiSTTService(
             api_key=gemini_key,
             settings=GeminiSTTService.Settings(
-                model=os.getenv("GEMINI_STT_MODEL", "gemini-transcribe-live-1"),
+                model=os.getenv("GEMINI_STT_MODEL", "gemini-3.5-transcribe-live"),
+                languages=[Language.EN_US],
+                mode="VERBATIM",
                 adaptation_phrases=[
                     "CounselDesk", "law firm", "attorney", "lawyer", "legal matter", "court date",
                     "filing deadline", "jurisdiction", "consultation", "conflict check",
@@ -775,9 +795,8 @@ async def _run_session(websocket: WebSocket, call_log_id: str | None, call_log_s
     llm = GoogleLLMService(
         api_key=gemini_key,
         settings=GoogleLLMService.Settings(
-            model=os.getenv("GEMINI_TEXT_MODEL", "gemini-2.5-flash"),
+            model=os.getenv("GEMINI_TEXT_MODEL", "gemini-3.8-flash"),
             system_instruction=system_instruction,
-            temperature=0.3,
         ),
     )
     if mode == "native":
