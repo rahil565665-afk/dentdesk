@@ -255,11 +255,14 @@ test('stores each clinic connection in a clinic-scoped encrypted HttpOnly cookie
 test('verifies legacy service_role JWT keys with both apikey and Authorization headers', async () => {
   configure();
   const legacyServiceRoleKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.signature';
-  let checkedHeaders: Headers | null = null;
+  let apikeyHeader = '';
+  let authorizationHeader = '';
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     assert.ok(url.startsWith('https://abcdefghijklmnopqrst.supabase.co/rest/v1/dentdesk_schema_version'));
-    checkedHeaders = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    apikeyHeader = headers.get('apikey') ?? '';
+    authorizationHeader = headers.get('authorization') ?? '';
     return json([{ version: 2 }]);
   }) as typeof fetch;
 
@@ -274,9 +277,8 @@ test('verifies legacy service_role JWT keys with both apikey and Authorization h
     ),
   );
 
-  assert.ok(checkedHeaders);
-  assert.equal(checkedHeaders.get('apikey'), legacyServiceRoleKey);
-  assert.equal(checkedHeaders.get('authorization'), `Bearer ${legacyServiceRoleKey}`);
+  assert.equal(apikeyHeader, legacyServiceRoleKey);
+  assert.equal(authorizationHeader, `Bearer ${legacyServiceRoleKey}`);
 });
 
 test('discovers exactly one existing clinic from the Supabase project that is connected', async () => {
