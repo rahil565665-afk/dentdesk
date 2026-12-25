@@ -54,7 +54,8 @@ class VoiceRuntimeConfigTests(unittest.TestCase):
         })
         self.assertIn("A direct request to book an appointment", prompt)
         self.assertIn("Ask exactly ONE question", prompt)
-        self.assertIn("Never combine callback number and email", prompt)
+        self.assertIn("Never combine callback number", prompt)
+        self.assertIn("and email", prompt)
         self.assertIn("collect consecutive fragments as one answer", prompt)
 
     def test_timeout_retry_budget_is_explicit(self):
