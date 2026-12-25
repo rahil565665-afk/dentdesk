@@ -140,8 +140,10 @@ def _valid_origin(websocket: WebSocket) -> bool:
 
 @APP.get("/")
 @APP.get("/health")
+@APP.get("/api/voice")
+@APP.get("/api/voice/health")
 async def health() -> dict[str, str]:
-    """Health endpoint at the Vercel function root and local /health path."""
+    """Health endpoint at both the function root and explicit Vercel route paths."""
     return {"status": "ok", "runtime": "vercel"}
 
 
