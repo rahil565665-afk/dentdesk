@@ -1,6 +1,10 @@
 import type {} from '../src/server/express.js';
 /// <reference path="../src/server/express.d.ts" />
+import type { IncomingHttpHeaders } from 'node:http';
 import type { Request, Response } from 'express';
+
+type DispatchRequest = Request & { url?: string; headers: IncomingHttpHeaders };
+type DispatchResponse = Response & { statusCode: number };
 import { app } from '../src/server/app.js';
 
 /**
@@ -9,12 +13,13 @@ import { app } from '../src/server/app.js';
  * handing the request to Express so the existing router sees the same paths
  * locally and on Vercel.
  */
-export default function dispatchApiRequest(req: Request, res: Response): void {
+export default function dispatchApiRequest(req: DispatchRequest, res: DispatchResponse): void {
   const rewrittenUrl = new URL(req.url ?? '/api/dispatch', `https://${req.headers.host || 'localhost'}`);
   const routeValue = rewrittenUrl.searchParams.get('__vercel_route');
 
   if (!routeValue) {
-    res.status(400).json({ error: 'Missing API route provided by the deployment router.' });
+    res.statusCode = 400;
+    res.json({ error: 'Missing API route provided by the deployment router.' });
     return;
   }
 
@@ -35,7 +40,8 @@ export default function dispatchApiRequest(req: Request, res: Response): void {
       !/^[A-Za-z0-9._~-]+$/.test(segment)
     )
   ) {
-    res.status(400).json({ error: 'Invalid API route.' });
+    res.statusCode = 400;
+    res.json({ error: 'Invalid API route.' });
     return;
   }
 
