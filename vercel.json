@@ -32,10 +32,10 @@
   ],
   "functions": {
     "api/dispatch.ts": {
-      "maxDuration": 60
+      "maxDuration": 300
     },
     "api/[...path].ts": {
-      "maxDuration": 60
+      "maxDuration": 300
     },
     "api/voice.py": {
       "maxDuration": 300
