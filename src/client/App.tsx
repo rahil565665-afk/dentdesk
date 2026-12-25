@@ -128,7 +128,7 @@ export function App() {
   async function createTenant(input: {
     name: string; slug: string; timezone: string;
     receptionist_config: { firm_name: string; practice_areas: string[]; jurisdictions: string[]; greeting: string; knowledge_base: string; voice_output_mode: 'native' | 'cartesia'; working_hours: Record<string, { enabled: boolean; start: string; end: string }> };
-    integrations: { geminiApiKey: string; cartesiaApiKey: string; cartesiaVoiceId: string; calcomApiKey: string; calcomEventTypeId: number | null; calcomEventTypeSlug: string; calcomUsername: string; calcomTeamSlug: string; supabaseUrl: string; supabaseSecretKey: string };
+    integrations: { geminiApiKey: string; cartesiaApiKey: string; cartesiaVoiceId: string; calcomApiKey: string; calcomEventTypeId: number | null; calcomEventTypeSlug: string; calcomUsername: string; calcomTeamSlug: string; supabaseUrl: string; supabaseSecretKey: string; supabaseManagementToken: string };
   }) {
     const created = await api.createTenant(input);
     setTenants((current) => [created, ...current]);
@@ -181,11 +181,11 @@ export function App() {
         {!active && user.isPlatformAdmin && tenantsLoading && <div className="workspace-loading"><span className="spinner" /><span>Loading law firm workspaces…</span></div>}
         {!active && user.isPlatformAdmin && !tenantsLoading && tenantsLoadFailed && <div className="empty-state"><div className="empty-icon"><Activity size={22} /></div><h2>Could not load law firm workspaces</h2><p>Your session is active, but the firm list could not be retrieved. Check your connection and retry.</p><button className="button secondary" onClick={() => void load(false, true)}>Retry loading firms</button></div>}
         {!active && user.isPlatformAdmin && !tenantsLoading && !tenantsLoadFailed && <div className="empty-state"><div className="empty-icon"><Scale size={22} /></div><h2>Create your first firm intake assistant</h2><p>Each firm's assistant runs inside the same Vercel deployment. Creating a firm adds configuration, not another deployment.</p><div className="modal-actions"><button className="button primary" onClick={() => setShowConnectExisting(true)}>Connect existing clinic</button><button className="button secondary" onClick={() => setShowCreate(true)}><Plus size={16} /> Add new clinic</button></div></div>}
-        {active && page === 'overview' && <Overview tenant={active} go={setPage} />}
-        {active && page === 'voice' && voiceTenant && <React.Suspense fallback={<div className="loading-screen"><div className="spinner" /><span>Loading voice test tools</span></div>}><VoiceTester tenant={voiceTenant} /></React.Suspense>}
-        {active && page === 'firm' && <FirmSetup tenant={active} onUpdate={(next) => setTenants((items) => items.map((item) => item.id === next.id ? next : item))} />}
-        {active && page === 'integrations' && <Integrations tenant={active} />}
-        {active && page === 'calls' && <CallActivity tenant={active} />}
+        {active && page === 'overview' && <Overview key={active.id} tenant={active} go={setPage} />}
+        {active && page === 'voice' && voiceTenant && <React.Suspense fallback={<div className="loading-screen"><div className="spinner" /><span>Loading voice test tools</span></div>}><VoiceTester key={active.id} tenant={voiceTenant} /></React.Suspense>}
+        {active && page === 'firm' && <FirmSetup key={active.id} tenant={active} onUpdate={(next) => setTenants((items) => items.map((item) => item.id === next.id ? next : item))} />}
+        {active && page === 'integrations' && <Integrations key={active.id} tenant={active} />}
+        {active && page === 'calls' && <CallActivity key={active.id} tenant={active} />}
       </div>
     </main>
     {showConnectExisting && <ConnectExistingClinicModal
@@ -523,6 +523,7 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
       calcomTeamSlug: string;
       supabaseUrl: string;
       supabaseSecretKey: string;
+      supabaseManagementToken: string;
     };
   }) => Promise<Company>;
   onOpenFirm: () => void;
@@ -546,6 +547,7 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
   const [calcomTeamSlug, setCalcomTeamSlug] = useState('');
   const [supabaseUrl, setSupabaseUrl] = useState('');
   const [supabaseSecretKey, setSupabaseSecretKey] = useState('');
+  const [supabaseManagementToken, setSupabaseManagementToken] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [createdTenant, setCreatedTenant] = useState<Company | null>(null);
@@ -652,12 +654,14 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
           calcomTeamSlug: calcomTeamSlug.trim(),
           supabaseUrl: supabaseUrl.trim(),
           supabaseSecretKey,
+          supabaseManagementToken: supabaseManagementToken.trim(),
         },
       });
       if (mountedRef.current) {
+        setSupabaseManagementToken('');
         setCreatedTenant(created);
         setBuildState('live');
-        setBuildStatus('The firm settings are saved. Its voice agent uses the shared Vercel runtime; no separate deployment was created.');
+        setBuildStatus('The firm database was provisioned, both schema migrations were verified, and the receptionist settings were saved. Its voice agent uses the shared Vercel runtime; no separate deployment was created.');
       }
     } catch (cause) {
       if (mountedRef.current) setError(cause instanceof Error ? cause.message : 'Could not create the firm intake assistant. Check the details and try again.');
@@ -693,9 +697,10 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
           <WorkingHoursEditor value={workingHours} onChange={setWorkingHours} />
           <div className="privacy-note legal-intake-note"><Scale size={16} /><span>This is an intake and scheduling assistant, not a lawyer. It must not provide legal advice or promise representation. Do not share confidential matter details until the firm confirms its conflict check and engagement process.</span></div>
           <div className="eyebrow">REQUIRED FIRM DATABASE</div>
-          <div className="privacy-note"><ShieldCheck size={16} /><span>Each firm must use its own Supabase project. Before continuing, run <a href="https://github.com/rahil565665-afk/dentdesk/blob/main/supabase/tenant-migrations/0001_dentdesk_operational_schema.sql" target="_blank" rel="noreferrer">migration 0001 (operational tables)</a> and <a href="https://github.com/rahil565665-afk/dentdesk/blob/main/supabase/tenant-migrations/0002_dentdesk_workspace_and_integrations.sql" target="_blank" rel="noreferrer">migration 0002 (clinic workspace and integrations)</a> in that project’s SQL Editor. No shared Supabase project is used.</span></div>
+          <div className="privacy-note"><ShieldCheck size={16} /><span>Each firm uses its own Supabase project. CounselDesk will create its operational tables, workspace, and encrypted-integration tables automatically. To install the schema, provide a Supabase Management API token with <code>database_migrations_read</code> and <code>database_migrations_write</code> access to this project. The token is used only for this request and is never saved. No shared Supabase project is used.</span></div>
           <label className="form-field"><span>Supabase project URL</span><input required type="url" value={supabaseUrl} onChange={(event) => setSupabaseUrl(event.target.value)} placeholder="https://your-project-ref.supabase.co" /></label>
           {secretField('Supabase secret key (backend-only)', supabaseSecretKey, setSupabaseSecretKey, true)}
+          <label className="form-field"><span>Supabase Management API token (one-time schema setup)</span><input type="password" autoComplete="new-password" value={supabaseManagementToken} onChange={(event) => setSupabaseManagementToken(event.target.value)} placeholder="sbp_… (database migrations read + write)" /><small>Required only when this project does not already have the CounselDesk schema. Create a scoped token in Supabase Account Settings → Access Tokens. The token is not stored in the firm database or browser directory.</small></label>
           <div className="eyebrow">VOICE PROVIDERS</div>
           <div className="privacy-note"><ShieldCheck size={16} /><span>Gemini always handles conversation reasoning. Cartesia mode uses Cartesia Ink for speech recognition and Cartesia Sonic for speech output. Gemini mode uses Gemini for both recognition and output. No Deepgram key is required.</span></div>
           <label className="form-field"><span>Voice provider</span><select value={voiceOutputMode} onChange={(event) => setVoiceOutputMode(event.target.value as 'native' | 'cartesia')}><option value="cartesia">Cartesia Ink + Sonic (recommended)</option><option value="native">Gemini speech recognition + speech output</option></select></label>
