@@ -39,7 +39,9 @@ The local Vite server proxies `/api/voice` WebSocket traffic to port 10000. The 
 
 ## Clinic Supabase setup
 
-In each clinic's own Supabase SQL Editor, apply both migrations from `supabase/tenant-migrations/` in order. Enter that clinic's project URL and secret key in the dashboard. A different browser or device uses Connect existing clinic with the clinic's own project URL/key. The API finds the existing workspace row in that database and preserves the clinic ID; the local directory and encrypted connection cookies are not centrally synchronized.
+For a new firm, create the empty Supabase project first, then enter its project URL and secret key in Add Law Firm. CounselDesk applies the two versioned migrations automatically through the Supabase Management API before creating the workspace. A project that has not been provisioned needs a Management API token with `database_migrations_read` and `database_migrations_write` permissions, supplied once in the form or configured server-side as `SUPABASE_ACCESS_TOKEN`. The token is used only for migration setup; it is not saved in the clinic database, browser storage, or voice runtime. The project URL and secret/service-role key are used for subsequent table access.
+
+For a clinic that already has operational records, use Connect existing clinic with its own project URL and secret key. Existing-project reconnection preserves the workspace ID and records; it does not create a second clinic or apply the first-time provisioning flow. A different browser or device must connect independently because the directory and encrypted connection cookies are local to each browser.
 
 ## Tests
 
