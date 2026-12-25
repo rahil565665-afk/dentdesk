@@ -72,7 +72,9 @@ function secureRequest(req?: Request): boolean {
   return Boolean(requestWithOrigin?.get?.('origin')?.startsWith('https://') || process.env.APP_PUBLIC_URL?.startsWith('https://') || process.env.VERCEL_URL);
 }
 
-function cookieKey(tenantId: string): Buffer {
+function legacyCookieKey(tenantId: string): Buffer {
+  // V1 cookies were coupled to the dashboard session secret. Keep this
+  // derivation only so cookies continue to work until that secret is rotated.
   return Buffer.from(hkdfSync(
     'sha256',
     sessionSigningKey(),
@@ -82,16 +84,28 @@ function cookieKey(tenantId: string): Buffer {
   ));
 }
 
+function cookieKey(tenantId: string): Buffer {
+  // Connection cookies must survive dashboard session rotation. Use the
+  // separate, stable tenant-credential encryption key for V2.
+  return Buffer.from(hkdfSync(
+    'sha256',
+    credentialEncryptionKey(),
+    Buffer.from(tenantId.toLowerCase(), 'utf8'),
+    Buffer.from('counseldesk-tenant-connection-cookie-v2', 'utf8'),
+    32,
+  ));
+}
+
 function encryptConnection(connection: TenantConnection): string {
   const nonce = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', cookieKey(connection.tenantId), nonce);
-  cipher.setAAD(Buffer.from(`tenant:${connection.tenantId.toLowerCase()}`, 'utf8'));
+  cipher.setAAD(Buffer.from(`tenant:${connection.tenantId.toLowerCase()}:v2`, 'utf8'));
   const ciphertext = Buffer.concat([
     cipher.update(JSON.stringify(connection), 'utf8'),
     cipher.final(),
   ]);
   return [
-    'v1',
+    'v2',
     nonce.toString('base64url'),
     ciphertext.toString('base64url'),
     cipher.getAuthTag().toString('base64url'),
@@ -101,11 +115,20 @@ function encryptConnection(connection: TenantConnection): string {
 function decryptConnection(tenantId: string, encoded: string): TenantConnection {
   try {
     const [version, nonceValue, ciphertextValue, authTagValue, ...extra] = encoded.split('.');
-    if (version !== 'v1' || !nonceValue || !ciphertextValue || !authTagValue || extra.length) throw new Error('format');
+    if (!['v1', 'v2'].includes(version ?? '') || !nonceValue || !ciphertextValue || !authTagValue || extra.length) {
+      throw new Error('format');
+    }
     const nonce = Buffer.from(nonceValue, 'base64url');
     const ciphertext = Buffer.from(ciphertextValue, 'base64url');
-    const decipher = createDecipheriv('aes-256-gcm', cookieKey(tenantId), nonce);
-    decipher.setAAD(Buffer.from(`tenant:${tenantId.toLowerCase()}`, 'utf8'));
+    const decipher = createDecipheriv(
+      'aes-256-gcm',
+      version === 'v1' ? legacyCookieKey(tenantId) : cookieKey(tenantId),
+      nonce,
+    );
+    decipher.setAAD(Buffer.from(
+      version === 'v1' ? `tenant:${tenantId.toLowerCase()}` : `tenant:${tenantId.toLowerCase()}:v2`,
+      'utf8',
+    ));
     decipher.setAuthTag(Buffer.from(authTagValue, 'base64url'));
     const parsed = JSON.parse(Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8')) as TenantConnection;
     if (
@@ -117,8 +140,12 @@ function decryptConnection(tenantId: string, encoded: string): TenantConnection 
       parsed.schemaVersion < 2
     ) throw new Error('claims');
     return parsed;
-  } catch {
-    throw new HttpError(401, 'This firm’s Supabase connection is unavailable or expired. Reconnect the firm’s own Supabase project.');
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(
+      401,
+      'This firm’s saved Supabase connection cannot be decrypted. Sign in again if your dashboard session expired, then reconnect the firm’s existing Supabase project in Provider Connections. Reconnecting does not delete the firm’s database or its records.',
+    );
   }
 }
 
