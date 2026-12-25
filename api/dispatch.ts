@@ -1,5 +1,4 @@
 import type {} from '../src/server/express.js';
-/// <reference path="../src/server/express.d.ts" />
 import type { Request, Response } from 'express';
 import { app } from '../src/server/app.js';
 
@@ -10,7 +9,7 @@ import { app } from '../src/server/app.js';
  * locally and on Vercel.
  */
 export default function dispatchApiRequest(req: Request, res: Response): void {
-  const rewrittenUrl = new URL(req.url ?? '/api/dispatch', `https://${req.headers.host || 'localhost'}`);
+  const rewrittenUrl = new URL(req.url, `https://${req.headers.host || 'localhost'}`);
   const routeValue = rewrittenUrl.searchParams.get('__vercel_route');
 
   if (!routeValue) {
