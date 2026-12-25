@@ -210,7 +210,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             setError('');
             setStatus('processing');
           },
-          onClientBotAudioLevel: (level) => {
+          onRemoteAudioLevel: (level) => {
             if (Number.isFinite(level) && level > 0.003) {
               botAudioOutputObservedRef.current = true;
               if (botAudioPlaybackWarningRef.current !== null) {
