@@ -1,4 +1,3 @@
-import type {} from '../express.js';
 import { randomUUID } from 'node:crypto';
 import { Router, type Request } from 'express';
 import { decodeJwt, jwtVerify, SignJWT } from 'jose';
@@ -169,7 +168,7 @@ apiRouter.post('/agent/appointments/reschedule', asyncRoute(async (req, res) => 
   res.json({ ok: true });
 }));
 
-apiRouter.get('/health', (_req: Request, res: import('express').Response) => {
+apiRouter.get('/health', (_req, res) => {
   try {
     assertServerConfig();
     res.json({ ok: true, service: 'counseldesk-dashboard', configurationReady: true });
