@@ -202,7 +202,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             clearTurnResponseTimer();
             setStatus((current) => current === 'error' ? 'error' : 'disconnected');
             if (shouldReportUnexpectedDisconnect(wasIntentionalEnd, runController.signal.aborted, sessionFailed)) {
-              setError('The voice connection ended unexpectedly. Vercel Hobby allows a maximum of five minutes per function session; shorter disconnects can also be caused by network or provider issues. Start a new test session to continue.');
+              setError('The voice connection ended unexpectedly. This can be caused by microphone permissions, a provider outage, the firm database connection, or network instability. Check the connection status and start a new session.');
             }
           },
           onBotReady: () => { clearTurnResponseTimer(); setError(''); setStatus('listening'); },
