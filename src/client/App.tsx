@@ -315,23 +315,43 @@ function Integrations({ tenant }: { tenant: Company }) {
   const [statuses, setStatuses] = useState<Record<string, IntegrationStatus>>({});
   const [supabaseStatus, setSupabaseStatus] = useState<{ configured: boolean; projectRef?: string; schemaVersion?: number; lastVerifiedAt?: string }>({ configured: false });
   const [provider, setProvider] = useState(tenant.connectionStatus === 'disconnected' ? 'supabase' : 'gemini');
-  useEffect(() => { if (tenant.connectionStatus === 'disconnected') setProvider('supabase'); }, [tenant.id, tenant.connectionStatus]);
   const [fields, setFields] = useState<ProviderFields>(emptyProviderFields());
   const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
+  const [upgradeToken, setUpgradeToken] = useState('');
+  const [upgrading, setUpgrading] = useState(false);
+
   async function refresh() {
     const nextSupabase = await api.supabaseStatus(tenant.id);
     setSupabaseStatus(nextSupabase);
-    if (!nextSupabase.configured) { setStatuses({}); setProvider('supabase'); return; }
+    if (!nextSupabase.configured) {
+      setStatuses({});
+      setProvider('supabase');
+      return;
+    }
     const nextStatuses = await api.integrations(tenant.id);
     setStatuses(nextStatuses);
   }
-  useEffect(() => { void refresh().catch((cause) => setNotice(cause instanceof Error ? cause.message : 'Could not load integration statuses.')); }, [tenant.id]);
+
+  useEffect(() => {
+    let current = true;
+    void Promise.all([api.supabaseStatus(tenant.id), api.integrations(tenant.id)])
+      .then(([nextSupabase, nextStatuses]) => {
+        if (!current) return;
+        setSupabaseStatus(nextSupabase);
+        setStatuses(nextStatuses);
+      })
+      .catch((cause) => {
+        if (current) setNotice(cause instanceof Error ? cause.message : 'Could not load provider connection statuses.');
+      });
+    return () => { current = false; };
+  }, [tenant.id]);
+
   const providerInfo: Record<string, { title: string; description: string }> = {
-    gemini: { title: 'Gemini', description: 'Conversation reasoning and, when selected, Gemini speech recognition and speech output.' },
-    cartesia: { title: 'Cartesia voice', description: 'Cartesia Ink speech recognition and Cartesia Sonic speech output.' },
-    calcom: { title: 'Cal.com (optional)', description: 'Secondary external booking connection. Dashboard working hours remain the availability source of truth.' },
-    twilio: { title: 'Twilio credentials', description: 'Optional credential storage only. Phone transport remains disconnected.' },
+    gemini: { title: 'Gemini', description: 'Conversation reasoning and, in Gemini speech mode, speech recognition and speech output.' },
+    cartesia: { title: 'Cartesia voice', description: 'Cartesia Ink speech recognition and Cartesia Sonic speech output. Gemini still handles conversation reasoning.' },
+    calcom: { title: 'Cal.com (optional)', description: 'External consultation booking. Dashboard working hours remain the availability source of truth.' },
+    twilio: { title: 'Twilio credentials', description: 'Credential storage only. Phone transport is not currently connected or enabled.' },
   };
   const providers = [
     { id: 'gemini', label: providerInfo.gemini.title },
@@ -340,66 +360,221 @@ function Integrations({ tenant }: { tenant: Company }) {
     { id: 'supabase', label: 'Firm Supabase database' },
     { id: 'twilio', label: providerInfo.twilio.title },
   ];
+
   async function save(event: React.FormEvent) {
-    event.preventDefault(); setSaving(true); setNotice('');
+    event.preventDefault();
+    setSaving(true);
+    setNotice('');
     let keyFields: string[] = [];
     let payload: Record<string, unknown> = {};
     if (provider === 'supabase') {
       try {
-        const result = await api.connectSupabase(tenant.id, fields.supabaseUrl.trim(), fields.supabaseSecretKey, tenant, fields.supabaseManagementToken.trim());
+        const result = await api.connectSupabase(
+          tenant.id,
+          fields.supabaseUrl.trim(),
+          fields.supabaseSecretKey,
+          tenant,
+          fields.supabaseManagementToken.trim(),
+        );
         setFields({ ...fields, supabaseUrl: '', supabaseSecretKey: '', supabaseManagementToken: '' });
         await refresh();
         setNotice(result.message);
       } catch (cause) {
         setNotice(cause instanceof Error ? cause.message : 'Could not connect this firm’s Supabase project.');
-      } finally { setSaving(false); }
+      } finally {
+        setSaving(false);
+      }
       return;
     }
-    if (provider === 'gemini') { keyFields = ['geminiApiKey']; payload = { apiKey: fields.geminiApiKey.trim() }; }
-    if (provider === 'cartesia') { keyFields = ['cartesiaApiKey']; payload = { apiKey: fields.cartesiaApiKey.trim(), voiceId: fields.cartesiaVoiceId.trim() }; }
+    if (provider === 'gemini') {
+      keyFields = ['geminiApiKey'];
+      payload = { apiKey: fields.geminiApiKey.trim() };
+    }
+    if (provider === 'cartesia') {
+      keyFields = ['cartesiaApiKey'];
+      payload = { apiKey: fields.cartesiaApiKey.trim(), voiceId: fields.cartesiaVoiceId.trim() };
+    }
     if (provider === 'calcom') {
       keyFields = ['calcomApiKey'];
-      payload = { apiKey: fields.calcomApiKey.trim(), eventTypeId: fields.calcomEventTypeId.trim() ? Number(fields.calcomEventTypeId) : null, eventTypeSlug: fields.calcomEventTypeSlug.trim(), username: fields.calcomUsername.trim(), teamSlug: fields.calcomTeamSlug.trim() };
+      payload = {
+        apiKey: fields.calcomApiKey.trim(),
+        eventTypeId: fields.calcomEventTypeId.trim() ? Number(fields.calcomEventTypeId) : null,
+        eventTypeSlug: fields.calcomEventTypeSlug.trim(),
+        username: fields.calcomUsername.trim(),
+        teamSlug: fields.calcomTeamSlug.trim(),
+      };
     }
-    if (provider === 'twilio') { keyFields = ['accountSid', 'authToken']; payload = { accountSid: fields.accountSid.trim(), authToken: fields.authToken.trim(), phoneNumber: fields.phoneNumber.trim() }; }
+    if (provider === 'twilio') {
+      keyFields = ['accountSid', 'authToken'];
+      payload = { accountSid: fields.accountSid.trim(), authToken: fields.authToken.trim(), phoneNumber: fields.phoneNumber.trim() };
+    }
     try {
       await api.updateIntegration(tenant.id, provider, payload);
       const next = { ...fields };
       keyFields.forEach((key) => { next[key as keyof ProviderFields] = ''; });
-      if (provider === 'calcom') { next.calcomEventTypeId = ''; next.calcomEventTypeSlug = ''; next.calcomUsername = ''; next.calcomTeamSlug = ''; }
+      if (provider === 'calcom') {
+        next.calcomEventTypeId = '';
+        next.calcomEventTypeSlug = '';
+        next.calcomUsername = '';
+        next.calcomTeamSlug = '';
+      }
       if (provider === 'cartesia') next.cartesiaVoiceId = '';
       if (provider === 'twilio') next.phoneNumber = '';
-      setFields(next); await refresh();
-      setNotice(provider === 'twilio' ? 'Credentials saved server-side only. Twilio remains disconnected.' : 'Saved securely. Secret values are not shown again.');
-    } catch (cause) { setNotice(cause instanceof Error ? cause.message : 'Could not save provider configuration. Check the fields and try again.'); }
-    finally { setSaving(false); }
+      setFields(next);
+      await refresh();
+      setNotice(provider === 'twilio'
+        ? 'Credentials saved securely, but Twilio phone calling remains disabled.'
+        : 'Provider settings saved securely. The new credentials apply to future voice sessions.');
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : 'Could not save provider configuration. Check the fields and try again.');
+    } finally {
+      setSaving(false);
+    }
   }
+
+  async function upgradeSchema(event: React.FormEvent) {
+    event.preventDefault();
+    if (upgrading || !upgradeToken.trim()) return;
+    setUpgrading(true);
+    setNotice('');
+    try {
+      const result = await api.upgradeSupabaseSchema(tenant.id, upgradeToken.trim());
+      setUpgradeToken('');
+      await refresh();
+      setNotice(result.message);
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : 'Could not upgrade this firm database. Check the Management API token permissions and retry.');
+    } finally {
+      setUpgrading(false);
+    }
+  }
+
   async function disconnectSupabase() {
-    setSaving(true); setNotice('');
-    try { const result = await api.disconnectSupabase(tenant.id); await refresh(); setNotice(result.message); }
-    catch (cause) { setNotice(cause instanceof Error ? cause.message : 'Could not disconnect Supabase.'); }
-    finally { setSaving(false); }
+    if (!window.confirm('Disconnect this browser from the firm database? No database or records will be deleted, but voice tests will stop until it is reconnected.')) return;
+    setSaving(true);
+    setNotice('');
+    try {
+      const result = await api.disconnectSupabase(tenant.id);
+      await refresh();
+      setNotice(result.message);
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : 'Could not disconnect Supabase.');
+    } finally {
+      setSaving(false);
+    }
   }
+
   const isConfigured = (key: string) => key === 'supabase' ? supabaseStatus.configured : statuses[key]?.configured;
-  const secretInput = (key: keyof ProviderFields, label: string) => <label className="form-field" key={key}><span>{label}</span><input type="password" autoComplete="new-password" value={fields[key]} onChange={(event) => setFields({ ...fields, [key]: event.target.value })} placeholder="Enter a new value to rotate; existing value is never shown" /></label>;
-  const textInput = (key: keyof ProviderFields, label: string, placeholder?: string) => <label className="form-field" key={key}><span>{label}</span><input type="text" autoComplete="off" value={fields[key]} onChange={(event) => setFields({ ...fields, [key]: event.target.value })} placeholder={placeholder ?? `Enter ${label.toLowerCase()}`} /></label>;
-  return <div className="integrations-layout"><section className="panel provider-list"><div className="panel-head"><div><div className="eyebrow">PROVIDER CONFIGURATION</div><h2>Integration status</h2></div></div>{providers.map((item) => <button key={item.id} className={`integration-row ${provider === item.id ? 'selected' : ''}`} onClick={() => { setProvider(item.id); setNotice(''); }}><span className={`provider-icon ${item.id}`}><i /></span><span className="integration-row-text"><strong>{item.label}</strong><small>{item.id === 'supabase' ? 'Each firm connects its own Supabase project.' : providerInfo[item.id]?.description}</small></span><span className={`readiness-state ${isConfigured(item.id) ? 'ok' : ''}`}><i />{isConfigured(item.id) ? 'Configured' : 'Needs setup'}</span></button>)}</section><section className="panel integration-form"><div className="eyebrow">CONFIGURATION</div><h2>{provider === 'supabase' ? 'Firm-owned Supabase project' : providerInfo[provider].title}</h2><p>{provider === 'supabase' ? "Connect this clinic’s own Supabase project. Its workspace settings, encrypted provider keys, call records and consultation metadata stay in that project. No central Supabase project or server-side registry is used. Entering a different project URL changes this browser’s connection only; it does not copy call or consultation records between projects." : providerInfo[provider].description}</p>{provider === 'supabase' ? <>
-    <div className="readiness-row"><span className="provider-name">Connection status</span><span className={`readiness-state ${supabaseStatus.configured ? 'ok' : ''}`}><i />{supabaseStatus.configured ? 'Verified' : 'Not connected'}</span></div>
-    {supabaseStatus.configured && <div className="readiness-list"><div className="readiness-row"><span className="provider-name">Project reference</span><span className="readiness-state">{supabaseStatus.projectRef}</span></div><div className="readiness-row"><span className="provider-name">CounselDesk firm schema</span><span className="readiness-state">v{supabaseStatus.schemaVersion}</span></div>{(supabaseStatus.schemaVersion ?? 0) < 3 && <div className="readiness-row"><span className="provider-name">Schema update</span><span className="readiness-state">Reconnect with a Management API token to apply migration 0003.</span></div>}{supabaseStatus.lastVerifiedAt && <div className="readiness-row"><span className="provider-name">Last verified</span><span className="readiness-state">{new Date(supabaseStatus.lastVerifiedAt).toLocaleString()}</span></div>}</div>}
-    <div className="privacy-note"><ShieldCheck size={16} /><span>Enter this clinic’s own Supabase project URL and secret/service-role key below. Existing schema v2 databases can be upgraded automatically with migration 0003 when you provide a one-time Management API token. The token is used only for this request and is not stored in Vercel, the browser, or the voice runtime. The connection remains in an encrypted HttpOnly cookie in this browser; the Supabase key is never sent to the Python voice runtime.</span></div>
-    <form onSubmit={(event) => void save(event)}>{textInput('supabaseUrl', 'Supabase project URL', 'https://abcdefghijklmnopqrst.supabase.co')}{secretInput('supabaseSecretKey', 'Supabase secret key (service role)')}{secretInput('supabaseManagementToken', 'Supabase Management API token (required only for schema upgrades)')}<div className="form-bottom"><span className="inline-notice">{notice}</span><button className="button primary" disabled={saving}>{saving ? 'Verifying…' : supabaseStatus.configured ? 'Verify and rotate key' : 'Verify and connect'}</button></div></form>
-    {supabaseStatus.configured && <div className="modal-actions"><button className="button ghost" disabled={saving} onClick={() => void disconnectSupabase()}>Disconnect firm database</button></div>}
-    <div className="secret-footnote"><ShieldCheck size={15} />Every clinic connects its own Supabase project. There is no central/platform Supabase project.</div>
-  </> : <>
-    {provider === 'calcom' && <div className="privacy-note"><ShieldCheck size={16} /><span>Use a numeric event type ID, or an event slug with either the owner’s username or the team slug. A slug alone cannot identify a Cal.com calendar.</span></div>}
-    {provider === 'twilio' && <><div className="alert">Credentials only — not connected.</div><div className="privacy-note"><ShieldCheck size={16} /><span>This app does not validate or use these credentials, call Twilio, configure webhooks, route phone calls, or enable phone transport. Phone integration remains disconnected.</span></div></>}
-    <form onSubmit={(event) => void save(event)}>
-      {provider === 'gemini' && secretInput('geminiApiKey', 'Gemini API key')}
-      {provider === 'cartesia' && <>{secretInput('cartesiaApiKey', 'Cartesia API key')}{textInput('cartesiaVoiceId', 'Cartesia voice ID')}</>}
-      {provider === 'calcom' && <>{secretInput('calcomApiKey', 'Cal.com API key')}{textInput('calcomEventTypeId', 'Numeric event type ID', 'e.g. 12345')}{textInput('calcomEventTypeSlug', 'Event type slug', 'Use with a username or team slug')}{textInput('calcomUsername', 'Cal.com username')}{textInput('calcomTeamSlug', 'Cal.com team slug')}</>}
-      {provider === 'twilio' && <>{secretInput('accountSid', 'TWILIO_ACCOUNT_SID')}{secretInput('authToken', 'TWILIO_AUTH_TOKEN')}{textInput('phoneNumber', 'TWILIO_PHONE_NUMBER', '+15551234567')}</>}
-      <div className="form-bottom"><span className="inline-notice">{notice}</span><button className="button primary" disabled={saving}>{saving ? 'Saving…' : provider === 'twilio' ? 'Save credentials' : 'Save connection'}</button></div>
-    </form><div className="secret-footnote"><ShieldCheck size={15} />Secret fields are blank on load; stored values are never returned or displayed.</div></>}</section></div>;
+  const secretInput = (key: keyof ProviderFields, label: string) =>
+    <label className="form-field" key={key}>
+      <span>{label}</span>
+      <input
+        type="password"
+        autoComplete="new-password"
+        value={fields[key]}
+        onChange={(event) => setFields({ ...fields, [key]: event.target.value })}
+        placeholder="Enter a replacement to rotate; leave blank to keep the saved value"
+      />
+    </label>;
+  const textInput = (key: keyof ProviderFields, label: string, placeholder?: string) =>
+    <label className="form-field" key={key}>
+      <span>{label}</span>
+      <input
+        type="text"
+        autoComplete="off"
+        value={fields[key]}
+        onChange={(event) => setFields({ ...fields, [key]: event.target.value })}
+        placeholder={placeholder ?? `Enter ${label.toLowerCase()}`}
+      />
+    </label>;
+
+  return <div className="integrations-layout">
+    <section className="panel provider-list">
+      <div className="panel-head">
+        <div><div className="eyebrow">PROVIDER CONFIGURATION</div><h2>Provider status</h2></div>
+      </div>
+      {providers.map((item) => <button
+        key={item.id}
+        className={`integration-row ${provider === item.id ? 'selected' : ''}`}
+        onClick={() => { setProvider(item.id); setNotice(''); }}
+      >
+        <span className={`provider-icon ${item.id}`}><i /></span>
+        <span className="integration-row-text">
+          <strong>{item.label}</strong>
+          <small>{item.id === 'supabase' ? 'Database connection and schema upgrades.' : providerInfo[item.id]?.description}</small>
+        </span>
+        <span className={`readiness-state ${isConfigured(item.id) ? 'ok' : ''}`}><i />{isConfigured(item.id) ? 'Configured' : 'Needs setup'}</span>
+      </button>)}
+    </section>
+
+    <section className="panel integration-form">
+      <div className="eyebrow">MANAGE EXISTING FIRM CONNECTIONS</div>
+      <h2>{provider === 'supabase' ? 'Firm Supabase database' : providerInfo[provider].title}</h2>
+      <p>{provider === 'supabase'
+        ? 'Upgrade the connected database or rotate its URL and secret key. You do not need to recreate the law firm or receptionist. Existing records stay in the firm’s Supabase project.'
+        : providerInfo[provider].description}</p>
+
+      {provider === 'supabase' ? <>
+        <div className="readiness-row">
+          <span className="provider-name">Connection status</span>
+          <span className={`readiness-state ${supabaseStatus.configured ? 'ok' : ''}`}><i />{supabaseStatus.configured ? 'Verified' : 'Not connected'}</span>
+        </div>
+        {supabaseStatus.configured && <div className="readiness-list">
+          <div className="readiness-row"><span className="provider-name">Project reference</span><span className="readiness-state">{supabaseStatus.projectRef}</span></div>
+          <div className="readiness-row"><span className="provider-name">CounselDesk firm schema</span><span className={`readiness-state ${(supabaseStatus.schemaVersion ?? 0) >= 3 ? 'ok' : ''}`}>v{supabaseStatus.schemaVersion}{(supabaseStatus.schemaVersion ?? 0) >= 3 ? ' · Voice compatible' : ' · Upgrade required'}</span></div>
+          {supabaseStatus.lastVerifiedAt && <div className="readiness-row"><span className="provider-name">Last verified</span><span className="readiness-state">{new Date(supabaseStatus.lastVerifiedAt).toLocaleString()}</span></div>}
+        </div>}
+
+        {supabaseStatus.configured && (supabaseStatus.schemaVersion ?? 0) < 3 && <section className="schema-upgrade-card">
+          <div className="eyebrow">REQUIRED BEFORE VOICE TESTS</div>
+          <h3>Upgrade this existing firm database to v3</h3>
+          <p>This applies the missing migration to the database already connected to this firm. It does not recreate the law firm, receptionist, integration credentials, call history or consultation records. You only need a one-time Supabase Management API token; the existing project URL and secret key are reused automatically.</p>
+          <form onSubmit={(event) => void upgradeSchema(event)}>
+            <label className="form-field">
+              <span>One-time Supabase Management API token</span>
+              <input type="password" autoComplete="new-password" value={upgradeToken} onChange={(event) => setUpgradeToken(event.target.value)} placeholder="Paste the project-scoped sbp_… token" required />
+            </label>
+            <small>Create it in <a href="https://supabase.com/dashboard/account/tokens" target="_blank" rel="noopener noreferrer">Supabase Access Tokens</a> with both <code>database_migrations_read</code> and <code>database_migrations_write</code> permissions. The token is used only for this request and is never stored.</small>
+            <div className="form-bottom">
+              <span className="inline-notice">{notice}</span>
+              <button type="submit" className="button primary" disabled={upgrading || !upgradeToken.trim()}>{upgrading ? 'Applying migration…' : 'Upgrade database to v3'}</button>
+            </div>
+          </form>
+        </section>}
+        {supabaseStatus.configured && (supabaseStatus.schemaVersion ?? 0) >= 3 && <div className="privacy-note"><ShieldCheck size={16} /><span>This firm database is at schema v{supabaseStatus.schemaVersion} and is compatible with voice call logging.</span></div>}
+
+        <section className="connection-rotation-section">
+          <div className="eyebrow">DATABASE CONNECTION</div>
+          <h3>{supabaseStatus.configured ? 'Change the Supabase project or rotate its key' : 'Connect this firm’s Supabase project'}</h3>
+          <p>Only use these fields when the project URL or project secret/service-role key has changed. A schema upgrade above does not require re-entering them.</p>
+          <form onSubmit={(event) => void save(event)}>
+            <label className="form-field"><span>Supabase project URL</span><input required type="url" autoComplete="url" value={fields.supabaseUrl} onChange={(event) => setFields({ ...fields, supabaseUrl: event.target.value })} placeholder="https://your-project-ref.supabase.co" /></label>
+            <label className="form-field"><span>Supabase project secret/service-role key</span><input required type="password" autoComplete="new-password" value={fields.supabaseSecretKey} onChange={(event) => setFields({ ...fields, supabaseSecretKey: event.target.value })} placeholder="Enter the current or replacement project key" /></label>
+            <label className="form-field"><span>Optional one-time Management API token</span><input type="password" autoComplete="new-password" value={fields.supabaseManagementToken} onChange={(event) => setFields({ ...fields, supabaseManagementToken: event.target.value })} placeholder="Only needed if the destination project is below schema v3" /></label>
+            <small>Changing this connection does not copy or delete records in either Supabase project. To keep the current database, leave this section alone and use the separate schema-upgrade action above.</small>
+            <div className="form-bottom">
+              <span className="inline-notice">{notice}</span>
+              <button className="button primary" disabled={saving}>{saving ? 'Verifying…' : supabaseStatus.configured ? 'Verify and save database connection' : 'Verify and connect database'}</button>
+            </div>
+          </form>
+        </section>
+        {supabaseStatus.configured && <div className="modal-actions"><button className="button ghost" disabled={saving} onClick={() => void disconnectSupabase()}>Disconnect this browser connection</button></div>}
+        <div className="secret-footnote"><ShieldCheck size={15} />The one-time migration token is never saved. Database keys remain in a firm-scoped encrypted HttpOnly cookie and are never returned to the browser.</div>
+      </> : <>
+        {provider === 'calcom' && <div className="privacy-note"><ShieldCheck size={16} /><span>Use a numeric event type ID, or an event slug with either the owner’s username or the team slug. A slug alone cannot identify a Cal.com calendar.</span></div>}
+        {provider === 'twilio' && <><div className="alert">Credentials only — not connected.</div><div className="privacy-note"><ShieldCheck size={16} /><span>This app does not validate or use these credentials, call Twilio, configure webhooks, route phone calls, or enable phone transport. Phone integration remains disconnected.</span></div></>}
+        <div className="privacy-note"><ShieldCheck size={16} /><span>Credentials can be changed after the receptionist is created. Enter a replacement in a secret field; leave it blank to keep the current saved key. The application never displays stored secret values.</span></div>
+        <form onSubmit={(event) => void save(event)}>
+          {provider === 'gemini' && secretInput('geminiApiKey', 'Gemini API key')}
+          {provider === 'cartesia' && <>{secretInput('cartesiaApiKey', 'Cartesia API key')}{textInput('cartesiaVoiceId', 'Cartesia voice ID')}</>}
+          {provider === 'calcom' && <>{secretInput('calcomApiKey', 'Cal.com API key')}{textInput('calcomEventTypeId', 'Numeric event type ID', 'e.g. 12345')}{textInput('calcomEventTypeSlug', 'Event type slug', 'Use with a username or team slug')}{textInput('calcomUsername', 'Cal.com username')}{textInput('calcomTeamSlug', 'Cal.com team slug')}</>}
+          {provider === 'twilio' && <>{secretInput('accountSid', 'TWILIO_ACCOUNT_SID')}{secretInput('authToken', 'TWILIO_AUTH_TOKEN')}{textInput('phoneNumber', 'TWILIO_PHONE_NUMBER', '+15551234567')}</>}
+          <div className="form-bottom"><span className="inline-notice">{notice}</span><button className="button primary" disabled={saving}>{saving ? 'Saving…' : provider === 'twilio' ? 'Save credentials' : 'Save connection'}</button></div>
+        </form>
+        <div className="secret-footnote"><ShieldCheck size={15} />Secret fields are blank on load; stored values are never returned or displayed.</div>
+      </>}
+    </section>
+  </div>;
 }
 
 function CallActivity({ tenant }: { tenant: Company }) {
