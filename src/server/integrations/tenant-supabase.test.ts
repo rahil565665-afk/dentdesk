@@ -159,7 +159,8 @@ test('uses migration history to avoid rerunning the first migration when retryin
       return currentVersion >= 2 ? json([{ version: currentVersion }]) : json({ message: 'relation does not exist' }, 404);
     }
     if (url.endsWith('/database/migrations') && method === 'GET') {
-      return json([{ version: '1', name: '202612250001_dentdesk_operational_schema' }]);
+      // The Management API guarantees version but may omit the optional name.
+      return json([{ version: '202612250001' }]);
     }
     if (url.endsWith('/database/migrations') && method === 'POST') {
       const payload = JSON.parse(String(init?.body)) as { name: string };
