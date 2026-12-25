@@ -11,7 +11,7 @@
     "build": "pnpm typecheck && vite build",
     "typecheck": "tsc --noEmit",
     "start": "tsx src/server/index.ts",
-    "test": "node --import tsx --test src/server/integrations/*.test.ts"
+    "test": "node --import tsx --test src/server/integrations/*.test.ts src/client/*.test.ts"
   },
   "dependencies": {
     "@google/genai": "^1.52.0",
