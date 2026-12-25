@@ -42,6 +42,23 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const botAudioOutputObservedRef = useRef(false);
 
   useEffect(() => { transcriptRef.current?.scrollTo({ top: transcriptRef.current.scrollHeight, behavior: 'smooth' }); }, [transcript]);
+  // Warm the shared Python function as soon as the voice screen is opened.
+  // This is non-blocking; Start no longer waits on an extra health request.
+  useEffect(() => {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 5_000);
+    void fetch('/api/voice', {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    }).catch(() => {}).finally(() => window.clearTimeout(timeout));
+    return () => {
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [tenant.id]);
+
   useEffect(() => {
     if (status === 'idle' || status === 'disconnected' || status === 'error') return;
     const timer = window.setInterval(() => setElapsed((value) => value + 1), 1000);
