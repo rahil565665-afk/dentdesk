@@ -510,6 +510,51 @@ export async function connectTenantSupabase(
   };
 }
 
+
+/**
+ * Upgrade the database behind the current firm connection without asking the
+ * operator to paste its project URL or secret key again. The Management API
+ * token is used only for this request and is never written to the cookie/DB.
+ */
+export async function upgradeTenantSupabaseSchema(
+  tenantId: string,
+  rawManagementToken: string,
+  req: Request,
+  res: Response,
+): Promise<{ schemaVersion: number; projectRef: string; appliedMigrations: string[] }> {
+  const requestWithCookies = req as RequestWithTenantCookies;
+  const encoded = requestWithCookies.cookies?.[tenantConnectionCookieName(tenantId)];
+  if (!encoded || typeof encoded !== 'string') {
+    throw new HttpError(409, 'Reconnect this firm’s existing Supabase project before upgrading its schema.');
+  }
+  const connection = decryptConnection(tenantId, encoded);
+  const migration = await applyTenantMigrations(
+    connection.url,
+    connection.secretKey,
+    rawManagementToken,
+  );
+  // Re-verify the live schema and reissue the connection cookie with the new
+  // version marker. This is also a guard against a partially applied upgrade.
+  const refreshed = await connectTenantSupabase(
+    tenantId,
+    connection.url,
+    connection.secretKey,
+    req,
+    res,
+  );
+  if (refreshed.schemaVersion < VOICE_REQUIRED_SCHEMA_VERSION) {
+    throw new HttpError(
+      503,
+      `The firm database is still at schema version ${refreshed.schemaVersion}. The migration did not reach v${VOICE_REQUIRED_SCHEMA_VERSION}; review Supabase migration history before retrying.`,
+    );
+  }
+  return {
+    schemaVersion: refreshed.schemaVersion,
+    projectRef: refreshed.projectRef,
+    appliedMigrations: migration.appliedMigrations,
+  };
+}
+
 export function getTenantSupabaseConnectionCookie(tenantId: string): string {
   const requestWithCookies = currentRequest() as RequestWithTenantCookies | undefined;
   const cookieValue = requestWithCookies?.cookies?.[tenantConnectionCookieName(tenantId)];
