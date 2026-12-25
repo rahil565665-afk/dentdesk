@@ -2,8 +2,6 @@
 
 > **Architecture rule:** There is no platform-wide Supabase project, central tenant registry, central membership database, or shared credential database. Each clinic connects its own Supabase project independently. All clinic workspace and operational data for that clinic lives in that clinic's project.
 
-> **Production status — checked 24 December 2026:** PR #17 was merged into `main` as `b7deddb162c333f865c889608fd1a80c4e25a3dc`. It removes the central Platform Supabase registry. Vercel's automatic Production deployment `dpl_7tBATKtz94SP5F1bckigfpRUWDxo` was canceled before cutover. Active Production remains deployment `dpl_CTHzvhfDNuqrDJco6v189q9aLpH7`, commit `15ecef9bd2ad17b1ae8763f2adee98509bdbdfab`, which still uses Cloudflare D1 and per-clinic Render services. This independent per-clinic Supabase architecture is merged in `main` but is **not live in Production yet**.
-
 ## Deployment boundary
 
 CounselDesk is intended to run in one Vercel project and one Production deployment. The same deployment contains:
@@ -25,12 +23,13 @@ No table in one clinic's project is used as a registry for another clinic. The a
 
 ## Per-clinic database setup
 
-In each clinic's own Supabase SQL Editor, apply these migrations in order:
+In each clinic's own Supabase project, apply these migrations in order:
 
 1. `supabase/tenant-migrations/0001_dentdesk_operational_schema.sql`
 2. `supabase/tenant-migrations/0002_dentdesk_workspace_and_integrations.sql`
+3. `supabase/tenant-migrations/0003_dentdesk_tenant_foreign_key_compatibility.sql`
 
-Migration 0002 adds workspace configuration and encrypted provider-integration tables to that clinic's project and advances `dentdesk_schema_version` to 2. It is additive; it does not require a central database.
+Migration 0002 adds workspace configuration and encrypted provider-integration tables and advances `dentdesk_schema_version` to 2. Migration 0003 removes obsolete single-column `tenant_id` foreign keys from the operational tables and advances the schema to 3. **Schema v3 is required for voice sessions** so that call-log writes cannot fail against legacy foreign keys. Existing schema-v2 firms must complete migration 0003 before voice-token issuance is allowed.
 
 Use a different Supabase project for each clinic. The clinic's Supabase secret/service-role key is entered through the dashboard and is never put in source control or a browser-readable field.
 
@@ -40,10 +39,10 @@ The clinic switcher is backed by a local browser directory in `localStorage`. Th
 
 When a clinic connects its own Supabase project:
 1. The Node API verifies the URL, server-side secret key, and schema version.
-2. Node encrypts the URL and key using AES-256-GCM. The encryption key is derived from `DASHBOARD_SESSION_SECRET` and the clinic ID.
+2. Node encrypts the URL and key using AES-256-GCM. Current `v2` cookies use a per-clinic key derived from `TENANT_CREDENTIAL_ENCRYPTION_KEY`; the old `v1` derivation from `DASHBOARD_SESSION_SECRET` remains available only for legacy-cookie decryption.
 3. Node returns the encrypted connection in an HttpOnly cookie named for that clinic. The browser cannot read the cookie from JavaScript.
 4. Every API request is handled in request-scoped context. The Node API decrypts only the active clinic's cookie and connects to that clinic's project.
-5. A browser voice WebSocket carries its browser cookies to the shared Vercel function. Python selects only the cookie for the active clinic and forwards that opaque encrypted value to the Node API bridge. Python does not decrypt it and never receives the plaintext Supabase URL or key.
+5. For voice, Node embeds the selected clinic's opaque encrypted cookie in a short-lived, tenant-bound signed token. Python validates the token and accepts current `v2` or legacy `v1` cookie formats, then forwards the encrypted cookie to the Node API bridge. Python does not decrypt it and never receives the plaintext Supabase URL or key.
 
 Provider secrets are separately encrypted with `TENANT_CREDENTIAL_ENCRYPTION_KEY` before they are written to the active clinic's `dentdesk_tenant_integrations` table. The voice bridge returns only the active clinic's provider credentials to the active voice session.
 
@@ -84,7 +83,7 @@ Do not create a central Supabase project to perform this migration. The app has 
 
 Required server-side Vercel variables:
 - `DASHBOARD_ADMIN_PASSCODE`
-- `DASHBOARD_SESSION_SECRET` (at least 32 bytes; signs sessions and derives clinic connection-cookie encryption keys)
+- `DASHBOARD_SESSION_SECRET` (at least 32 bytes; signs sessions and supports decryption of legacy `v1` clinic connection cookies)
 - `PLATFORM_JWT_SIGNING_SECRET` (32-byte root for tenant voice/bridge token signing only)
 - `TENANT_CREDENTIAL_ENCRYPTION_KEY` (32-byte AES-256-GCM key, 64 hexadecimal characters; encrypts provider credentials in each clinic DB)
 - `APP_PUBLIC_URL` (exact HTTPS dashboard origin)
