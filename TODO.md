@@ -21,7 +21,9 @@
 
 ## Cutover and validation
 
-- [ ] Apply per-clinic migration 0002 in every clinic's own Supabase project.
+- [x] Automatically provision both per-clinic schema migrations during Add Law Firm, using the Supabase Management API only when the project has not already been provisioned.
+- [x] Make migration provisioning resumable by checking Supabase migration history before applying any missing migration.
+- [ ] Configure `SUPABASE_ACCESS_TOKEN` as an optional server-only Vercel variable (or provide a scoped token in Add Law Firm) with `database_migrations_read` and `database_migrations_write` for new clinic projects.
 - [ ] Preserve the existing DASHBOARD_SESSION_SECRET and TENANT_CREDENTIAL_ENCRYPTION_KEY values.
 - [ ] Configure only the required server-side Vercel variables. Do not add PLATFORM_SUPABASE_URL or PLATFORM_SUPABASE_SECRET_KEY.
 - [ ] Use Connect existing clinic to reconnect every clinic in each browser/device that needs access; it can recover an old clinic ID from operational rows, but a profile must be completed if it seeds a placeholder.
