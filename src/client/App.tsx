@@ -487,16 +487,6 @@ function ConnectExistingClinicModal({ onClose, onConnect, onOpenWorkspace }: {
         <p>Enter the Supabase project URL and secret key for a clinic that already has CounselDesk migrations applied. The app finds its existing workspace record and adds it to this browser only. It does not create a new clinic or use a central registry.</p>
         {error && <div className="alert error">{error}</div>}
         <form onSubmit={(event) => void submit(event)}>
-          <section className="database-setup-section" aria-labelledby="firm-database-heading">
-            <div className="eyebrow">STEP 1 · FIRM DATABASE</div>
-            <h3 id="firm-database-heading">Connect this firm’s own Supabase project</h3>
-            <p>Every receptionist uses a separate Supabase project. Enter this firm’s project URL and backend secret key here; these are not shared with another receptionist.</p>
-            <div className="privacy-note"><ShieldCheck size={16} /><span>For a new or unprovisioned project, provide a project-scoped Supabase Management API token so CounselDesk can install its two migrations. The token is used only for this firm’s creation request. It is never saved, added to the shared Vercel environment, or sent to the voice runtime. Projects that already have CounselDesk schema version 2 do not need a token.</span></div>
-            <label className="form-field"><span>Firm Supabase project URL</span><input required type="url" value={supabaseUrl} onChange={(event) => setSupabaseUrl(event.target.value)} placeholder="https://your-project-ref.supabase.co" autoComplete="url" /></label>
-            {secretField('Firm Supabase secret key (backend-only)', supabaseSecretKey, setSupabaseSecretKey, true)}
-            <label className="form-field"><span>Supabase Management API token · one-time schema setup</span><input type="password" autoComplete="new-password" value={supabaseManagementToken} onChange={(event) => setSupabaseManagementToken(event.target.value)} placeholder="sbp_… (migrations read + write)" /><small>Required only when this firm’s project does not already have CounselDesk schema v2. Create a project-scoped token with <code>database_migrations_read</code> and <code>database_migrations_write</code> permissions in <a href="https://supabase.com/dashboard/account/tokens" target="_blank" rel="noopener noreferrer">Supabase Access Tokens</a>. Paste it here; do not put it in the project secret-key field. It is discarded after the request.</small></label>
-          </section>
-          <div className="eyebrow form-step-label">STEP 2 · FIRM PROFILE</div>
           <label className="form-field"><span>Clinic Supabase project URL</span><input required type="url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://your-project-ref.supabase.co" autoComplete="url" /></label>
           <label className="form-field"><span>Clinic Supabase secret key (backend-only)</span><input required type="password" autoComplete="new-password" value={secretKey} onChange={(event) => setSecretKey(event.target.value)} placeholder="sb_secret_… or service_role JWT" /></label>
           <div className="privacy-note"><ShieldCheck size={16} /><span>The app looks for exactly one CounselDesk workspace in this clinic's own database. It stores the connection as an encrypted HttpOnly cookie in this browser; the key is not saved in localStorage. You can repeat this step on every browser or device that needs access.</span></div>
@@ -711,6 +701,17 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
         <p>Adds this law firm to the shared Vercel-hosted voice runtime and connects its own Supabase project. No separate application or voice deployment is created.</p>
         {error && <div className="alert error">{error}</div>}
         <form onSubmit={(event) => void submit(event)}>
+          <section className="database-setup-section" aria-labelledby="firm-database-heading">
+            <div className="eyebrow">STEP 1 · FIRM DATABASE</div>
+            <h3 id="firm-database-heading">Connect this firm’s own Supabase project</h3>
+            <p>Every receptionist uses a separate Supabase project. Enter this firm’s project URL and backend secret key here; these are not shared with another receptionist.</p>
+            <div className="privacy-note"><ShieldCheck size={16} /><span>For a new or unprovisioned project, provide a project-scoped Supabase Management API token so CounselDesk can install its two migrations. The token is used only for this firm’s creation request. It is never saved, added to the shared Vercel environment, or sent to the voice runtime. Projects that already have CounselDesk schema version 2 do not need a token.</span></div>
+            <label className="form-field"><span>Firm Supabase project URL</span><input required type="url" value={supabaseUrl} onChange={(event) => setSupabaseUrl(event.target.value)} placeholder="https://your-project-ref.supabase.co" autoComplete="url" /></label>
+            {secretField('Firm Supabase secret key (backend-only)', supabaseSecretKey, setSupabaseSecretKey, true)}
+            <label className="form-field"><span>Supabase Management API token · one-time schema setup</span><input type="password" autoComplete="new-password" value={supabaseManagementToken} onChange={(event) => setSupabaseManagementToken(event.target.value)} placeholder="sbp_… (migrations read + write)" /><small>Required only when this firm’s project does not already have CounselDesk schema v2. Create a project-scoped token with <code>database_migrations_read</code> and <code>database_migrations_write</code> permissions in <a href="https://supabase.com/dashboard/account/tokens" target="_blank" rel="noopener noreferrer">Supabase Access Tokens</a>. Paste it here; do not put it in the project secret-key field. It is discarded after the request.</small></label>
+          </section>
+          <div className="eyebrow form-step-label">STEP 2 · FIRM PROFILE</div>
+
           <label className="form-field"><span>Firm name</span><input required maxLength={160} value={name} onChange={(event) => changeName(event.target.value)} placeholder="e.g. Northstar Legal Group" /></label>
           <label className="form-field"><span>Firm slug</span><input required value={slug} onChange={(event) => setSlug(event.target.value)} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" placeholder="northstar-legal-group" /></label>
           <label className="form-field"><span>Firm time zone (IANA)</span><input required value={timezone} onChange={(event) => setTimezone(event.target.value.trim())} placeholder="America/New_York" /><small>Choose the firm's local IANA time zone. New firms default to Eastern Time; change it to match the firm's office.</small></label>
