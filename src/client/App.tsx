@@ -136,8 +136,8 @@ export function App() {
     return created;
   }
 
-  async function connectExistingClinic(url: string, secretKey: string): Promise<Company> {
-    const connected = await api.connectExistingSupabase(url, secretKey);
+  async function connectExistingClinic(url: string, secretKey: string, managementToken: string): Promise<Company> {
+    const connected = await api.connectExistingSupabase(url, secretKey, managementToken);
     setTenants((current) => [connected, ...current.filter((tenant) => tenant.id !== connected.id)]);
     setActiveId(connected.id);
     setPage('overview');
@@ -307,7 +307,7 @@ function FirmSetup({ tenant, onUpdate }: { tenant: Company; onUpdate: (next: Com
   return <div className="settings-layout">{config?.profile_needs_setup === true && <div className="alert">We recovered this clinic’s original ID from its own call or consultation records, so its existing operational history remains attached. Its old profile settings were not available; complete the firm profile and save it here.</div>}<section className="panel settings-main"><div className="panel-head"><div><div className="eyebrow">CLIENT INTAKE EXPERIENCE</div><h2>Intake instructions</h2></div><span className="mini-badge">{tenant.business_type === 'law_firm' || tenant.business_type === 'water_leak_repair' ? 'Law Firm' : tenant.business_type.replaceAll('_', ' ')}</span></div><label className="field-label">Phone greeting<span>What callers hear when the assistant answers.</span></label><textarea className="textarea greeting-input" value={greeting} maxLength={800} onChange={(event) => setGreeting(event.target.value)} /><label className="field-label">Voice provider<span>Gemini mode uses Gemini for speech recognition and speech output. Cartesia mode uses Cartesia Ink for recognition and Cartesia for speech output; Gemini still powers conversation reasoning.</span></label><select className="select-field" value={voiceOutputMode} onChange={(event) => setVoiceOutputMode(event.target.value as 'native' | 'cartesia')}><option value="cartesia">Cartesia Ink + Sonic (recommended)</option><option value="native">Gemini speech recognition + speech output</option></select><label className="field-label">Practice areas<span>Comma-separated practice areas the firm handles, for example commercial litigation, family law, or estate planning.</span></label><input className="input-field" value={practiceAreas} onChange={(event) => setPracticeAreas(event.target.value)} placeholder="Commercial litigation, family law, estate planning" /><label className="field-label">Jurisdictions served<span>List only the courts, states, provinces or countries where the firm is authorized to practise.</span></label><input className="input-field" value={jurisdictions} onChange={(event) => setJurisdictions(event.target.value)} placeholder="New York, New Jersey, US federal courts" /><label className="field-label">Firm-approved intake guidance<span>Policies, consultation fees, office locations, conflict-screening steps, and information the assistant may safely share. Do not include client-confidential information.</span></label><textarea className="textarea faq-input" value={knowledgeBase} onChange={(event) => setKnowledgeBase(event.target.value)} placeholder="Add firm-approved information the intake assistant may share without giving legal advice." /><div className="field-label">Weekly consultation hours <span>These dashboard hours control which consultation times the receptionist can offer.</span></div><WorkingHoursEditor value={workingHours} onChange={setWorkingHours} /><label className="field-label">Frequently asked questions<span>Separate each entry with a blank line. Put the question first, then the answer.</span></label><textarea className="textarea faq-input" placeholder={'Do you offer an initial consultation?\nWe recommend booking ahead so we can find a time that works for you.\n\nWhat jurisdictions does the firm serve?\nA member of the firm can confirm whether your matter falls within its practice areas.'} value={faqs} onChange={(event) => setFaqs(event.target.value)} /><div className="settings-footer">{notice && <span className="inline-notice">{notice}</span>}<button className="button primary" onClick={() => void save()} disabled={saving}>{saving ? 'Saving…' : 'Save firm intake setup'}</button></div></section><aside className="panel settings-aside"><div className="eyebrow">FIRM PROFILE</div><h2>{tenant.name}</h2><label className="field-label">Firm time zone (IANA)<span>Enter the firm's local IANA time zone. New firms default to Eastern Time and can be changed here.</span></label><input className="input-field" value={timezone} onChange={(event) => setTimezone(event.target.value.trim())} placeholder="America/New_York" /><div className="privacy-note"><ShieldCheck size={16} /><span>Changes apply to the active firm. Only authorized firm administrators can edit this setup.</span></div></aside></div>;
 }
 
-const emptyProviderFields = () => ({ geminiApiKey: '', cartesiaApiKey: '', cartesiaVoiceId: '', calcomApiKey: '', calcomEventTypeId: '', calcomEventTypeSlug: '', calcomUsername: '', calcomTeamSlug: '', accountSid: '', authToken: '', phoneNumber: '', supabaseUrl: '', supabaseSecretKey: '' });
+const emptyProviderFields = () => ({ geminiApiKey: '', cartesiaApiKey: '', cartesiaVoiceId: '', calcomApiKey: '', calcomEventTypeId: '', calcomEventTypeSlug: '', calcomUsername: '', calcomTeamSlug: '', accountSid: '', authToken: '', phoneNumber: '', supabaseUrl: '', supabaseSecretKey: '', supabaseManagementToken: '' });
 type ProviderFields = ReturnType<typeof emptyProviderFields>;
 
 function Integrations({ tenant }: { tenant: Company }) {
@@ -345,8 +345,8 @@ function Integrations({ tenant }: { tenant: Company }) {
     let payload: Record<string, unknown> = {};
     if (provider === 'supabase') {
       try {
-        const result = await api.connectSupabase(tenant.id, fields.supabaseUrl.trim(), fields.supabaseSecretKey, tenant);
-        setFields({ ...fields, supabaseUrl: '', supabaseSecretKey: '' });
+        const result = await api.connectSupabase(tenant.id, fields.supabaseUrl.trim(), fields.supabaseSecretKey, tenant, fields.supabaseManagementToken.trim());
+        setFields({ ...fields, supabaseUrl: '', supabaseSecretKey: '', supabaseManagementToken: '' });
         await refresh();
         setNotice(result.message);
       } catch (cause) {
@@ -384,9 +384,9 @@ function Integrations({ tenant }: { tenant: Company }) {
   const textInput = (key: keyof ProviderFields, label: string, placeholder?: string) => <label className="form-field" key={key}><span>{label}</span><input type="text" autoComplete="off" value={fields[key]} onChange={(event) => setFields({ ...fields, [key]: event.target.value })} placeholder={placeholder ?? `Enter ${label.toLowerCase()}`} /></label>;
   return <div className="integrations-layout"><section className="panel provider-list"><div className="panel-head"><div><div className="eyebrow">PROVIDER CONFIGURATION</div><h2>Integration status</h2></div></div>{providers.map((item) => <button key={item.id} className={`integration-row ${provider === item.id ? 'selected' : ''}`} onClick={() => { setProvider(item.id); setNotice(''); }}><span className={`provider-icon ${item.id}`}><i /></span><span className="integration-row-text"><strong>{item.label}</strong><small>{item.id === 'supabase' ? 'Each firm connects its own Supabase project.' : providerInfo[item.id]?.description}</small></span><span className={`readiness-state ${isConfigured(item.id) ? 'ok' : ''}`}><i />{isConfigured(item.id) ? 'Configured' : 'Needs setup'}</span></button>)}</section><section className="panel integration-form"><div className="eyebrow">CONFIGURATION</div><h2>{provider === 'supabase' ? 'Firm-owned Supabase project' : providerInfo[provider].title}</h2><p>{provider === 'supabase' ? "Connect this clinic’s own Supabase project. Its workspace settings, encrypted provider keys, call records and consultation metadata stay in that project. No central Supabase project or server-side registry is used. Entering a different project URL changes this browser’s connection only; it does not copy call or consultation records between projects." : providerInfo[provider].description}</p>{provider === 'supabase' ? <>
     <div className="readiness-row"><span className="provider-name">Connection status</span><span className={`readiness-state ${supabaseStatus.configured ? 'ok' : ''}`}><i />{supabaseStatus.configured ? 'Verified' : 'Not connected'}</span></div>
-    {supabaseStatus.configured && <div className="readiness-list"><div className="readiness-row"><span className="provider-name">Project reference</span><span className="readiness-state">{supabaseStatus.projectRef}</span></div><div className="readiness-row"><span className="provider-name">CounselDesk firm schema</span><span className="readiness-state">v{supabaseStatus.schemaVersion}</span></div>{supabaseStatus.lastVerifiedAt && <div className="readiness-row"><span className="provider-name">Last verified</span><span className="readiness-state">{new Date(supabaseStatus.lastVerifiedAt).toLocaleString()}</span></div>}</div>}
-    <div className="privacy-note"><ShieldCheck size={16} /><span>First, run both clinic migrations in this project’s SQL Editor: <a href="https://github.com/rahil565665-afk/dentdesk/blob/main/supabase/tenant-migrations/0001_dentdesk_operational_schema.sql" target="_blank" rel="noreferrer">0001 operational schema</a> and <a href="https://github.com/rahil565665-afk/dentdesk/blob/main/supabase/tenant-migrations/0002_dentdesk_workspace_and_integrations.sql" target="_blank" rel="noreferrer">0002 workspace and integrations</a>. Then enter this clinic’s project URL and secret/service-role key below. The connection is local to this browser; there is no central directory. The connection is kept in an encrypted HttpOnly cookie in this browser. The Supabase key is not stored in a shared database or sent to the Python voice runtime.</span></div>
-    <form onSubmit={(event) => void save(event)}>{textInput('supabaseUrl', 'Supabase project URL', 'https://abcdefghijklmnopqrst.supabase.co')}{secretInput('supabaseSecretKey', 'Supabase secret key (service role)')}<div className="form-bottom"><span className="inline-notice">{notice}</span><button className="button primary" disabled={saving}>{saving ? 'Verifying…' : supabaseStatus.configured ? 'Verify and rotate key' : 'Verify and connect'}</button></div></form>
+    {supabaseStatus.configured && <div className="readiness-list"><div className="readiness-row"><span className="provider-name">Project reference</span><span className="readiness-state">{supabaseStatus.projectRef}</span></div><div className="readiness-row"><span className="provider-name">CounselDesk firm schema</span><span className="readiness-state">v{supabaseStatus.schemaVersion}</span></div>{(supabaseStatus.schemaVersion ?? 0) < 3 && <div className="readiness-row"><span className="provider-name">Schema update</span><span className="readiness-state">Reconnect with a Management API token to apply migration 0003.</span></div>}{supabaseStatus.lastVerifiedAt && <div className="readiness-row"><span className="provider-name">Last verified</span><span className="readiness-state">{new Date(supabaseStatus.lastVerifiedAt).toLocaleString()}</span></div>}</div>}
+    <div className="privacy-note"><ShieldCheck size={16} /><span>Enter this clinic’s own Supabase project URL and secret/service-role key below. Existing schema v2 databases can be upgraded automatically with migration 0003 when you provide a one-time Management API token. The token is used only for this request and is not stored in Vercel, the browser, or the voice runtime. The connection remains in an encrypted HttpOnly cookie in this browser; the Supabase key is never sent to the Python voice runtime.</span></div>
+    <form onSubmit={(event) => void save(event)}>{textInput('supabaseUrl', 'Supabase project URL', 'https://abcdefghijklmnopqrst.supabase.co')}{secretInput('supabaseSecretKey', 'Supabase secret key (service role)')}{secretInput('supabaseManagementToken', 'Supabase Management API token (required only for schema upgrades)')}<div className="form-bottom"><span className="inline-notice">{notice}</span><button className="button primary" disabled={saving}>{saving ? 'Verifying…' : supabaseStatus.configured ? 'Verify and rotate key' : 'Verify and connect'}</button></div></form>
     {supabaseStatus.configured && <div className="modal-actions"><button className="button ghost" disabled={saving} onClick={() => void disconnectSupabase()}>Disconnect firm database</button></div>}
     <div className="secret-footnote"><ShieldCheck size={15} />Every clinic connects its own Supabase project. There is no central/platform Supabase project.</div>
   </> : <>
@@ -423,11 +423,12 @@ function WorkingHoursEditor({ value, onChange }: { value: Record<string, { enabl
 }
 function ConnectExistingClinicModal({ onClose, onConnect, onOpenWorkspace }: {
   onClose: () => void;
-  onConnect: (url: string, secretKey: string) => Promise<Company>;
+  onConnect: (url: string, secretKey: string, managementToken: string) => Promise<Company>;
   onOpenWorkspace: () => void;
 }) {
   const [url, setUrl] = useState('');
   const [secretKey, setSecretKey] = useState('');
+  const [managementToken, setManagementToken] = useState('');
   const [error, setError] = useState('');
   const [connecting, setConnecting] = useState(false);
   const [connected, setConnected] = useState<Company | null>(null);
@@ -436,7 +437,7 @@ function ConnectExistingClinicModal({ onClose, onConnect, onOpenWorkspace }: {
 
   function requestClose() {
     if (connecting) return;
-    if ((url || secretKey) && !connected && !window.confirm('Close without connecting this clinic? The entered connection details will be discarded.')) return;
+    if ((url || secretKey || managementToken) && !connected && !window.confirm('Close without connecting this clinic? The entered connection details will be discarded.')) return;
     onClose();
   }
   closeRef.current = requestClose;
@@ -465,7 +466,7 @@ function ConnectExistingClinicModal({ onClose, onConnect, onOpenWorkspace }: {
     setConnecting(true);
     setError('');
     try {
-      const tenant = await onConnect(url.trim(), secretKey);
+      const tenant = await onConnect(url.trim(), secretKey, managementToken.trim());
       if (mountedRef.current) setConnected(tenant);
     } catch (cause) {
       if (mountedRef.current) setError(cause instanceof Error ? cause.message : 'Could not connect this clinic. Check its Supabase URL, key and migrations.');
@@ -484,11 +485,12 @@ function ConnectExistingClinicModal({ onClose, onConnect, onOpenWorkspace }: {
         <button type="button" className="icon-button" onClick={requestClose} disabled={connecting} aria-label="Close"><X size={18} /></button>
       </div>
       {!connected ? <>
-        <p>Enter the Supabase project URL and secret key for a clinic that already has CounselDesk migrations applied. The app finds its existing workspace record and adds it to this browser only. It does not create a new clinic or use a central registry.</p>
+        <p>Enter the Supabase project URL and secret key for a clinic that already has CounselDesk data. Existing schema v2 databases can be upgraded automatically; provide a one-time Management API token to apply migration 0003. The app preserves the workspace ID and records and adds the connection to this browser only.</p>
         {error && <div className="alert error">{error}</div>}
         <form onSubmit={(event) => void submit(event)}>
           <label className="form-field"><span>Clinic Supabase project URL</span><input required type="url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://your-project-ref.supabase.co" autoComplete="url" /></label>
           <label className="form-field"><span>Clinic Supabase secret key (backend-only)</span><input required type="password" autoComplete="new-password" value={secretKey} onChange={(event) => setSecretKey(event.target.value)} placeholder="sb_secret_… or service_role JWT" /></label>
+          <label className="form-field"><span>Supabase Management API token · schema upgrade only</span><input type="password" autoComplete="new-password" value={managementToken} onChange={(event) => setManagementToken(event.target.value)} placeholder="sbp_… (migrations read + write)" /><small>Required only for schema v2 or older. The token is used for this migration request only and is not saved.</small></label>
           <div className="privacy-note"><ShieldCheck size={16} /><span>The app looks for exactly one CounselDesk workspace in this clinic's own database. It stores the connection as an encrypted HttpOnly cookie in this browser; the key is not saved in localStorage. You can repeat this step on every browser or device that needs access.</span></div>
           <div className="modal-actions">
             <button type="button" className="button ghost" onClick={requestClose} disabled={connecting}>Cancel</button>
@@ -676,7 +678,7 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
         setSupabaseManagementToken('');
         setCreatedTenant(created);
         setBuildState('live');
-        setBuildStatus('The firm database was provisioned, both schema migrations were verified, and the receptionist settings were saved. Its voice agent uses the shared Vercel runtime; no separate deployment was created.');
+        setBuildStatus('The firm database was provisioned, all three schema migrations were verified, and the receptionist settings were saved. Its voice agent uses the shared Vercel runtime; no separate deployment was created.');
       }
     } catch (cause) {
       if (mountedRef.current) setError(cause instanceof Error ? cause.message : 'Could not create the firm intake assistant. Check the details and try again.');
@@ -705,10 +707,10 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
             <div className="eyebrow">STEP 1 · FIRM DATABASE</div>
             <h3 id="firm-database-heading">Connect this firm’s own Supabase project</h3>
             <p>Every receptionist uses a separate Supabase project. Enter this firm’s project URL and backend secret key here; these are not shared with another receptionist.</p>
-            <div className="privacy-note"><ShieldCheck size={16} /><span>For a new or unprovisioned project, provide a project-scoped Supabase Management API token so CounselDesk can install its two migrations. The token is used only for this firm’s creation request. It is never saved, added to the shared Vercel environment, or sent to the voice runtime. Projects that already have CounselDesk schema version 2 do not need a token.</span></div>
+            <div className="privacy-note"><ShieldCheck size={16} /><span>For a new or unprovisioned project, provide a project-scoped Supabase Management API token so CounselDesk can install its three migrations. The token is used only for this firm’s creation request. It is never saved, added to the shared Vercel environment, or sent to the voice runtime. Projects that already have CounselDesk schema version 3 do not need a token.</span></div>
             <label className="form-field"><span>Firm Supabase project URL</span><input required type="url" value={supabaseUrl} onChange={(event) => setSupabaseUrl(event.target.value)} placeholder="https://your-project-ref.supabase.co" autoComplete="url" /></label>
             {secretField('Firm Supabase secret key (backend-only)', supabaseSecretKey, setSupabaseSecretKey, true)}
-            <label className="form-field"><span>Supabase Management API token · one-time schema setup</span><input type="password" autoComplete="new-password" value={supabaseManagementToken} onChange={(event) => setSupabaseManagementToken(event.target.value)} placeholder="sbp_… (migrations read + write)" /><small>Required only when this firm’s project does not already have CounselDesk schema v2. Create a project-scoped token with <code>database_migrations_read</code> and <code>database_migrations_write</code> permissions in <a href="https://supabase.com/dashboard/account/tokens" target="_blank" rel="noopener noreferrer">Supabase Access Tokens</a>. Paste it here; do not put it in the project secret-key field. It is discarded after the request.</small></label>
+            <label className="form-field"><span>Supabase Management API token · one-time schema setup</span><input type="password" autoComplete="new-password" value={supabaseManagementToken} onChange={(event) => setSupabaseManagementToken(event.target.value)} placeholder="sbp_… (migrations read + write)" /><small>Required only when this firm’s project does not already have CounselDesk schema v3. Create a project-scoped token with <code>database_migrations_read</code> and <code>database_migrations_write</code> permissions in <a href="https://supabase.com/dashboard/account/tokens" target="_blank" rel="noopener noreferrer">Supabase Access Tokens</a>. Paste it here; do not put it in the project secret-key field. It is discarded after the request.</small></label>
           </section>
           <div className="eyebrow form-step-label">STEP 2 · FIRM PROFILE</div>
 

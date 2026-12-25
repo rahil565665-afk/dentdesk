@@ -135,17 +135,17 @@ export const api = {
     upsertDirectory(tenant);
     return tenant;
   },
-  connectExistingSupabase: async (url: string, secretKey: string) => {
+  connectExistingSupabase: async (url: string, secretKey: string, managementToken = '') => {
     const result = await request<{ tenant: Company; supabase: { configured: boolean; projectRef: string; schemaVersion: number; lastVerifiedAt: string } }>('/api/tenants/connect-existing', {
       method: 'POST',
-      body: JSON.stringify({ url, secretKey }),
-    }, 35_000);
+      body: JSON.stringify({ url, secretKey, managementToken }),
+    }, 180_000);
     const tenant = { ...result.tenant, connectionStatus: 'connected' as const };
     upsertDirectory(tenant);
     return tenant;
   },
   supabaseStatus: async (id: string) => (await request<{ supabase: { configured: boolean; projectRef?: string; schemaVersion?: number; lastVerifiedAt?: string } }>(`/api/tenants/${encodeURIComponent(id)}/supabase`)).supabase,
-  connectSupabase: async (id: string, url: string, secretKey: string, workspace: Company) => { const result = await request<{ ok: boolean; supabase: { configured: boolean; projectRef: string; schemaVersion: number }; message: string }>(`/api/tenants/${encodeURIComponent(id)}/supabase`, { method: 'PUT', body: JSON.stringify({ url, secretKey, workspace: directoryEntry(workspace) }) }); await api.getTenant(id); return result; },
+  connectSupabase: async (id: string, url: string, secretKey: string, workspace: Company, managementToken = '') => { const result = await request<{ ok: boolean; supabase: { configured: boolean; projectRef: string; schemaVersion: number }; message: string }>(`/api/tenants/${encodeURIComponent(id)}/supabase`, { method: 'PUT', body: JSON.stringify({ url, secretKey, managementToken, workspace: directoryEntry(workspace) }) }, 180_000); await api.getTenant(id); return result; },
   disconnectSupabase: async (id: string) => request<{ ok: boolean; message: string }>(`/api/tenants/${encodeURIComponent(id)}/supabase`, { method: 'DELETE' }),
   integrations: async (id: string) => (await request<{ integrations: Record<string, IntegrationStatus> }>(`/api/tenants/${encodeURIComponent(id)}/integrations`)).integrations,
   updateIntegration: async (id: string, provider: string, values: Record<string, unknown>) => request<{ ok: boolean; provider: string; message: string }>(`/api/tenants/${encodeURIComponent(id)}/integrations`, { method: 'PUT', body: JSON.stringify({ provider, ...values }) }),

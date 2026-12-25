@@ -8,4 +8,38 @@ export const TENANT_MIGRATIONS = [
     name: '202612250002_dentdesk_workspace_and_integrations',
     sql: "-- Run this after 0001_dentdesk_operational_schema.sql in EACH clinic's own Supabase project.\n-- This clinic database holds only this clinic's settings, encrypted integration keys,\n-- call metadata and consultation metadata. There is no platform-wide Supabase database.\n-- Supabase's Management API migration runner owns the transaction.\n-- Keep transaction-control statements out of this migration.\nCREATE TABLE IF NOT EXISTS public.dentdesk_firm (\n  id uuid PRIMARY KEY,\n  slug text NOT NULL UNIQUE,\n  name text NOT NULL,\n  business_type text NOT NULL DEFAULT 'law_firm',\n  is_active boolean NOT NULL DEFAULT true,\n  timezone text NOT NULL DEFAULT 'America/New_York',\n  receptionist_config jsonb NOT NULL DEFAULT '{}'::jsonb,\n  integration_status jsonb NOT NULL DEFAULT '{}'::jsonb,\n  created_at timestamptz NOT NULL DEFAULT now(),\n  updated_at timestamptz NOT NULL DEFAULT now(),\n  CONSTRAINT dentdesk_firm_slug_format CHECK (slug ~ '^[a-z0-9]+(?:-[a-z0-9]+)*$'),\n  CONSTRAINT dentdesk_firm_name_length CHECK (char_length(name) BETWEEN 1 AND 160)\n);\n\nCREATE TABLE IF NOT EXISTS public.dentdesk_tenant_integrations (\n  provider text PRIMARY KEY,\n  status text NOT NULL CHECK (status IN ('connected', 'disconnected')),\n  ciphertext text NOT NULL,\n  nonce text NOT NULL,\n  auth_tag text NOT NULL,\n  key_version integer NOT NULL DEFAULT 1 CHECK (key_version >= 1),\n  last_verified_at timestamptz,\n  updated_at timestamptz NOT NULL DEFAULT now(),\n  CONSTRAINT dentdesk_tenant_integrations_provider_check CHECK (provider ~ '^[a-z][a-z0-9_-]{0,63}$')\n);\n\nCREATE TABLE IF NOT EXISTS public.dentdesk_audit_events (\n  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),\n  event_type text NOT NULL,\n  details jsonb NOT NULL DEFAULT '{}'::jsonb,\n  created_at timestamptz NOT NULL DEFAULT now()\n);\nCREATE INDEX IF NOT EXISTS dentdesk_audit_events_created_idx\n  ON public.dentdesk_audit_events (created_at DESC);\n\nALTER TABLE public.dentdesk_firm ENABLE ROW LEVEL SECURITY;\nALTER TABLE public.dentdesk_tenant_integrations ENABLE ROW LEVEL SECURITY;\nALTER TABLE public.dentdesk_audit_events ENABLE ROW LEVEL SECURITY;\n\nREVOKE ALL ON public.dentdesk_firm, public.dentdesk_tenant_integrations, public.dentdesk_audit_events FROM anon, authenticated;\nGRANT ALL ON public.dentdesk_firm, public.dentdesk_tenant_integrations, public.dentdesk_audit_events TO service_role;\nGRANT USAGE ON SCHEMA public TO service_role;\n\nINSERT INTO public.dentdesk_schema_version(version) VALUES (2)\nON CONFLICT (version) DO NOTHING;\n",
   },
+  {
+    name: '202612250003_dentdesk_tenant_foreign_key_compatibility',
+    sql: `-- Remove stale tenant_id foreign keys from pre-CounselDesk operational tables.
+-- Each firm has an independent database; tenant_id is a scoped identifier in that
+-- database, not a foreign key to a legacy platform table or the current firm row.
+-- Keep call_id and last_call_id references intact.
+DO $migration$
+DECLARE
+  legacy_constraint record;
+BEGIN
+  FOR legacy_constraint IN
+    SELECT table_class.relname AS table_name, constraint_row.conname AS constraint_name
+    FROM pg_constraint AS constraint_row
+    JOIN pg_class AS table_class ON table_class.oid = constraint_row.conrelid
+    JOIN pg_namespace AS table_schema ON table_schema.oid = table_class.relnamespace
+    JOIN pg_attribute AS table_column
+      ON table_column.attrelid = table_class.oid
+     AND table_column.attnum = ANY(constraint_row.conkey)
+    WHERE constraint_row.contype = 'f'
+      AND cardinality(constraint_row.conkey) = 1
+      AND cardinality(constraint_row.confkey) = 1
+      AND table_schema.nspname = 'public'
+      AND table_class.relname IN ('call_logs', 'conversation_messages', 'receptionist_appointments')
+      AND table_column.attname = 'tenant_id'
+  LOOP
+    EXECUTE format('ALTER TABLE public.%I DROP CONSTRAINT %I', legacy_constraint.table_name, legacy_constraint.constraint_name);
+  END LOOP;
+END
+$migration$;
+
+INSERT INTO public.dentdesk_schema_version(version) VALUES (3)
+ON CONFLICT (version) DO NOTHING;
+`,
+  },
 ] as const;

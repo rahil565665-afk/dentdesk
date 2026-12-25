@@ -3,14 +3,15 @@ import { PipecatClient } from '@pipecat-ai/client-js';
 import { ProtobufFrameSerializer, WebSocketTransport } from '@pipecat-ai/websocket-transport';
 import { AudioLines, Check, CircleStop, Headphones, Mic, MicOff, Phone, ShieldAlert, X } from 'lucide-react';
 import type { Company, VoiceStatus } from './types.js';
-import { shouldReportUnexpectedDisconnect } from './voice-session.js';
+import { getVoiceErrorDetails, shouldReportUnexpectedDisconnect } from './voice-session.js';
 
 interface Transcript { role: 'assistant' | 'user' | 'system'; text: string; }
 interface Pending { approvalId: string; summary: string; }
 interface VoiceTokenResponse { token: string; expiresInSeconds: number; }
 
-const RUNTIME_CONNECT_TIMEOUT_MS = 60_000;
+const RUNTIME_CONNECT_TIMEOUT_MS = 20_000;
 const HEALTH_REQUEST_TIMEOUT_MS = 4_000;
+const TURN_RESPONSE_TIMEOUT_MS = 35_000;
 
 function makeWebSocketUrl(agentUrl: string, tenantId: string): string {
   const url = new URL(agentUrl, window.location.origin);
@@ -46,6 +47,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const userDraftRef = useRef(false);
   const outputSegmentRef = useRef<number | string | null>(null);
   const endCallTimerRef = useRef<number | null>(null);
+  const turnResponseTimerRef = useRef<number | null>(null);
 
   useEffect(() => { transcriptRef.current?.scrollTo({ top: transcriptRef.current.scrollHeight, behavior: 'smooth' }); }, [transcript]);
   useEffect(() => {
@@ -57,12 +59,18 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     runAbortRef.current?.abort();
     if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
     if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
+    if (turnResponseTimerRef.current !== null) window.clearTimeout(turnResponseTimerRef.current);
     const client = clientRef.current;
     clientRef.current = null;
     if (client) void client.disconnect().catch(() => {});
   }, []);
 
   function appendTranscript(item: Transcript) { setTranscript((rows) => [...rows, item]); }
+
+  function clearTurnResponseTimer() {
+    if (turnResponseTimerRef.current !== null) window.clearTimeout(turnResponseTimerRef.current);
+    turnResponseTimerRef.current = null;
+  }
 
   async function waitForAgent(signal: AbortSignal): Promise<boolean> {
     const deadline = Date.now() + RUNTIME_CONNECT_TIMEOUT_MS;
@@ -163,26 +171,43 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             intentionalEnd = false;
             if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
             endCallTimerRef.current = null;
+            clearTurnResponseTimer();
             setStatus((current) => current === 'error' ? 'error' : 'disconnected');
             if (shouldReportUnexpectedDisconnect(wasIntentionalEnd, runController.signal.aborted, sessionFailed)) {
               setError('The voice connection ended unexpectedly. Vercel Hobby allows a maximum of five minutes per function session; shorter disconnects can also be caused by network or provider issues. Start a new test session to continue.');
             }
           },
-          onBotReady: () => { setError(''); setStatus('listening'); },
-          onError: () => {
-            sessionFailed = true;
-            if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
-            heartbeatRef.current = null;
-            setError('The voice session encountered a connection error. Please try again.');
+          onBotReady: () => { clearTurnResponseTimer(); setError(''); setStatus('listening'); },
+          onError: (message) => {
+            const failure = getVoiceErrorDetails(message);
+            setError(failure.message);
             setPending(null);
+            clearTurnResponseTimer();
             if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
             endCallTimerRef.current = null;
-            setStatus('error');
-            if (clientRef.current === client) clientRef.current = null;
-            void client?.disconnect().catch(() => {});
+            if (failure.fatal) {
+              sessionFailed = true;
+              if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
+              heartbeatRef.current = null;
+              setStatus('error');
+              if (clientRef.current === client) clientRef.current = null;
+              void client?.disconnect().catch(() => {});
+            } else {
+              // A non-fatal Pipecat provider/LLM error ends the turn, not the transport.
+              setStatus('listening');
+            }
           },
           onUserInput: (data) => {
             if (!data.text?.trim()) return;
+            if (data.final) {
+              clearTurnResponseTimer();
+              turnResponseTimerRef.current = window.setTimeout(() => {
+                turnResponseTimerRef.current = null;
+                if (clientRef.current !== client) return;
+                setError('The assistant did not respond within 35 seconds. You can try speaking again; check the firm’s Gemini and Cartesia connections if this continues.');
+                setStatus('listening');
+              }, TURN_RESPONSE_TIMEOUT_MS);
+            }
             const replaceDraft = userDraftRef.current;
             userDraftRef.current = !data.final;
             setTranscript((rows) => {
@@ -193,6 +218,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onBotOutput: (data) => {
             if (!data.text?.trim()) return;
+            clearTurnResponseTimer();
+            setError('');
             const segmentId = data.segment_id ?? null;
             const sameSegment = segmentId === null || segmentId === outputSegmentRef.current;
             outputSegmentRef.current = segmentId;
@@ -204,8 +231,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               return [...rows, { role: 'assistant', text: data.text }];
             });
           },
-          onUserStartedSpeaking: () => setStatus('processing'),
-          onBotStartedSpeaking: () => setStatus('speaking'),
+          onUserStartedSpeaking: () => { setError(''); setStatus('processing'); },
+          onBotStartedSpeaking: () => { clearTurnResponseTimer(); setError(''); setStatus('speaking'); },
           onBotStoppedSpeaking: () => {
             setStatus('listening');
             if (intentionalEnd) {
@@ -312,6 +339,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     heartbeatRef.current = null;
     if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
     endCallTimerRef.current = null;
+    clearTurnResponseTimer();
     const client = clientRef.current;
     clientRef.current = null;
     if (client) void client.disconnect().catch(() => {});

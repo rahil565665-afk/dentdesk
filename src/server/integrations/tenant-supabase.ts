@@ -171,7 +171,7 @@ export async function discoverExistingTenantWorkspace(
   const existing = await client.from('dentdesk_firm').select('id').limit(2);
   if (existing.error) {
     console.error('[tenant-db] existing workspace discovery failed', { code: existing.error.code ?? 'unknown' });
-    throw new HttpError(400, 'This Supabase project has not been provisioned for CounselDesk. To create a new receptionist, use Add Law Firm and provide a Supabase Management API token for automatic setup. To reconnect an existing clinic, apply both clinic migrations first.');
+    throw new HttpError(400, 'This Supabase project has not been provisioned for CounselDesk. To create a new receptionist, use Add Law Firm and provide a Supabase Management API token for automatic setup. To reconnect an existing clinic, use Connect existing clinic and provide a one-time Management API token to apply any missing migrations.');
   }
   const existingRows = existing.data ?? [];
   if (existingRows.length > 1) {
@@ -255,7 +255,7 @@ async function verifyFirmProject(url: string, secretKey: string): Promise<number
       throw new HttpError(400, 'Supabase rejected this key. Use the project secret key (sb_secret_*) or legacy service_role key, not a publishable/anon key.');
     }
     if (response.status === 404) {
-      throw new HttpError(400, 'This Supabase project has not been provisioned for CounselDesk. For a new receptionist, use Add Law Firm with a Supabase Management API token; for an existing clinic, apply both clinic migrations before reconnecting.');
+      throw new HttpError(400, 'This Supabase project has not been provisioned for CounselDesk. For a new receptionist, use Add Law Firm with a Supabase Management API token; for an existing clinic, use Connect existing clinic with a one-time Management API token to apply any missing migration.');
     }
     throw new HttpError(502, `Firm Supabase project verification failed with HTTP ${response.status}. Check its URL, key and migrations.`);
   }
@@ -295,7 +295,7 @@ function migrationFailureDetails(payload: unknown, secrets: string[]): { message
 }
 
 /**
- * Install the two CounselDesk schema migrations in a newly connected firm project.
+ * Install the three CounselDesk schema migrations in a connected firm project.
  * The Supabase project API key cannot execute DDL. The project-scoped Management API
  * token is used only for these migration requests and is never persisted.
  */
@@ -337,13 +337,13 @@ export async function applyTenantMigrations(
     throw new HttpError(503, 'Could not reach this firm Supabase project to inspect its schema. Check its URL and network access.');
   }
 
-  if (currentVersion >= 2) return { schemaVersion: currentVersion, appliedMigrations: [] };
+  if (currentVersion >= 3) return { schemaVersion: currentVersion, appliedMigrations: [] };
 
   const managementToken = rawManagementToken.trim();
   if (!managementToken || managementToken.length > 512 || /[\r\n]/.test(managementToken)) {
     throw new HttpError(
       400,
-      'This Supabase project is reachable, but it does not contain the CounselDesk schema. Add a Supabase Management API token with database_migrations_read and database_migrations_write permissions so CounselDesk can install its two migrations automatically.',
+      'This Supabase project is reachable, but it does not contain the CounselDesk schema. Add a Supabase Management API token with database_migrations_read and database_migrations_write permissions so CounselDesk can install its three migrations automatically.',
     );
   }
 
@@ -422,6 +422,9 @@ export async function applyTenantMigrations(
   }
 
   const schemaVersion = await verifyFirmProject(url, secretKey);
+  if (schemaVersion < 3) {
+    throw new HttpError(502, 'The firm database migration history was updated, but schema version 3 could not be verified. No new workspace was created. Check the migration history and retry.');
+  }
   return { schemaVersion, appliedMigrations };
 }
 
