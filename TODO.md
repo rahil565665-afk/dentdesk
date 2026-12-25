@@ -1,6 +1,6 @@
 # CounselDesk delivery checklist
 
-> **Production status — checked 24 December 2026:** PR #17 has been merged into `main` as commit `b7deddb162c333f865c889608fd1a80c4e25a3dc`, removing the central Platform Supabase registry and making each clinic's own Supabase project the source of truth. Vercel automatically started Production deployment `dpl_7tBATKtz94SP5F1bckigfpRUWDxo` from that commit, but the deployment was canceled before it replaced the active release. The live Production deployment therefore remains `dpl_CTHzvhfDNuqrDJco6v189q9aLpH7`, commit `15ecef9bd2ad17b1ae8763f2adee98509bdbdfab`, which still uses the older Cloudflare D1 clinic directory and per-clinic Render voice services. The merged independent-Supabase/shared-Vercel architecture is in `main` but is **not live in Production yet**.
+> **Production status — checked 25 December 2026:** PR #18 is merged as `6245e8e085f8b10f3e9f0846c99a19ad9ddf092a`; Production deployment `dpl_FvhxZXtS5RDgcBFjFpKZe6FmsY9S` is `READY` and owns https://dentdesk-hobby-preview.vercel.app. Build/TypeScript checks, 17 Node tests, 21 Python voice-runtime tests, and HTTP health checks passed. Live first-time Supabase provisioning and real provider-backed audio sessions remain to be validated with a firm's own project/token and Gemini or Cartesia credentials.
 
 
 ## Implemented in the corrective per-clinic architecture
@@ -35,7 +35,7 @@
 - [ ] Validate microphone permissions, interruptions, disconnect behavior, and the Hobby five-minute session limit.
 - [ ] Validate Cal.com availability, booking, rescheduling, and cancellation using test calendars.
 - [ ] Complete privacy, security, legal, and load reviews before real client-facing call operations.
-- [ ] Keep the existing Production deployment intact until this correction passes CI and all cutover smoke tests.
+- [ ] Before enabling client-facing voice intake, complete a real first-time clinic setup with a scoped Supabase Management API token, then test a live Gemini or Cartesia browser call. Roll back the Production alias if either fails.
 
 ## Known limits
 

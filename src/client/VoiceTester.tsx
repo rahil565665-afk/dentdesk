@@ -3,6 +3,7 @@ import { PipecatClient } from '@pipecat-ai/client-js';
 import { ProtobufFrameSerializer, WebSocketTransport } from '@pipecat-ai/websocket-transport';
 import { AudioLines, Check, CircleStop, Headphones, Mic, MicOff, Phone, ShieldAlert, X } from 'lucide-react';
 import type { Company, VoiceStatus } from './types.js';
+import { shouldReportUnexpectedDisconnect } from './voice-session.js';
 
 interface Transcript { role: 'assistant' | 'user' | 'system'; text: string; }
 interface Pending { approvalId: string; summary: string; }
@@ -44,7 +45,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const transcriptRef = useRef<HTMLDivElement | null>(null);
   const userDraftRef = useRef(false);
   const outputSegmentRef = useRef<number | string | null>(null);
-  const pendingEndRef = useRef(false);
   const endCallTimerRef = useRef<number | null>(null);
 
   useEffect(() => { transcriptRef.current?.scrollTo({ top: transcriptRef.current.scrollHeight, behavior: 'smooth' }); }, [transcript]);
@@ -102,6 +102,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     if (startingRef.current || clientRef.current) return;
     setError(''); setTranscript([]); setElapsed(0); setPending(null); setStatus('connecting');
     userDraftRef.current = false; outputSegmentRef.current = null;
+    if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
+    endCallTimerRef.current = null;
     if (!tenant.agentUrl?.trim()) {
       setError('The shared Vercel voice runtime URL is missing for this firm. Reload the firm workspace and try again.');
       setStatus('error');
@@ -109,6 +111,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     }
     startingRef.current = true;
     const runController = new AbortController();
+    let intentionalEnd = false;
+    let sessionFailed = false;
     runAbortRef.current = runController;
     try {
       const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id);
@@ -149,25 +153,28 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onConnected: () => setStatus('connecting'),
           onDisconnected: () => {
+            // Ignore a late disconnect callback from a prior call after a new call has started.
+            if (clientRef.current !== client) return;
             if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
             heartbeatRef.current = null;
             if (clientRef.current === client) clientRef.current = null;
             setPending(null);
-            pendingEndRef.current = false;
+            const wasIntentionalEnd = intentionalEnd;
+            intentionalEnd = false;
             if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
             endCallTimerRef.current = null;
             setStatus((current) => current === 'error' ? 'error' : 'disconnected');
-            if (!pendingEndRef.current && !runController.signal.aborted) {
+            if (shouldReportUnexpectedDisconnect(wasIntentionalEnd, runController.signal.aborted, sessionFailed)) {
               setError('The voice connection ended unexpectedly. Vercel Hobby allows a maximum of five minutes per function session; shorter disconnects can also be caused by network or provider issues. Start a new test session to continue.');
             }
           },
           onBotReady: () => { setError(''); setStatus('listening'); },
           onError: () => {
+            sessionFailed = true;
             if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
             heartbeatRef.current = null;
             setError('The voice session encountered a connection error. Please try again.');
             setPending(null);
-            pendingEndRef.current = false;
             if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
             endCallTimerRef.current = null;
             setStatus('error');
@@ -201,10 +208,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           onBotStartedSpeaking: () => setStatus('speaking'),
           onBotStoppedSpeaking: () => {
             setStatus('listening');
-            if (pendingEndRef.current) {
+            if (intentionalEnd) {
               if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
               endCallTimerRef.current = window.setTimeout(() => {
-                pendingEndRef.current = false;
                 endCallTimerRef.current = null;
                 const activeClient = clientRef.current;
                 clientRef.current = null;
@@ -251,12 +257,11 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               });
             }
             if (message.type === 'repair.call.end') {
-              pendingEndRef.current = true;
+              intentionalEnd = true;
               if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
               // Safety fallback; normally onBotStoppedSpeaking closes after the goodbye audio.
               endCallTimerRef.current = window.setTimeout(() => {
-                if (!pendingEndRef.current) return;
-                pendingEndRef.current = false;
+                if (!intentionalEnd) return;
                 endCallTimerRef.current = null;
                 const activeClient = clientRef.current;
                 clientRef.current = null;
@@ -287,6 +292,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       }
     } catch (cause) {
       if (!runController.signal.aborted) {
+        sessionFailed = true;
         setError(cause instanceof Error ? cause.message : 'Could not start the voice test. Please try again.');
         setStatus('error');
         const client = clientRef.current;
@@ -306,7 +312,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     heartbeatRef.current = null;
     if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
     endCallTimerRef.current = null;
-    pendingEndRef.current = false;
     const client = clientRef.current;
     clientRef.current = null;
     if (client) void client.disconnect().catch(() => {});
