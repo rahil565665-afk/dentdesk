@@ -250,7 +250,7 @@ export async function applyTenantMigrations(
   rawManagementToken: string,
 ): Promise<{ schemaVersion: number; appliedMigrations: string[] }> {
   const secretKey = rawKey.trim();
-  if (!secretKey || secretKey.length > 3000 || /[\\r\\n]/.test(secretKey) || secretKey.startsWith('sb_publishable_')) {
+  if (!secretKey || secretKey.length > 3000 || /[\r\n]/.test(secretKey) || secretKey.startsWith('sb_publishable_')) {
     throw new HttpError(400, 'Enter a Supabase project secret/service-role key, not a publishable or anon key.');
   }
   const { url, projectRef } = validateSupabaseUrl(rawUrl);
@@ -285,7 +285,7 @@ export async function applyTenantMigrations(
   if (currentVersion >= 2) return { schemaVersion: currentVersion, appliedMigrations: [] };
 
   const managementToken = rawManagementToken.trim();
-  if (!managementToken || managementToken.length > 512 || /[\\r\\n]/.test(managementToken)) {
+  if (!managementToken || managementToken.length > 512 || /[\r\n]/.test(managementToken)) {
     throw new HttpError(
       400,
       'This Supabase project is reachable, but it does not contain the CounselDesk schema. Add a Supabase Management API token with database_migrations_read and database_migrations_write permissions so CounselDesk can install its two migrations automatically.',
