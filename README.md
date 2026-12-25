@@ -2,8 +2,6 @@
 
 > **Architecture decision:** CounselDesk does **not** use, require, or provision a platform-wide Supabase project, central tenant registry, central credential database, or shared database for clinics. Each clinic independently connects its own Supabase project in its own workspace. That clinic's project is the source of truth for its workspace configuration, encrypted provider credentials, call records, and consultation records. There is no `PLATFORM_SUPABASE_URL` or `PLATFORM_SUPABASE_SECRET_KEY` environment variable.
 
-> **Production status — checked 25 December 2026:** PR #22 is merged as `6fbc5138134853fd756e1677a5922ee9ee51a726`; Vercel Production deployment `dpl_5EduqmGwc3F1UJfMzVZAhbeUrYDi` is `READY` and owns https://dentdesk-hobby-preview.vercel.app. The production dashboard and voice health endpoints return HTTP 200, and the health endpoint reports required configuration ready. CI passed the web tests/build and Python runtime tests. These checks do not replace a live first-time firm Supabase setup or a provider-backed browser voice call; those still require a real firm's project, scoped Management API token, and Gemini or Cartesia credentials.
-
 CounselDesk is a passcode-protected dashboard for configuring and testing AI legal-intake assistants. The dashboard, Node API, and Python/Pipecat voice runtime are intended to run in **one Vercel project and one Production deployment**. Creating a clinic creates a workspace record in that clinic's own Supabase project; it does not create another hosting service, Vercel project, deployment, or hostname.
 
 ## Supabase and clinic isolation
@@ -16,20 +14,21 @@ Inside a clinic workspace, an administrator enters that clinic's Supabase projec
 
 The Supabase **project itself must already exist** (create it in Supabase first). Adding a law firm in CounselDesk then creates the CounselDesk tables and workspace *inside that project*; it does not create a new Supabase project or use a pre-existing shared firm database.
 
-When you create a new receptionist, the server checks the selected project's migration history and automatically applies the two bundled migrations in order:
+When you create a new receptionist, the server checks the selected project's migration history and automatically applies the three bundled migrations in order:
 
 1. `supabase/tenant-migrations/0001_dentdesk_operational_schema.sql` — call logs, conversation metadata, appointments, and schema-version tracking.
-2. `supabase/tenant-migrations/0002_dentdesk_workspace_and_integrations.sql` — the firm's `dentdesk_firm` workspace, encrypted provider-integration table, and audit metadata. The Management API owns the transaction; these files intentionally contain no explicit `BEGIN`/`COMMIT` statements.
+2. `supabase/tenant-migrations/0002_dentdesk_workspace_and_integrations.sql` — the firm's `dentdesk_firm` workspace, encrypted provider-integration table, and audit metadata.
+3. `supabase/tenant-migrations/0003_dentdesk_tenant_foreign_key_compatibility.sql` — removes obsolete single-column `tenant_id` foreign keys from the operational tables. Schema v3 is required before the voice runtime issues a session token because call logs must be writable.
 
 A project secret/service-role key is sufficient for normal server-side table access, but it cannot invoke Supabase's Management API to run DDL. For a project that has not been provisioned, provide a **Supabase Management API token** with `database_migrations_read` and `database_migrations_write` permissions for that project. The token is used only for the provisioning request; it is not stored in the browser directory, clinic database, cookie, or Python voice runtime. The token is supplied separately for each firm in the Add Law Firm form and is never stored or configured as a shared environment variable.
 
-If the project already has schema version 2, the Management API token is not needed. If setup stops after the first migration, retrying checks migration history and applies only the missing migration. Never run these migrations in a shared platform database. New-firm onboarding checks for an existing `dentdesk_firm` workspace, then assigns a fresh tenant ID; it does not attempt to adopt legacy call or appointment rows. Those historical rows are left untouched and are not visible to the new workspace. **Connect existing clinic** is a separate recovery path and requires the operational records in that project to identify exactly one legacy tenant ID.
+A project already at schema version 3 or later needs no migration token. A project at schema version 2 still needs a one-time Supabase Management API token with `database_migrations_read` and `database_migrations_write` permissions to apply migration 0003. If setup stops partway through, retrying checks migration history and applies only the missing migrations. Never run these migrations in a shared platform database. New-firm onboarding checks for an existing `dentdesk_firm` workspace, then assigns a fresh tenant ID; it does not attempt to adopt legacy call or appointment rows. Those historical rows are left untouched and are not visible to the new workspace. **Connect existing clinic** is a separate recovery path and requires the operational records in that project to identify exactly one legacy tenant ID.
 
 ### Where clinic connections are kept
 
 The browser keeps a **local, non-secret directory** of connected clinics in its own `localStorage`. It contains workspace identifiers, display names, configuration summaries, and connection status only. It does not contain Supabase URLs, Supabase keys, Gemini keys, Cartesia keys, or Cal.com keys. Each connection cookie is path-scoped to `/api/tenants/<clinic-id>` so the browser does not send every clinic's cookie with unrelated API requests.
 
-Each clinic's Supabase URL and secret key are encrypted by the Node server using AES-256-GCM. The encrypted connection is returned as an HttpOnly, Secure (on HTTPS), SameSite cookie scoped to that clinic ID. The Node server decrypts it only when handling requests for that clinic. The Node API includes the selected clinic's opaque encrypted cookie value as a claim in the short-lived signed voice token. Python validates the token and forwards the encrypted cookie to the Node API over the authenticated bridge. Python does not decrypt it and never receives the plaintext Supabase URL or key.
+Each clinic's Supabase URL and secret key are encrypted by the Node server using AES-256-GCM. Current connections use a `v2` cookie encrypted with a per-clinic key derived from `TENANT_CREDENTIAL_ENCRYPTION_KEY`; legacy `v1` cookies remain readable using the old session-key derivation. The encrypted connection is returned as an HttpOnly, Secure (on HTTPS), SameSite cookie scoped to that clinic ID. The Node API decrypts it only when handling requests for that clinic. For voice, Node embeds the selected clinic's opaque encrypted cookie in a short-lived, tenant-bound signed token. Python validates that token, accepts the current `v2` or legacy `v1` cookie format, and forwards the encrypted cookie to the Node API over the authenticated bridge. Python does not decrypt it and never receives the plaintext Supabase URL or key.
 
 Provider credentials (Gemini, Cartesia, Cal.com, and retained Twilio fields) are encrypted with AES-256-GCM and stored in the **same clinic's own** `dentdesk_tenant_integrations` table. The Python runtime receives only the active clinic's provider credentials over the short-lived authenticated bridge.
 
@@ -58,7 +57,7 @@ Configure these as protected server-side **Production** environment variables in
 
 Required:
 - `DASHBOARD_ADMIN_PASSCODE` — 8–128 characters.
-- `DASHBOARD_SESSION_SECRET` — at least 32 bytes. Signs dashboard sessions and derives per-clinic encrypted connection-cookie keys.
+- `DASHBOARD_SESSION_SECRET` — at least 32 bytes. Signs dashboard sessions and is retained only to decrypt legacy `v1` connection cookies. Current `v2` connection cookies use the stable `TENANT_CREDENTIAL_ENCRYPTION_KEY`.
 - `PLATFORM_JWT_SIGNING_SECRET` — a 32-byte signing key used only to derive tenant-scoped voice/bridge token keys. The legacy variable name does **not** mean that a platform database exists.
 - `TENANT_CREDENTIAL_ENCRYPTION_KEY` — stable 32-byte AES-256-GCM key encoded as 64 hexadecimal characters; encrypts provider credentials before they are stored in each clinic's database.
 - `APP_PUBLIC_URL` — exact HTTPS origin used by the dashboard and shared voice runtime.
