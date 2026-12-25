@@ -110,7 +110,7 @@ test('automatically applies both fixed migrations to a fresh firm project and ve
   assert.match(migrationRequests[0]!.query, /CREATE TABLE IF NOT EXISTS public\.call_logs/);
   assert.match(migrationRequests[1]!.query, /CREATE TABLE IF NOT EXISTS public\.dentdesk_firm/);
   for (const migration of migrationRequests) {
-    assert.doesNotMatch(migration.query, /(^|\n)\s*(BEGIN|COMMIT)\s*;/i);
+    assert.doesNotMatch(migration.query, /\bBEGIN\s*;|\bCOMMIT\s*;/i);
   }
   assert.doesNotMatch(JSON.stringify(migrationRequests), /sb_secret_firm-test-key|sbp_test_management_token/);
 });
@@ -532,7 +532,7 @@ test('surfaces the sanitized SQL error when Supabase rejects migration 0002', as
     if (url.endsWith('/database/migrations') && method === 'POST') {
       const body = JSON.parse(String(init?.body)) as { name: string; query: string };
       assert.equal(body.name, '202612250002_dentdesk_workspace_and_integrations');
-      assert.doesNotMatch(body.query, /(^|\\n)\\s*(BEGIN|COMMIT)\\s*;/i);
+      assert.doesNotMatch(body.query, /\bBEGIN\s*;|\bCOMMIT\s*;/i);
       submittedSecondMigration = true;
       return json({
         message: 'syntax error at or near "BEGIN"',
