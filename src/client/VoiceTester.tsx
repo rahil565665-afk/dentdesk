@@ -42,6 +42,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const botAudioOutputObservedRef = useRef(false);
   const voiceTokenRef = useRef<{ token: string; expiresAt: number } | null>(null);
   const voiceTokenPromiseRef = useRef<Promise<VoiceTokenResponse> | null>(null);
+  const voiceWarmupPromiseRef = useRef<Promise<void> | null>(null);
 
   async function fetchVoiceToken(signal: AbortSignal): Promise<VoiceTokenResponse> {
     const response = await fetch(`/api/tenants/${encodeURIComponent(tenant.id)}/voice-token`, {
@@ -88,21 +89,27 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   useEffect(() => {
     const healthController = new AbortController();
     const tokenController = new AbortController();
-    const timeout = window.setTimeout(() => healthController.abort(), 5_000);
+    const timeout = window.setTimeout(() => healthController.abort(), 10_000);
     // Warm both the Python WebSocket function and tenant-scoped authorization
-    // while the operator is viewing the voice test screen. The short-lived
-    // token stays only in component memory and is reused only while valid.
-    void fetch('/api/voice', {
+    // while the operator is viewing the voice test screen. Keep the warm-up
+    // promise so Start can avoid racing a cold health request against a second
+    // cold WebSocket invocation.
+    const warmup = fetch('/api/voice', {
       method: 'GET',
       credentials: 'same-origin',
       headers: { Accept: 'application/json' },
       signal: healthController.signal,
+    }).then((response) => {
+      if (!response.ok) throw new Error(`Voice runtime warm-up failed (HTTP ${response.status})`);
     }).catch(() => {}).finally(() => window.clearTimeout(timeout));
+    voiceWarmupPromiseRef.current = warmup;
+    // The short-lived token stays only in component memory and is reused only while valid.
     void getVoiceToken(tokenController.signal).catch(() => {});
     return () => {
       window.clearTimeout(timeout);
       healthController.abort();
       tokenController.abort();
+      if (voiceWarmupPromiseRef.current === warmup) voiceWarmupPromiseRef.current = null;
     };
   }, [tenant.id]);
 
@@ -391,7 +398,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       // being fetched or reused from the screen's non-blocking prewarm.
       const devicesReady = client.initDevices();
       const tokenReady = getVoiceToken(runController.signal);
-      const [, tokenData] = await Promise.all([devicesReady, tokenReady]);
+      const warmupReady = voiceWarmupPromiseRef.current ?? Promise.resolve();
+      const [, tokenData] = await Promise.all([devicesReady, tokenReady, warmupReady]);
       if (runController.signal.aborted) {
         if (clientRef.current === client) clientRef.current = null;
         await client.disconnect().catch(() => {});
