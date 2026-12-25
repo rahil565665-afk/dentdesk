@@ -32,6 +32,7 @@ import {
   getTenantSupabaseConnectionCookie,
   getTenantIntegrationSecret,
   isVoiceDatabaseSchemaReady,
+  upgradeTenantSupabaseSchema,
   saveTenantIntegrationSecret,
 } from '../integrations/tenant-supabase.js';
 import { calcomIntegrationStatus, cartesiaIntegrationStatus, type ProviderIntegrationStatus } from '../integrations/provider-status.js';
@@ -455,6 +456,26 @@ apiRouter.put('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
   }
   res.setHeader('Cache-Control', 'no-store');
   res.json({ ok: true, supabase: status, message: 'This clinic’s own Supabase project is connected. Its connection is kept in an encrypted HttpOnly cookie in this browser; no central database is used.' });
+}));
+
+
+apiRouter.post('/tenants/:tenantId/supabase/upgrade-schema', asyncRoute(async (req, res) => {
+  const id = tenantId(req);
+  await requireTenantRole(req, id, ['owner']);
+  const input = parseBody(z.object({
+    managementToken: z.string().trim().min(1).max(512),
+  }).strict(), req.body);
+  const result = await upgradeTenantSupabaseSchema(id, input.managementToken, req, res);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    ok: true,
+    schemaVersion: result.schemaVersion,
+    projectRef: result.projectRef,
+    appliedMigrations: result.appliedMigrations,
+    message: result.schemaVersion >= 3
+      ? `Firm database upgraded and verified at schema v${result.schemaVersion}. The one-time Management API token was not saved.`
+      : `Firm database reports schema v${result.schemaVersion}; voice remains blocked until v3 is installed.`,
+  });
 }));
 
 apiRouter.delete('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
