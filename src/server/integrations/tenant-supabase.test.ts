@@ -10,7 +10,6 @@ import {
   getTenantSupabaseStatus,
   saveTenantIntegrationSecret,
   getTenantIntegrationSecret,
-  disconnectTenantSupabase,
 } from './tenant-supabase.js';
 import { deleteCompany } from './supabase.js';
 import { runWithRequestContext } from '../request-context.js';
