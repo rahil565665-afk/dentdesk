@@ -156,6 +156,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
             for route in APP.routes
             if route.__class__.__name__ == "APIRoute"
         }
+        self.assertIn("/", http_paths)
         self.assertIn("/health", http_paths)
 
 
