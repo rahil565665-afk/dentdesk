@@ -40,22 +40,69 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const turnResponseTimerRef = useRef<number | null>(null);
   const botAudioPlaybackWarningRef = useRef<number | null>(null);
   const botAudioOutputObservedRef = useRef(false);
+  const voiceTokenRef = useRef<{ token: string; expiresAt: number } | null>(null);
+  const voiceTokenPromiseRef = useRef<Promise<VoiceTokenResponse> | null>(null);
+
+  async function fetchVoiceToken(signal: AbortSignal): Promise<VoiceTokenResponse> {
+    const response = await fetch(`/api/tenants/${encodeURIComponent(tenant.id)}/voice-token`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+      signal,
+    });
+    const payload = await response.json().catch(() => null) as (VoiceTokenResponse & { error?: string; message?: string }) | null;
+    if (!response.ok) throw new Error(getVoiceAuthorizationError(response.status, payload));
+    if (!payload || typeof payload.token !== 'string' || !payload.token || !Number.isFinite(payload.expiresInSeconds)) {
+      throw new Error('The voice authorization response was invalid. Reload the dashboard and try again.');
+    }
+    const tokenData: VoiceTokenResponse = { token: payload.token, expiresInSeconds: payload.expiresInSeconds };
+    voiceTokenRef.current = {
+      token: tokenData.token,
+      expiresAt: Date.now() + Math.max(0, tokenData.expiresInSeconds) * 1000,
+    };
+    return tokenData;
+  }
+
+  function getVoiceToken(signal: AbortSignal): Promise<VoiceTokenResponse> {
+    const cached = voiceTokenRef.current;
+    if (cached && cached.expiresAt > Date.now() + 20_000) {
+      return Promise.resolve({
+        token: cached.token,
+        expiresInSeconds: Math.floor((cached.expiresAt - Date.now()) / 1000),
+      });
+    }
+    if (!voiceTokenPromiseRef.current) {
+      const request = fetchVoiceToken(signal);
+      voiceTokenPromiseRef.current = request;
+      void request.finally(() => {
+        if (voiceTokenPromiseRef.current === request) voiceTokenPromiseRef.current = null;
+      }).catch(() => {});
+    }
+    return voiceTokenPromiseRef.current;
+  }
 
   useEffect(() => { transcriptRef.current?.scrollTo({ top: transcriptRef.current.scrollHeight, behavior: 'smooth' }); }, [transcript]);
   // Warm the shared Python function as soon as the voice screen is opened.
   // This is non-blocking; Start no longer waits on an extra health request.
   useEffect(() => {
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 5_000);
+    const healthController = new AbortController();
+    const tokenController = new AbortController();
+    const timeout = window.setTimeout(() => healthController.abort(), 5_000);
+    // Warm both the Python WebSocket function and tenant-scoped authorization
+    // while the operator is viewing the voice test screen. The short-lived
+    // token stays only in component memory and is reused only while valid.
     void fetch('/api/voice', {
       method: 'GET',
       credentials: 'same-origin',
       headers: { Accept: 'application/json' },
-      signal: controller.signal,
+      signal: healthController.signal,
     }).catch(() => {}).finally(() => window.clearTimeout(timeout));
+    void getVoiceToken(tokenController.signal).catch(() => {});
     return () => {
       window.clearTimeout(timeout);
-      controller.abort();
+      healthController.abort();
+      tokenController.abort();
     };
   }, [tenant.id]);
 
@@ -340,29 +387,11 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       });
       clientRef.current = client;
       setStatus('connecting');
-      await client.initDevices();
-      if (runController.signal.aborted) {
-        if (clientRef.current === client) clientRef.current = null;
-        await client.disconnect().catch(() => {});
-        return;
-      }
-
-      // Do not call a separate health endpoint before the WebSocket. The WebSocket
-      // invocation itself wakes the shared Vercel voice function; the old health
-      // poll added another cold request without guaranteeing the same instance.
-      const tokenResponse = await fetch(`/api/tenants/${encodeURIComponent(tenant.id)}/voice-token`, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
-        signal: runController.signal,
-      });
-      const tokenPayload = await tokenResponse.json().catch(() => null) as (VoiceTokenResponse & { error?: string; message?: string }) | null;
-      if (!tokenResponse.ok) throw new Error(getVoiceAuthorizationError(tokenResponse.status, tokenPayload));
-      if (!tokenPayload || typeof tokenPayload.token !== 'string' || !tokenPayload.token) {
-        throw new Error('The voice authorization response was invalid. Reload the dashboard and try again.');
-      }
-      const tokenData: VoiceTokenResponse = tokenPayload;
+      // Initialize media from the Start gesture while authorization is already
+      // being fetched or reused from the screen's non-blocking prewarm.
+      const devicesReady = client.initDevices();
+      const tokenReady = getVoiceToken(runController.signal);
+      const [, tokenData] = await Promise.all([devicesReady, tokenReady]);
       if (runController.signal.aborted) {
         if (clientRef.current === client) clientRef.current = null;
         await client.disconnect().catch(() => {});
