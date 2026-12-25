@@ -31,6 +31,20 @@ function tenantConnectionCookiePath(tenantId: string): string {
   return `/api/tenants/${tenantId.toLowerCase()}`;
 }
 
+/** Build PostgREST headers for both new Supabase API keys and legacy JWT service-role keys. */
+function firmProjectApiHeaders(secretKey: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    apikey: secretKey,
+    accept: 'application/json',
+  };
+  // New sb_secret_* keys are opaque API keys; legacy service_role keys are JWTs
+  // and must also be supplied as the PostgREST Authorization bearer identity.
+  if (!secretKey.startsWith('sb_secret_')) {
+    headers.Authorization = `Bearer ${secretKey}`;
+  }
+  return headers;
+}
+
 function secureRequest(req?: Request): boolean {
   return Boolean(req?.get('origin')?.startsWith('https://') || process.env.APP_PUBLIC_URL?.startsWith('https://') || process.env.VERCEL_URL);
 }
@@ -214,7 +228,7 @@ async function verifyFirmProject(url: string, secretKey: string): Promise<number
   try {
     response = await fetch(`${url}/rest/v1/dentdesk_schema_version?select=version&order=version.desc&limit=1`, {
       // New sb_secret_* keys are API keys, not JWTs. Send them only in apikey.
-      headers: { apikey: secretKey, accept: 'application/json' },
+      headers: firmProjectApiHeaders(secretKey),
       signal: AbortSignal.timeout(8000),
       redirect: 'error',
     });
@@ -258,7 +272,7 @@ export async function applyTenantMigrations(
   let currentVersion = 0;
   try {
     const schemaResponse = await fetch(`${url}/rest/v1/dentdesk_schema_version?select=version&order=version.desc&limit=1`, {
-      headers: { apikey: secretKey, accept: 'application/json' },
+      headers: firmProjectApiHeaders(secretKey),
       signal: AbortSignal.timeout(8000),
       redirect: 'error',
     });
@@ -326,11 +340,10 @@ export async function applyTenantMigrations(
       .filter(Boolean),
   );
 
-  const requiredMigrations = TENANT_MIGRATIONS.filter((migration, index) => {
-    if (currentVersion >= index + 1) return false;
-    if (appliedNames.has(migration.name)) return false;
-    return true;
-  });
+  // Migration history is authoritative for partial retries. Version 1 is
+  // inserted early by migration 0001, so its marker alone must not suppress a
+  // rerun if the SQL script failed before its remaining idempotent DDL finished.
+  const requiredMigrations = TENANT_MIGRATIONS.filter((migration) => !appliedNames.has(migration.name));
   const appliedMigrations: string[] = [];
   for (const migration of requiredMigrations) {
     let response: globalThis.Response;
