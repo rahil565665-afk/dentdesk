@@ -274,16 +274,22 @@ def _finish_call_is_authorized(messages: list[Any]) -> bool:
     if not caller_confirms:
         return False
 
-    prior_assistant = " ".join(
-        text for role, text in conversation[:last_user_index] if role in {"assistant", "model"}
+    last_assistant_before_reply = next(
+        (
+            text for role, text in reversed(conversation[:last_user_index])
+            if role in {"assistant", "model"}
+        ),
+        "",
     ).casefold()
     assistant_after_reply = " ".join(
         text for role, text in conversation[last_user_index + 1:] if role in {"assistant", "model"}
     ).casefold()
+    # Only the immediately preceding assistant prompt can authorize a "no" answer.
+    # An old closure question must not make a later unrelated "no" end the call.
     asked_to_close = bool(re.search(
         r"\b(anything else|anything more|any other questions|anything i can help|"
         r"anything else i can help|ready to finish|ready to end|shall i finish)\b",
-        prior_assistant,
+        last_assistant_before_reply,
     ))
     delivered_goodbye = bool(re.search(
         r"\b(goodbye|bye for now|take care|have a (?:good|great|wonderful) day|"
