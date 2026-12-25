@@ -264,7 +264,7 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
 
   // Provision the database schema before discovery. A Supabase project secret key
   // can access tables but cannot create them; this one-time Management API token
-  // is used only to apply the two fixed, versioned CounselDesk migrations.
+  // is used only to apply the three fixed, versioned CounselDesk migrations.
   await applyTenantMigrations(
     integration.supabaseUrl,
     integration.supabaseSecretKey,
