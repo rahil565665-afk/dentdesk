@@ -141,7 +141,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         }),
         enableMic: true,
         enableCam: false,
-        connectionTimeoutMs: 25_000,
         callbacks: {
           onTransportStateChanged: (transportState) => {
             if (transportState === 'connecting' || transportState === 'connected' || transportState === 'authenticating') setStatus('connecting');
