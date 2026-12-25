@@ -11,7 +11,7 @@ import {
   saveTenantIntegrationSecret,
   getTenantIntegrationSecret,
 } from './tenant-supabase.js';
-import { deleteCompany } from './supabase.js';
+import { createCompany, deleteCompany } from './supabase.js';
 import { runWithRequestContext } from '../request-context.js';
 
 const TENANT_A = '00000000-0000-4000-8000-000000000001';
@@ -558,4 +558,74 @@ test('surfaces the sanitized SQL error when Supabase rejects migration 0002', as
     },
   );
   assert.equal(submittedSecondMigration, true);
+});
+
+test('creates a fresh firm without adopting or scanning legacy operational rows from other tenant IDs', async () => {
+  configure();
+  const requests: Array<{ table: string; method: string; url: string }> = [];
+  const newTenantId = '00000000-0000-4000-8000-000000000003';
+  const firmRow = {
+    id: newTenantId,
+    slug: 'new-test-firm',
+    name: 'New Test Firm',
+    business_type: 'law_firm',
+    is_active: true,
+    timezone: 'America/New_York',
+    receptionist_config: { firm_name: 'New Test Firm' },
+    integration_status: {},
+    created_at: '2026-12-25T00:00:00.000Z',
+  };
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+    const parsed = new URL(url);
+    const table = parsed.pathname.split('/').filter(Boolean).at(-1) ?? '';
+    requests.push({ table, method, url });
+    if (url.includes('/rest/v1/dentdesk_schema_version')) return json([{ version: 2 }]);
+    if (table === 'dentdesk_firm' && method === 'GET') return json([]);
+    if (table === 'dentdesk_firm' && method === 'POST') {
+      const body = typeof init?.body === 'string'
+        ? JSON.parse(init.body) as Record<string, unknown>
+        : input instanceof Request ? await input.clone().json() as Record<string, unknown> : {};
+      assert.equal(body.id, newTenantId);
+      assert.equal(body.name, 'New Test Firm');
+      return json(firmRow, 201);
+    }
+    throw new Error(`Unexpected request: ${method} ${url}`);
+  }) as typeof fetch;
+
+  const context = requestContext(newTenantId);
+  await runWithRequestContext(context.req, async () => {
+    await connectTenantSupabase(
+      newTenantId,
+      'https://abcdefghijklmnopqrst.supabase.co',
+      'sb_secret_firm-test-key',
+      context.req,
+      context.res,
+    );
+    const created = await createCompany({
+      id: newTenantId,
+      slug: 'new-test-firm',
+      name: 'New Test Firm',
+      businessType: 'law_firm',
+      timezone: 'America/New_York',
+      receptionistConfig: { firm_name: 'New Test Firm' },
+    });
+    assert.equal(created.id, newTenantId);
+    assert.equal(created.name, 'New Test Firm');
+  });
+
+  assert.deepEqual(
+    requests.map(({ table, method }) => [table, method]),
+    [
+      ['dentdesk_schema_version', 'GET'],
+      ['dentdesk_firm', 'GET'],
+      ['dentdesk_firm', 'POST'],
+    ],
+  );
+  assert.ok(requests.every(({ table }) => ![
+    'call_logs',
+    'receptionist_appointments',
+    'conversation_messages',
+  ].includes(table)));
 });

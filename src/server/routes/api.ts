@@ -269,19 +269,12 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
     supabaseManagementToken,
   );
 
-  const priorClinic = await (async () => {
-    try {
-      return await discoverExistingTenantWorkspace(integration.supabaseUrl, integration.supabaseSecretKey);
-    } catch (error) {
-      if (error instanceof HttpError && error.status === 404 && error.message.startsWith('No CounselDesk workspace or existing clinic records')) {
-        return null;
-      }
-      throw error;
-    }
-  })();
-  if (priorClinic) {
-    throw new HttpError(409, `This Supabase project already belongs to clinic ${priorClinic.tenantId}. Use “Connect existing clinic” to preserve its original ID and records. Each clinic must use a separate Supabase project.`);
-  }
+  // This is a NEW firm, so it must receive a fresh tenant ID and must not
+  // invoke legacy-ID recovery. That recovery belongs only to Connect existing:
+  // it intentionally rejects a shared/legacy project with multiple old IDs.
+  // createCompany below checks the authoritative dentdesk_firm table and
+  // refuses a second workspace. Historic call/appointment rows are left
+  // untouched and remain isolated because all operational access is tenant-ID scoped.
 
   const id = randomUUID();
   const receptionistConfig: Record<string, unknown> = {
