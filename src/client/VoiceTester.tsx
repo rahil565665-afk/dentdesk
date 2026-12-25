@@ -68,7 +68,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
 
   function appendTranscript(item: Transcript) { setTranscript((rows) => [...rows, item]); }
 
-  function handleUserTranscript(data: { text: string; final: boolean; timestamp?: string }) {
+  function handleUserTranscript(data: { text: string; final: boolean; timestamp?: string }, sessionClient: PipecatClient | null) {
     const text = data.text?.trim() ?? '';
     if (!text) return;
     const timestamp = data.timestamp ?? '';
@@ -81,7 +81,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       clearTurnResponseTimer();
       turnResponseTimerRef.current = window.setTimeout(() => {
         turnResponseTimerRef.current = null;
-        if (!clientRef.current) return;
+        if (clientRef.current !== sessionClient) return;
         setError('The assistant did not respond within 35 seconds. You can try speaking again; check the firm’s Gemini and Cartesia connections if this continues.');
         setStatus('listening');
       }, TURN_RESPONSE_TIMEOUT_MS);
@@ -136,6 +136,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
 
   async function start() {
     if (startingRef.current || clientRef.current) return;
+    clearTurnResponseTimer();
     setError(''); setTranscript([]); setElapsed(0); setPending(null); setStatus('connecting');
     userDraftRef.current = false; lastUserEventRef.current = null; outputSegmentRef.current = null;
     if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
@@ -227,8 +228,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           // The server emits both modern user-input and the deprecated transcript event.
           // Handle both with de-duplication so the caller's text stays visible across versions.
-          onUserInput: (data) => handleUserTranscript(data),
-          onUserTranscript: (data) => handleUserTranscript(data),
+          onUserInput: (data) => handleUserTranscript(data, client),
+          onUserTranscript: (data) => handleUserTranscript(data, client),
           onDeviceError: (deviceError) => {
             if (deviceError.devices?.includes('mic')) {
               sessionFailed = true;
