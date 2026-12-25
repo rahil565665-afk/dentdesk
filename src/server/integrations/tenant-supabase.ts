@@ -268,6 +268,32 @@ async function verifyFirmProject(url: string, secretKey: string): Promise<number
   return version;
 }
 
+function migrationFailureDetails(payload: unknown, secrets: string[]): { message: string; code?: string } {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { message: '' };
+  const value = payload as Record<string, unknown>;
+  const nested = value.error && typeof value.error === 'object' && !Array.isArray(value.error)
+    ? value.error as Record<string, unknown>
+    : undefined;
+  const candidates = [
+    value.message,
+    typeof value.error === 'string' ? value.error : nested?.message,
+    value.details,
+    value.hint,
+  ];
+  const message = candidates
+    .filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+    .map((item) => {
+      let safe = item.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+      for (const secret of secrets) if (secret) safe = safe.split(secret).join('[redacted]');
+      return safe;
+    })
+    .join(' · ')
+    .slice(0, 600);
+  const rawCode = typeof value.code === 'string' ? value.code : nested?.code;
+  const code = typeof rawCode === 'string' && /^[0-9A-Z]{5}$/i.test(rawCode) ? rawCode : undefined;
+  return { message, ...(code ? { code } : {}) };
+}
+
 /**
  * Install the two CounselDesk schema migrations in a newly connected firm project.
  * The Supabase project API key cannot execute DDL. The project-scoped Management API
@@ -383,7 +409,14 @@ export async function applyTenantMigrations(
       throw new HttpError(403, 'Supabase rejected the Management API token while applying the firm schema. Check its database_migrations_write permission.');
     }
     if (!response.ok) {
-      throw new HttpError(502, `Supabase could not apply the ${migration.name} migration (HTTP ${response.status}). No receptionist was created. Retry after checking the project migration history.`);
+      const failurePayload: unknown = await response.json().catch(() => null);
+      const failure = migrationFailureDetails(failurePayload, [managementToken, secretKey]);
+      const sqlCode = failure.code ? `, PostgreSQL ${failure.code}` : '';
+      const sqlMessage = failure.message ? `: ${failure.message}` : '';
+      throw new HttpError(
+        502,
+        `Supabase rejected the ${migration.name} migration (HTTP ${response.status}${sqlCode})${sqlMessage}. No receptionist was created. Check migration history before retrying.`,
+      );
     }
     appliedMigrations.push(migration.name);
   }

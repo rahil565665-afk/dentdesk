@@ -109,6 +109,9 @@ test('automatically applies both fixed migrations to a fresh firm project and ve
   assert.equal(migrationRequests.length, 2);
   assert.match(migrationRequests[0]!.query, /CREATE TABLE IF NOT EXISTS public\.call_logs/);
   assert.match(migrationRequests[1]!.query, /CREATE TABLE IF NOT EXISTS public\.dentdesk_firm/);
+  for (const migration of migrationRequests) {
+    assert.doesNotMatch(migration.query, /\bBEGIN\s*;|\bCOMMIT\s*;/i);
+  }
   assert.doesNotMatch(JSON.stringify(migrationRequests), /sb_secret_firm-test-key|sbp_test_management_token/);
 });
 
@@ -514,4 +517,45 @@ test('rolls back the partially created firm row and encrypted provider secrets a
 
   assert.deepEqual(deleted.sort(), ['firm', 'integrations']);
   assert.equal(context.clearCalls.length, 1);
+});
+
+test('surfaces the sanitized SQL error when Supabase rejects migration 0002', async () => {
+  configure();
+  let submittedSecondMigration = false;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+    if (url.includes('/rest/v1/dentdesk_schema_version')) return json([{ version: 1 }]);
+    if (url.endsWith('/database/migrations') && method === 'GET') {
+      return json([{ version: '202612250001', name: '202612250001_dentdesk_operational_schema' }]);
+    }
+    if (url.endsWith('/database/migrations') && method === 'POST') {
+      const body = JSON.parse(String(init?.body)) as { name: string; query: string };
+      assert.equal(body.name, '202612250002_dentdesk_workspace_and_integrations');
+      assert.doesNotMatch(body.query, /\bBEGIN\s*;|\bCOMMIT\s*;/i);
+      submittedSecondMigration = true;
+      return json({
+        message: 'syntax error at or near "BEGIN"',
+        code: '42601',
+        details: 'The submitted migration must not manage its own transaction.',
+      }, 400);
+    }
+    throw new Error(`Unexpected request: ${method} ${url}`);
+  }) as typeof fetch;
+
+  await assert.rejects(
+    applyTenantMigrations(
+      'https://abcdefghijklmnopqrst.supabase.co',
+      'sb_secret_firm-test-key',
+      'sbp_test_management_token',
+    ),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /syntax error at or near/);
+      assert.match(error.message, /PostgreSQL 42601/);
+      assert.doesNotMatch(error.message, /sb_secret_firm-test-key|sbp_test_management_token/);
+      return true;
+    },
+  );
+  assert.equal(submittedSecondMigration, true);
 });

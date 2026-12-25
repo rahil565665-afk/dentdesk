@@ -1,8 +1,8 @@
 -- Run this after 0001_dentdesk_operational_schema.sql in EACH clinic's own Supabase project.
 -- This clinic database holds only this clinic's settings, encrypted integration keys,
 -- call metadata and consultation metadata. There is no platform-wide Supabase database.
-BEGIN;
-
+-- Supabase's Management API migration runner owns the transaction.
+-- Keep transaction-control statements out of this migration.
 CREATE TABLE IF NOT EXISTS public.dentdesk_firm (
   id uuid PRIMARY KEY,
   slug text NOT NULL UNIQUE,
@@ -49,5 +49,3 @@ GRANT USAGE ON SCHEMA public TO service_role;
 
 INSERT INTO public.dentdesk_schema_version(version) VALUES (2)
 ON CONFLICT (version) DO NOTHING;
-
-COMMIT;
