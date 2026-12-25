@@ -22,7 +22,7 @@ function isPostgrestNoRowsError(error: unknown): boolean {
   const value = error as { code?: unknown; details?: unknown };
   return value.code === 'PGRST116'
     && typeof value.details === 'string'
-    && /contains\\s+0\\s+rows/i.test(value.details);
+    && /contains\s+0\s+rows/i.test(value.details);
 }
 
 function parseJsonRecord(value: unknown): Record<string, unknown> {
