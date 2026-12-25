@@ -245,7 +245,11 @@ def _finish_call_is_authorized(messages: list[Any]) -> bool:
     conversation: list[tuple[str, str]] = []
     for message in messages:
         if not isinstance(message, dict):
-            continue
+            wrapped = getattr(message, "message", None)
+            if isinstance(wrapped, dict):
+                message = wrapped
+            else:
+                continue
         role = str(message.get("role", "")).lower()
         if role not in {"user", "assistant", "model"}:
             continue
