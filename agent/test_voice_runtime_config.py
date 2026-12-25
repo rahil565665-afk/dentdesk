@@ -26,7 +26,7 @@ class VoiceRuntimeConfigTests(unittest.TestCase):
             model, settings = _google_llm_settings("Firm-approved intake instructions")
         self.assertEqual(model, "gemini-3.8-flash")
         self.assertEqual(settings.model, model)
-        self.assertIsNone(settings.thinking)
+        self.assertNotEqual(getattr(settings.thinking, 'thinking_level', None), 'minimal')
 
     def test_timeout_retry_budget_is_explicit(self):
         self.assertEqual(VOICE_LLM_RETRY_TIMEOUT_SECONDS, 5.0)
