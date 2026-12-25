@@ -1,4 +1,4 @@
-import type {} from './express.js';
+import './express-augmentation.js';
 import 'dotenv/config';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
