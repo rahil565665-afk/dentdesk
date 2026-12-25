@@ -42,3 +42,10 @@ export function getVoiceAuthorizationError(status: number, payload: unknown): st
   if (status === 409) return 'The firm’s voice setup is incomplete. Open Provider Connections, resolve the indicated firm database or provider requirement, and retry.';
   return `Could not authorize the voice test (HTTP ${status}). Check the firm’s connection settings and try again.`;
 }
+
+/** Translate a rejected/aborted WebSocket handshake into setup guidance. */
+export function getVoiceConnectError(value: unknown): string | null {
+  const raw = value instanceof Error ? value.message : typeof value === 'string' ? value : '';
+  if (!/\\b1006\\b|WEBSOCKET_ERROR/i.test(raw)) return null;
+  return 'The voice server closed the WebSocket during connection setup. First confirm this firm’s Supabase schema is v3 in Provider connections, then reload the firm and retry. If it is already v3, verify the firm’s Supabase connection and the Vercel voice-runtime configuration.';
+}
