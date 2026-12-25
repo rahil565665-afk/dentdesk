@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import jwt
 
-from main import APP, ApprovalGate, _tenant_signing_secret, _voice_claims_from_token
+from main import APP, ApprovalGate, _booking_status, _tenant_signing_secret, _voice_claims_from_token
 from supabase_config import (
     TenantConfigError,
     _bridge_settings,
@@ -136,6 +136,13 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertEqual(gate.pending, {})
         self.assertFalse(gate.answer(rtvi.messages[1]["approvalId"], True))
 
+    def test_booking_status_normalizes_case_and_supports_awaiting_host(self):
+        self.assertEqual(_booking_status("ACCEPTED"), "accepted")
+        self.assertEqual(_booking_status("PENDING"), "pending")
+        self.assertEqual(_booking_status("AWAITING_HOST"), "awaiting_host")
+        self.assertEqual(_booking_status("CANCELLED"), "cancelled")
+        self.assertEqual(_booking_status("unknown-provider-state"), "unknown")
+
     def test_shared_asgi_app_exposes_root_and_deployment_websocket_paths(self):
         paths = {
             getattr(route, "path", None)
@@ -144,6 +151,12 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         }
         self.assertIn("/", paths)
         self.assertIn("/api/voice", paths)
+        http_paths = {
+            getattr(route, "path", None)
+            for route in APP.routes
+            if route.__class__.__name__ == "APIRoute"
+        }
+        self.assertIn("/health", http_paths)
 
 
 if __name__ == "__main__":
