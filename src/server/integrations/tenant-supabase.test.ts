@@ -12,6 +12,7 @@ import {
   saveTenantIntegrationSecret,
   getTenantIntegrationSecret,
   isVoiceDatabaseSchemaReady,
+  upgradeTenantSupabaseSchema,
   VOICE_REQUIRED_SCHEMA_VERSION,
 } from './tenant-supabase.js';
 import { createCompany, deleteCompany, recordReschedule, updateAppointmentStatus } from './supabase.js';
@@ -346,6 +347,68 @@ test('reports a clear reconnect requirement for legacy V1 cookies after dashboar
     runWithRequestContext(context.req, () => getTenantSupabaseStatus(TENANT_A)),
     { message: /saved Supabase connection cannot be decrypted.*reconnect.*existing Supabase project/i },
   );
+});
+
+test('upgrades an existing connected firm to schema v3 using only a one-time Management API token', async () => {
+  configure();
+  let currentVersion = 2;
+  const postedMigrations: string[] = [];
+  const managementToken = 'sbp_one_time_migration_test_token';
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+
+    if (url.startsWith('https://abcdefghijklmnopqrst.supabase.co/rest/v1/dentdesk_schema_version')) {
+      assert.equal(headers.get('apikey'), 'sb_secret_firm-test-key');
+      assert.equal(headers.get('authorization'), null);
+      return json([{ version: currentVersion }]);
+    }
+
+    if (url === 'https://api.supabase.com/v1/projects/abcdefghijklmnopqrst/database/migrations' && method === 'GET') {
+      assert.equal(headers.get('authorization'), `Bearer ${managementToken}`);
+      return json([
+        { version: '202612250001', name: '202612250001_dentdesk_operational_schema' },
+        { version: '202612250002', name: '202612250002_dentdesk_workspace_and_integrations' },
+      ]);
+    }
+
+    if (url === 'https://api.supabase.com/v1/projects/abcdefghijklmnopqrst/database/migrations' && method === 'POST') {
+      assert.equal(headers.get('authorization'), `Bearer ${managementToken}`);
+      const payload = JSON.parse(String(init?.body)) as { name: string };
+      postedMigrations.push(payload.name);
+      currentVersion = 3;
+      return json({ version: '202612250003', name: payload.name }, 201);
+    }
+
+    throw new Error(`Unexpected request: ${method} ${url}`);
+  }) as typeof fetch;
+
+  const context = requestContext(TENANT_A);
+  const original = await runWithRequestContext(context.req, () =>
+    connectTenantSupabase(
+      TENANT_A,
+      'https://abcdefghijklmnopqrst.supabase.co',
+      'sb_secret_firm-test-key',
+      context.req,
+      context.res,
+    ),
+  );
+  assert.equal(original.schemaVersion, 2);
+
+  // The upgrade reads the already-encrypted URL/key from the firm's cookie.
+  // No Supabase URL or project key is passed again.
+  const upgraded = await runWithRequestContext(context.req, () =>
+    upgradeTenantSupabaseSchema(TENANT_A, managementToken, context.req, context.res),
+  );
+
+  assert.equal(upgraded.schemaVersion, 3);
+  assert.equal(upgraded.projectRef, 'abcde…qrst');
+  assert.deepEqual(upgraded.appliedMigrations, ['202612250003_dentdesk_tenant_foreign_key_compatibility']);
+  assert.deepEqual(postedMigrations, ['202612250003_dentdesk_tenant_foreign_key_compatibility']);
+  assert.equal(context.cookieCalls.length, 2);
+  assert.match(context.cookieCalls[1]!.value, /^v2\./);
+  assert.equal(context.cookieCalls[1]!.value.includes(managementToken), false);
 });
 
 test('verifies legacy service_role JWT keys with both apikey and Authorization headers', async () => {
