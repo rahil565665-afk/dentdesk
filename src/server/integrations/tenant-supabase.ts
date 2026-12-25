@@ -347,7 +347,7 @@ export async function applyTenantMigrations(
   if (!Array.isArray(historyPayload)) {
     throw new HttpError(502, 'Supabase returned an invalid migration-history response. No firm workspace was created.');
   }
-  const appliedMigrations = historyPayload
+  const migrationHistory = historyPayload
     .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
     .map((item) => ({
       version: typeof item.version === 'string' ? item.version : '',
@@ -360,7 +360,7 @@ export async function applyTenantMigrations(
   // migration 0001 inserts it before the rest of its idempotent DDL completes.
   const requiredMigrations = TENANT_MIGRATIONS.filter((migration) => {
     const version = migration.name.split('_', 1)[0] ?? '';
-    return !appliedMigrations.some((applied) =>
+    return !migrationHistory.some((applied) =>
       applied.version === version || applied.name === migration.name
     );
   });
