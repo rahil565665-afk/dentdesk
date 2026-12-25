@@ -1,4 +1,3 @@
-import type {} from '../express.js';
 import type { Company } from '../types.js';
 import type { ProviderIntegrationStatus } from './provider-status.js';
 import { getTenantSupabase } from './tenant-supabase.js';
