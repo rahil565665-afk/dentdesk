@@ -1,4 +1,3 @@
-import type {} from '../express.js';
 import { randomUUID } from 'node:crypto';
 import { Router, type Request } from 'express';
 import { decodeJwt, jwtVerify, SignJWT } from 'jose';
