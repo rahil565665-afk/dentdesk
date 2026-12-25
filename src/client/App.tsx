@@ -204,6 +204,8 @@ export function App() {
 function Overview({ tenant, go }: { tenant: Company; go: (page: Page) => void }) {
   const [integrations, setIntegrations] = useState<Record<string, IntegrationStatus>>({});
   const [calls, setCalls] = useState<any[]>([]);
+  const [callsLoading, setCallsLoading] = useState(true);
+  const [activityError, setActivityError] = useState('');
   const [usage, setUsage] = useState<UsageSummary | null>(null);
   const [usageLoading, setUsageLoading] = useState(true);
   const [usageError, setUsageError] = useState('');
@@ -224,9 +226,22 @@ function Overview({ tenant, go }: { tenant: Company; go: (page: Page) => void })
     } finally { setRefreshing(false); }
   }
   useEffect(() => {
-    void Promise.all([api.integrations(tenant.id), api.calls(tenant.id)]).then(([i, c]) => { setIntegrations(i); setCalls(c); }).catch(() => {});
-    void refreshDeployment();
     let current = true;
+    setIntegrations({});
+    setCalls([]);
+    setCallsLoading(true);
+    setActivityError('');
+    void Promise.allSettled([api.integrations(tenant.id), api.calls(tenant.id)]).then(([integrationResult, callResult]) => {
+      if (!current) return;
+      const errors: string[] = [];
+      if (integrationResult.status === 'fulfilled') setIntegrations(integrationResult.value);
+      else errors.push(integrationResult.reason instanceof Error ? integrationResult.reason.message : 'Could not load provider settings.');
+      if (callResult.status === 'fulfilled') setCalls(callResult.value);
+      else errors.push(callResult.reason instanceof Error ? callResult.reason.message : 'Could not load recent calls.');
+      setActivityError(errors.join(' '));
+      setCallsLoading(false);
+    });
+    void refreshDeployment();
     setUsage(null);
     setUsageLoading(true);
     setUsageError('');
@@ -259,7 +274,7 @@ function Overview({ tenant, go }: { tenant: Company; go: (page: Page) => void })
   return <><div className="overview-grid"><section className="panel readiness-panel"><div className="panel-head"><div><div className="eyebrow">SERVICE CONFIGURATION</div><h2>Intake stack</h2></div><div className="readiness-score"><strong>{ready}<small>/4</small></strong><span>CONFIGURED</span></div></div><div className="readiness-list">{checks.map((item) => <div className="readiness-row" key={item.id}><span className={`provider-icon ${item.id}`}><i /></span><span className="provider-name">{item.label}</span><span className={`readiness-state ${item.value ? 'ok' : ''}`}><i />{item.value ? 'Configured' : 'Needs setup'}</span></div>)}</div><button className="text-link" onClick={() => go('integrations')}>Manage provider settings <ChevronRight size={15} /></button></section><section className="panel test-panel"><div className="eyebrow">BROWSER TEST</div><div className="test-visual"><div className="test-orbit"><Mic2 size={24} /></div><div className="test-wave"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></div><h2>Try a conversation</h2><p>Check the greeting, audio quality, and escalation flow before phone integration.</p><button className="button secondary" onClick={() => go('voice')}>Open voice test <ChevronRight size={15} /></button></section></div>
     <section className="panel deployment-panel"><div className="panel-head"><div><div className="eyebrow">USAGE SUMMARY</div><h2>Last 30 days</h2></div><span className="mini-badge">{usage ? periodLabel : '30-day period'}</span></div>{usageLoading ? <div className="readiness-list"><div className="readiness-row"><span className="provider-name">Loading firm usage…</span></div></div> : usageError ? <div className="alert error">{usageError}</div> : usage && usage.calls === 0 && usage.appointments === 0 && usage.escalationCount === 0 && usage.talkSeconds === 0 ? <div className="panel empty-activity"><CalendarDays size={20} /><span>No usage recorded for this period.</span></div> : usage ? <div className="readiness-list"><div className="readiness-row"><span className="provider-name">Calls</span><span className="readiness-state">{usage.calls.toLocaleString()}</span></div><div className="readiness-row"><span className="provider-name">Consultations</span><span className="readiness-state">{usage.appointments.toLocaleString()}</span></div><div className="readiness-row"><span className="provider-name">Handoffs</span><span className="readiness-state">{usage.escalationCount.toLocaleString()}</span></div><div className="readiness-row"><span className="provider-name">Talk time</span><span className="readiness-state">{talkTime(usage.talkSeconds)}</span></div></div> : null}</section>
     <section className="panel deployment-panel"><div className="panel-head"><div><div className="eyebrow">SHARED VERCEL RUNTIME</div><h2>Voice runtime and configuration</h2></div><button className="button secondary" onClick={() => void refreshDeployment()} disabled={refreshing}>{refreshing ? 'Checking…' : 'Refresh status'}</button></div><div className="readiness-list"><div className="readiness-row"><span className="provider-name">Shared deployment</span><span className="readiness-state ok"><i />Active</span></div><div className="readiness-row"><span className="provider-name">Firm configuration</span><span className={`readiness-state ${deployment.runtimeReady ? 'ok' : ''}`}><i />{deployment.runtimeReady === null ? 'Not checked' : deployment.runtimeReady ? 'Ready' : 'Needs setup'}</span></div><div className="readiness-row"><span className="provider-name">Runtime status</span><span className="readiness-state">{deployment.status}</span></div></div><div className="privacy-note"><ShieldCheck size={16} /><span>All firms use the same Python/Pipecat voice function in this Vercel project. Adding a firm does not create a separate service or deployment. On the current Vercel Hobby plan, a WebSocket session is limited to about five minutes.</span></div>{deployment.error && <div className="alert error">Runtime status: {deployment.error}</div>}</section>
-    <div className="section-title-row"><div><div className="eyebrow">LATEST ACTIVITY</div><h2>Recent calls</h2></div><button className="text-link" onClick={() => go('calls')}>View call history <ChevronRight size={15} /></button></div><CallTable rows={calls.slice(0, 5)} />{!calls.length && <div className="panel empty-activity"><CalendarDays size={20} /><span>No enquiry calls recorded yet. Start a browser voice test to see activity here.</span></div>}</>;
+    <div className="section-title-row"><div><div className="eyebrow">LATEST ACTIVITY</div><h2>Recent calls</h2></div><button className="text-link" onClick={() => go('calls')}>View call history <ChevronRight size={15} /></button></div>{activityError && <div className="alert error">{activityError}</div>}{callsLoading ? <div className="panel empty-activity"><span>Loading recent calls…</span></div> : activityError && !calls.length ? null : <><CallTable rows={calls.slice(0, 5)} />{!calls.length && <div className="panel empty-activity"><CalendarDays size={20} /><span>No enquiry calls recorded yet. Start a browser voice test to see activity here.</span></div>}</>}</>;
 }
 
 function FirmSetup({ tenant, onUpdate }: { tenant: Company; onUpdate: (next: Company) => void }) {
