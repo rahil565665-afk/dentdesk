@@ -85,12 +85,14 @@ class CalComAvailabilityTests(unittest.TestCase):
             email="client@example.com",
             start=datetime(2026, 6, 1, 13, tzinfo=timezone.utc),
             time_zone="America/New_York",
+            length_in_minutes=45,
         ))
         self.assertEqual(captured["method"], "POST")
         self.assertEqual(captured["path"], "/bookings")
         self.assertEqual(captured["version"], "2026-02-25")
         self.assertEqual(captured["body"]["eventTypeId"], 123)
         self.assertEqual(captured["body"]["attendee"]["email"], "client@example.com")
+        self.assertEqual(captured["body"]["lengthInMinutes"], 45)
         self.assertEqual(result["uid"], "booking-123")
 
     def test_reschedule_uses_normal_v2_endpoint_and_request_body(self):
@@ -109,12 +111,14 @@ class CalComAvailabilityTests(unittest.TestCase):
             "booking-old",
             email="client@example.com",
             new_start=datetime(2026, 6, 2, 13, tzinfo=timezone.utc),
+            length_in_minutes=60,
         ))
         self.assertEqual(captured["method"], "POST")
         self.assertEqual(captured["path"], "/bookings/booking-old/reschedule")
         self.assertEqual(captured["version"], "2026-02-25")
         self.assertEqual(captured["body"]["start"], "2026-06-02T13:00:00Z")
         self.assertEqual(captured["body"]["rescheduledBy"], "client@example.com")
+        self.assertEqual(captured["body"]["lengthInMinutes"], 60)
         self.assertEqual(result["uid"], "booking-new")
 
     def test_cancel_uses_normal_v2_endpoint_and_reason(self):
@@ -136,6 +140,18 @@ class CalComAvailabilityTests(unittest.TestCase):
         self.assertEqual(captured["body"]["cancellationReason"], "Client requested cancellation")
         self.assertIs(captured["body"]["cancelSubsequentBookings"], False)
         self.assertEqual(result["status"], "cancelled")
+
+    def test_booking_status_is_case_insensitive_and_accepts_awaiting_host(self):
+        for booking_status in ("accepted", "ACCEPTED", "pending", "PENDING", "awaiting_host", "AWAITING_HOST"):
+            async def fake_request(method, path, *, version, params=None, json_body=None, current=booking_status):
+                return {"data": {
+                    "uid": "booking-123",
+                    "status": current,
+                    "attendees": [{"email": "client@example.com"}],
+                }}
+
+            self.client._request = fake_request
+            asyncio.run(self.client.require_attendee_identity("booking-123", "client@example.com"))
 
     def test_get_booking_and_attendee_identity_require_exact_email_match(self):
         captured = []
