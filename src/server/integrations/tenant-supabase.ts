@@ -1,4 +1,3 @@
-import type {} from '../express.js';
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
 import type { Request, Response } from 'express';
 import type { SupabaseClient } from '@supabase/supabase-js';
