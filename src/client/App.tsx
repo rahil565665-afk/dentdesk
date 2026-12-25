@@ -340,6 +340,7 @@ function Integrations({ tenant }: { tenant: Company }) {
         if (!current) return;
         setSupabaseStatus(nextSupabase);
         setStatuses(nextStatuses);
+        if (nextSupabase.configured && (nextSupabase.schemaVersion ?? 0) < 3) setProvider('supabase');
       })
       .catch((cause) => {
         if (current) setNotice(cause instanceof Error ? cause.message : 'Could not load provider connection statuses.');
@@ -503,7 +504,7 @@ function Integrations({ tenant }: { tenant: Company }) {
           <strong>{item.label}</strong>
           <small>{item.id === 'supabase' ? 'Database connection and schema upgrades.' : providerInfo[item.id]?.description}</small>
         </span>
-        <span className={`readiness-state ${isConfigured(item.id) ? 'ok' : ''}`}><i />{isConfigured(item.id) ? 'Configured' : 'Needs setup'}</span>
+        <span className={`readiness-state ${isConfigured(item.id) && !(item.id === 'supabase' && (supabaseStatus.schemaVersion ?? 0) < 3) ? 'ok' : ''}`}><i />{item.id === 'supabase' && supabaseStatus.configured && (supabaseStatus.schemaVersion ?? 0) < 3 ? 'Upgrade required' : isConfigured(item.id) ? 'Configured' : 'Needs setup'}</span>
       </button>)}
     </section>
 
