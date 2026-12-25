@@ -98,14 +98,24 @@ def _opening_greeting(config: dict[str, Any]) -> str:
     if not greeting or greeting.casefold().startswith(("greet warmly", "greet the caller")):
         greeting = f"Thank you for calling {firm}. How may I help you today?"
     greeting = re.sub(r"\s+", " ", greeting).strip()
-    if "intake assistant" in greeting.casefold():
+    lowered = greeting.casefold()
+    has_role = "intake assistant" in lowered
+    has_disclaimer = "not an attorney" in lowered
+    if has_role and has_disclaimer:
         return greeting
 
-    identity = "I'm the firm's intake assistant, not an attorney."
+    if has_role:
+        identity = "I'm not an attorney."
+    elif has_disclaimer:
+        identity = "I'm the firm's intake assistant."
+    else:
+        identity = "I'm the firm's intake assistant, not an attorney."
+
     first_sentence = re.search(r"(?<=[.!?])\s+", greeting)
     if first_sentence:
         return (
             greeting[:first_sentence.end()].rstrip()
+            + " "
             + identity
             + " "
             + greeting[first_sentence.end():].lstrip()
