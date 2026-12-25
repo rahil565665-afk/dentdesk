@@ -14,6 +14,7 @@ from main import (
 )
 from supabase_config import (
     TenantConfigError,
+    _bridge_headers,
     _bridge_settings,
     normalize_company_row,
     reset_bridge_context,
@@ -26,6 +27,22 @@ TENANT_B = "00000000-0000-4000-8000-000000000002"
 
 
 class SharedVercelVoiceRuntimeTests(unittest.TestCase):
+    def test_bridge_uses_vercel_automation_bypass_header_when_configured(self):
+        with patch.dict(os.environ, {"VERCEL_AUTOMATION_BYPASS_SECRET": "b" * 32}):
+            headers = _bridge_headers(
+                TENANT_A,
+                "a" * 64,
+                f"counseldesk_tenant_{TENANT_A}=v2.abc.def.ghi",
+            )
+        self.assertEqual(headers["x-vercel-protection-bypass"], "b" * 32)
+        self.assertIn("Bearer ", headers["Authorization"])
+        self.assertEqual(headers["Cookie"], f"counseldesk_tenant_{TENANT_A}=v2.abc.def.ghi")
+
+    def test_bridge_does_not_require_bypass_secret_in_local_development(self):
+        with patch.dict(os.environ, {"VERCEL_AUTOMATION_BYPASS_SECRET": ""}):
+            headers = _bridge_headers(TENANT_A, "a" * 64, "")
+        self.assertNotIn("x-vercel-protection-bypass", headers)
+
     def test_python_signing_key_matches_node_hkdf_for_dashboard_voice_tokens(self):
         with patch.dict(os.environ, {"PLATFORM_JWT_SIGNING_SECRET": "a" * 64}):
             self.assertEqual(
