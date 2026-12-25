@@ -12,12 +12,18 @@ CounselDesk is a passcode-protected dashboard for configuring and testing AI leg
 
 Inside a clinic workspace, an administrator enters that clinic's Supabase project URL and secret/service-role key. The application verifies the connection and stores the clinic's workspace settings, encrypted integration credentials, call logs, and consultation metadata in that same clinic project. No other clinic's settings, credentials, calls, or consultations are stored there.
 
-For each clinic, run these SQL migrations in that clinic's own Supabase SQL Editor, in order:
+### First-time firm database provisioning
 
-1. `supabase/tenant-migrations/0001_dentdesk_operational_schema.sql`
-2. `supabase/tenant-migrations/0002_dentdesk_workspace_and_integrations.sql`
+The Supabase **project itself must already exist** (create it in Supabase first). Adding a law firm in CounselDesk then creates the CounselDesk tables and workspace *inside that project*; it does not create a new Supabase project or use a pre-existing shared firm database.
 
-Migration 0002 adds the clinic's own `dentdesk_firm` workspace table and `dentdesk_tenant_integrations` encrypted provider-secret table. It also advances that clinic's schema version to 2. Do not run these migrations in a separate platform project.
+When you create a new receptionist, the server checks the selected project's migration history and automatically applies the two bundled migrations in order:
+
+1. `supabase/tenant-migrations/0001_dentdesk_operational_schema.sql` — call logs, conversation metadata, appointments, and schema-version tracking.
+2. `supabase/tenant-migrations/0002_dentdesk_workspace_and_integrations.sql` — the firm's `dentdesk_firm` workspace, encrypted provider-integration table, and audit metadata.
+
+A project secret/service-role key is sufficient for normal server-side table access, but it cannot invoke Supabase's Management API to run DDL. For a project that has not been provisioned, provide a **Supabase Management API token** with `database_migrations_read` and `database_migrations_write` permissions for that project. The token is used only for the provisioning request; it is not stored in the browser directory, clinic database, cookie, or Python voice runtime. Alternatively, configure `SUPABASE_ACCESS_TOKEN` as a protected server-only Vercel environment variable so the Add Law Firm form does not need to collect it each time.
+
+If the project already has schema version 2, the Management API token is not needed. If setup stops after the first migration, retrying checks migration history and applies only the missing migration. Never run these migrations in a shared platform database.
 
 ### Where clinic connections are kept
 
@@ -56,6 +62,9 @@ Required:
 - `PLATFORM_JWT_SIGNING_SECRET` — a 32-byte signing key used only to derive tenant-scoped voice/bridge token keys. The legacy variable name does **not** mean that a platform database exists.
 - `TENANT_CREDENTIAL_ENCRYPTION_KEY` — stable 32-byte AES-256-GCM key encoded as 64 hexadecimal characters; encrypts provider credentials before they are stored in each clinic's database.
 - `APP_PUBLIC_URL` — exact HTTPS origin used by the dashboard and shared voice runtime.
+
+Optional server-side provisioning credential:
+- `SUPABASE_ACCESS_TOKEN` — project-scoped Supabase Management API token with `database_migrations_read` and `database_migrations_write`. Needed only to auto-provision a project that does not already have CounselDesk schema version 2. Keep it server-only; never use a `VITE_*` name or pass it to the voice runtime. A one-time token can instead be entered in the Add Law Firm form.
 
 Optional server-side defaults:
 - `GEMINI_API_KEY`
@@ -100,8 +109,8 @@ Vite proxies `/api/voice` WebSocket requests to the local Python process. The lo
 The prior Production version used Cloudflare D1 for a central clinic directory and per-clinic Render agents. That old registry could not be exported through the connected Cloudflare account (no D1 databases or Worker scripts were visible), so its profile/configuration rows and provider credentials are not directly migrated. However, the old clinic UUID is often also present in the clinic's own call, consultation, or conversation records.
 
 The clinics' own Supabase projects and operational records are separate from that old directory. They are not deleted by this change. For each clinic:
-1. Apply migration 0002 if it has not already been applied.
-2. Use **Connect existing clinic** to enter its existing Supabase project URL and key. The dashboard first looks for its `dentdesk_firm` row. If it is missing, it tries to recover the original clinic UUID from that project's call, consultation, or conversation rows and creates a minimal profile placeholder with that same ID.
+1. Use **Connect existing clinic** to enter its existing Supabase project URL and secret key. Existing projects must have the two CounselDesk migrations installed. The automatic first-time provisioning flow is for **Add Law Firm**; it preserves the existing operational data and IDs when it creates a new workspace in a new project.
+2. The dashboard first looks for its `dentdesk_firm` row. If it is missing, it tries to recover the original clinic UUID from that project's call, consultation, or conversation rows and creates a minimal profile placeholder with that same ID.
 3. Complete the clinic profile in Firm Setup if the placeholder was created; profile information that existed only in the unavailable old registry cannot be recovered automatically.
 4. Re-enter its Gemini, Cartesia, and Cal.com credentials if they are not already present in that clinic's database.
 5. If no workspace row or operational tenant UUID exists in that project, the app cannot infer an old clinic ID. Use Add new clinic only when there are no existing records to preserve or you have separately recovered the original ID.
