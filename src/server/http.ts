@@ -7,7 +7,7 @@ export class HttpError extends Error {
 }
 
 export function asyncRoute(handler: (req: Request, res: Response, next: NextFunction) => Promise<unknown>) {
-  return (req: Request, res: Response, next: NextFunction) => { void handler(req, res, next).catch(next); };
+  return (req: Request, res: Response, next: NextFunction) => { void handler(req, res, next).catch((error: unknown) => { next(error); }); };
 }
 
 export function safeErrorMessage(error: unknown): string {
