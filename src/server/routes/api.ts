@@ -169,7 +169,7 @@ apiRouter.post('/agent/appointments/reschedule', asyncRoute(async (req, res) => 
   res.json({ ok: true });
 }));
 
-apiRouter.get('/health', (_req, res) => {
+apiRouter.get('/health', (_req: Request, res: import('express').Response) => {
   try {
     assertServerConfig();
     res.json({ ok: true, service: 'counseldesk-dashboard', configurationReady: true });
