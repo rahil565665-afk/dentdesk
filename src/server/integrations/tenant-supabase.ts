@@ -334,17 +334,23 @@ export async function applyTenantMigrations(
   if (!Array.isArray(historyPayload)) {
     throw new HttpError(502, 'Supabase returned an invalid migration-history response. No firm workspace was created.');
   }
-  const appliedNames = new Set(
-    historyPayload
-      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-      .map((item) => typeof item.name === 'string' ? item.name : '')
-      .filter(Boolean),
-  );
+  const appliedMigrations = historyPayload
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      version: typeof item.version === 'string' ? item.version : '',
+      name: typeof item.name === 'string' ? item.name : '',
+    }));
 
-  // Migration history is authoritative for partial retries. Version 1 is
-  // inserted early by migration 0001, so its marker alone must not suppress a
-  // rerun if the SQL script failed before its remaining idempotent DDL finished.
-  const requiredMigrations = TENANT_MIGRATIONS.filter((migration) => !appliedNames.has(migration.name));
+  // Supabase guarantees migration.version but its response schema makes name
+  // optional. Match the timestamp version first, and use the full name as an
+  // additional guard. The schema-version marker is intentionally not used:
+  // migration 0001 inserts it before the rest of its idempotent DDL completes.
+  const requiredMigrations = TENANT_MIGRATIONS.filter((migration) => {
+    const version = migration.name.split('_', 1)[0] ?? '';
+    return !appliedMigrations.some((applied) =>
+      applied.version === version || applied.name === migration.name
+    );
+  });
   const appliedMigrations: string[] = [];
   for (const migration of requiredMigrations) {
     let response: globalThis.Response;
