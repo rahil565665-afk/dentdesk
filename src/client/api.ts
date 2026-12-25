@@ -126,7 +126,7 @@ export const api = {
   },
   getTenant: async (id: string) => { const tenant = { ...(await request<{ tenant: Company }>(`/api/tenants/${encodeURIComponent(id)}`)).tenant, connectionStatus: 'connected' as const }; upsertDirectory(tenant); return tenant; },
   createTenant: async (input: NewTenantInput) => {
-    const tenant = { ...(await request<{ tenant: Company }>('/api/tenants', { method: 'POST', body: JSON.stringify(input) }, 55_000)).tenant, connectionStatus: 'connected' as const };
+    const tenant = { ...(await request<{ tenant: Company }>('/api/tenants', { method: 'POST', body: JSON.stringify(input) }, 240_000)).tenant, connectionStatus: 'connected' as const };
     upsertDirectory(tenant);
     return tenant;
   },
