@@ -136,6 +136,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (clientRef.current !== client) return;
             if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
             heartbeatRef.current = null;
+            if (botAudioPlaybackWarningRef.current !== null) window.clearTimeout(botAudioPlaybackWarningRef.current);
+            botAudioPlaybackWarningRef.current = null;
             if (clientRef.current === client) clientRef.current = null;
             setPending(null);
             const wasIntentionalEnd = intentionalEnd;
@@ -154,6 +156,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             setError(failure.message);
             setPending(null);
             clearTurnResponseTimer();
+            if (botAudioPlaybackWarningRef.current !== null) window.clearTimeout(botAudioPlaybackWarningRef.current);
+            botAudioPlaybackWarningRef.current = null;
             if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
             endCallTimerRef.current = null;
             if (failure.fatal) {
@@ -195,6 +199,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             });
           },
           onUserStartedSpeaking: () => {
+            if (botAudioPlaybackWarningRef.current !== null) window.clearTimeout(botAudioPlaybackWarningRef.current);
+            botAudioPlaybackWarningRef.current = null;
             // A caller can change their mind during the goodbye. Cancel any pending close.
             if (intentionalEnd) {
               intentionalEnd = false;
@@ -341,7 +347,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         throw new Error('The voice authorization response was invalid. Reload the dashboard and try again.');
       }
       const tokenData: VoiceTokenResponse = tokenPayload;
-      if (runController.signal.aborted) return;
       if (runController.signal.aborted) {
         if (clientRef.current === client) clientRef.current = null;
         await client.disconnect().catch(() => {});
