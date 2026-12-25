@@ -513,6 +513,7 @@ function Integrations({ tenant }: { tenant: Company }) {
       <p>{provider === 'supabase'
         ? 'Upgrade the connected database or rotate its URL and secret key. You do not need to recreate the law firm or receptionist. Existing records stay in the firm’s Supabase project.'
         : providerInfo[provider].description}</p>
+      {notice && <div className="integration-notice" role="status" aria-live="polite">{notice}</div>}
 
       {provider === 'supabase' ? <>
         <div className="readiness-row">
@@ -536,7 +537,7 @@ function Integrations({ tenant }: { tenant: Company }) {
             </label>
             <small>Create it in <a href="https://supabase.com/dashboard/account/tokens" target="_blank" rel="noopener noreferrer">Supabase Access Tokens</a> with both <code>database_migrations_read</code> and <code>database_migrations_write</code> permissions. The token is used only for this request and is never stored.</small>
             <div className="form-bottom">
-              <span className="inline-notice">{notice}</span>
+              
               <button type="submit" className="button primary" disabled={upgrading || !upgradeToken.trim()}>{upgrading ? 'Applying migration…' : 'Upgrade database to v3'}</button>
             </div>
           </form>
@@ -553,7 +554,7 @@ function Integrations({ tenant }: { tenant: Company }) {
             <label className="form-field"><span>Optional one-time Management API token</span><input type="password" autoComplete="new-password" value={fields.supabaseManagementToken} onChange={(event) => setFields({ ...fields, supabaseManagementToken: event.target.value })} placeholder="Only needed if the destination project is below schema v3" /></label>
             <small>Changing this connection does not copy or delete records in either Supabase project. To keep the current database, leave this section alone and use the separate schema-upgrade action above.</small>
             <div className="form-bottom">
-              <span className="inline-notice">{notice}</span>
+              
               <button className="button primary" disabled={saving}>{saving ? 'Verifying…' : supabaseStatus.configured ? 'Verify and save database connection' : 'Verify and connect database'}</button>
             </div>
           </form>
@@ -569,7 +570,7 @@ function Integrations({ tenant }: { tenant: Company }) {
           {provider === 'cartesia' && <>{secretInput('cartesiaApiKey', 'Cartesia API key')}{textInput('cartesiaVoiceId', 'Cartesia voice ID')}</>}
           {provider === 'calcom' && <>{secretInput('calcomApiKey', 'Cal.com API key')}{textInput('calcomEventTypeId', 'Numeric event type ID', 'e.g. 12345')}{textInput('calcomEventTypeSlug', 'Event type slug', 'Use with a username or team slug')}{textInput('calcomUsername', 'Cal.com username')}{textInput('calcomTeamSlug', 'Cal.com team slug')}</>}
           {provider === 'twilio' && <>{secretInput('accountSid', 'TWILIO_ACCOUNT_SID')}{secretInput('authToken', 'TWILIO_AUTH_TOKEN')}{textInput('phoneNumber', 'TWILIO_PHONE_NUMBER', '+15551234567')}</>}
-          <div className="form-bottom"><span className="inline-notice">{notice}</span><button className="button primary" disabled={saving}>{saving ? 'Saving…' : provider === 'twilio' ? 'Save credentials' : 'Save connection'}</button></div>
+          <div className="form-bottom"><button className="button primary" disabled={saving}>{saving ? 'Saving…' : provider === 'twilio' ? 'Save credentials' : 'Save connection'}</button></div>
         </form>
         <div className="secret-footnote"><ShieldCheck size={15} />Secret fields are blank on load; stored values are never returned or displayed.</div>
       </>}
