@@ -12,6 +12,7 @@ from main import (
     CARTESIA_TURN_END_TIMEOUT_MS,
     CARTESIA_ENABLE_EAGER_END_OF_TURN,
     _google_llm_settings,
+    _legal_intake_prompt_context,
     _voice_user_aggregator_params,
 )
 
@@ -43,6 +44,18 @@ class VoiceRuntimeConfigTests(unittest.TestCase):
         self.assertFalse(CARTESIA_ENABLE_EAGER_END_OF_TURN)
         self.assertEqual(CARTESIA_WATCHDOG_MIN_TIMEOUT_SECONDS, 3.5)
         self.assertEqual(CARTESIA_TURN_END_TIMEOUT_MS, 2800)
+
+
+    def test_booking_intent_skips_irrelevant_screening_and_asks_one_field_at_a_time(self):
+        prompt = _legal_intake_prompt_context({
+            "tenant_id": "00000000-0000-4000-8000-000000000001",
+            "firm_name": "Northstar Legal",
+            "timezone": "America/New_York",
+        })
+        self.assertIn("A direct request to book an appointment", prompt)
+        self.assertIn("Ask exactly ONE question", prompt)
+        self.assertIn("Never combine callback number and email", prompt)
+        self.assertIn("collect consecutive fragments as one answer", prompt)
 
     def test_timeout_retry_budget_is_explicit(self):
         self.assertEqual(VOICE_LLM_RETRY_TIMEOUT_SECONDS, 5.0)
