@@ -1,3 +1,4 @@
+import type {} from './express.js';
 import type { NextFunction, Request, Response } from 'express';
 import { z } from 'zod';
 
