@@ -19,7 +19,7 @@ The Supabase **project itself must already exist** (create it in Supabase first)
 When you create a new receptionist, the server checks the selected project's migration history and automatically applies the two bundled migrations in order:
 
 1. `supabase/tenant-migrations/0001_dentdesk_operational_schema.sql` — call logs, conversation metadata, appointments, and schema-version tracking.
-2. `supabase/tenant-migrations/0002_dentdesk_workspace_and_integrations.sql` — the firm's `dentdesk_firm` workspace, encrypted provider-integration table, and audit metadata.
+2. `supabase/tenant-migrations/0002_dentdesk_workspace_and_integrations.sql` — the firm's `dentdesk_firm` workspace, encrypted provider-integration table, and audit metadata. The Management API owns the transaction; these files intentionally contain no explicit `BEGIN`/`COMMIT` statements.
 
 A project secret/service-role key is sufficient for normal server-side table access, but it cannot invoke Supabase's Management API to run DDL. For a project that has not been provisioned, provide a **Supabase Management API token** with `database_migrations_read` and `database_migrations_write` permissions for that project. The token is used only for the provisioning request; it is not stored in the browser directory, clinic database, cookie, or Python voice runtime. The token is supplied separately for each firm in the Add Law Firm form and is never stored or configured as a shared environment variable.
 
