@@ -138,9 +138,10 @@ def _valid_origin(websocket: WebSocket) -> bool:
     return bool(expected_origin and request_origin and request_origin == expected_origin)
 
 
+@APP.get("/")
 @APP.get("/health")
 async def health() -> dict[str, str]:
-    """Unauthenticated Vercel Function health endpoint; does not probe providers."""
+    """Health endpoint at the Vercel function root and local /health path."""
     return {"status": "ok", "runtime": "vercel"}
 
 
