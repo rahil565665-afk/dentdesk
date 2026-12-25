@@ -120,3 +120,60 @@
   border-color:#40504b;
   background:linear-gradient(135deg,#1a2a29,#1a2529);
 }
+
+/* Prominent controls for managing an already-created firm's providers and database schema. */
+.schema-upgrade-card,
+.connection-rotation-section{
+  margin-top:18px;
+  padding:16px;
+  border:1px solid #3b514f;
+  border-radius:9px;
+  background:#17282a;
+}
+.schema-upgrade-card h3,
+.connection-rotation-section h3{
+  margin:7px 0 8px;
+  color:#e2ece7;
+  font-size:14px;
+}
+.schema-upgrade-card p,
+.connection-rotation-section p{
+  margin:0 0 10px;
+  color:#9aacab;
+  font-size:10px;
+  line-height:1.65;
+}
+.schema-upgrade-card>form>small,
+.connection-rotation-section>form>small{
+  display:block;
+  margin-top:9px;
+  color:#8da09e;
+  font-size:9px;
+  line-height:1.6;
+}
+.schema-upgrade-card a,
+.connection-rotation-section a{
+  color:#a2e2cc;
+  text-decoration:underline;
+  text-underline-offset:2px;
+}
+.provider-setup-warning{
+  margin-top:14px;
+  display:flex;
+  flex-direction:column;
+  align-items:flex-start;
+  gap:8px;
+  border:1px solid #765d36;
+  background:#30291d;
+  color:#ead7aa;
+}
+.provider-setup-warning strong{font-size:11px}
+.provider-setup-warning span{font-size:10px;line-height:1.6}
+.provider-setup-warning .button{margin-top:2px}
+.connection-rotation-section .form-bottom,
+.schema-upgrade-card .form-bottom{margin-top:14px}
+@media(max-width:760px){
+  .integrations-layout{grid-template-columns:1fr}
+  .schema-upgrade-card,
+  .connection-rotation-section{padding:13px}
+}
