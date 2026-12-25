@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { getVoiceErrorDetails, shouldReportUnexpectedDisconnect } from './voice-session.js';
+import { getVoiceAuthorizationError, getVoiceErrorDetails, shouldReportUnexpectedDisconnect } from './voice-session.js';
 
 test('graceful assistant goodbye does not report a transport failure', () => assert.equal(shouldReportUnexpectedDisconnect(true, false, false), false));
 test('user-requested stop does not report a transport failure', () => assert.equal(shouldReportUnexpectedDisconnect(false, true, false), false));
