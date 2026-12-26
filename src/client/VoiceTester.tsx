@@ -9,7 +9,7 @@ interface Transcript { role: 'assistant' | 'user' | 'system'; text: string; }
 interface Pending { approvalId: string; summary: string; }
 interface VoiceTokenResponse { token: string; expiresInSeconds: number; }
 
-const TURN_RESPONSE_TIMEOUT_MS = 35_000;
+const TURN_RESPONSE_TIMEOUT_MS = 75_000;
 const VOICE_CONNECTION_ROLLOVER_MS = 240_000;
 const HEARTBEAT_INTERVAL_MS = 20_000;
 const HEARTBEAT_TIMEOUT_MS = 70_000;
@@ -252,15 +252,17 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     const now = Date.now();
     const previous = lastUserEventRef.current;
     if (previous && previous.text === text && previous.final === data.final
-      && ((timestamp && previous.timestamp === timestamp) || now - previous.receivedAt < 250)) return;
+      && ((timestamp && previous.timestamp === timestamp) || now - previous.receivedAt < 1_500)) return;
     lastUserEventRef.current = { text, final: data.final, timestamp, receivedAt: now };
     if (data.final) {
       clearTurnResponseTimer();
       turnResponseTimerRef.current = window.setTimeout(() => {
         turnResponseTimerRef.current = null;
         if (clientRef.current !== sessionClient) return;
-        setError('The assistant did not respond within 35 seconds. You can try speaking again; check the firm’s Gemini and Cartesia connections if this continues.');
-        setStatus('listening');
+        // This is a UI watchdog only. The server may still be generating or
+        // completing a tool call, so never mark the microphone as ready for a
+        // new user turn or encourage the caller to repeat a request here.
+        setError('The receptionist is still processing your request. Please keep the microphone open and wait for the reply; repeating the request now could create a duplicate action.');
       }, TURN_RESPONSE_TIMEOUT_MS);
     }
     const replaceDraft = userDraftRef.current;

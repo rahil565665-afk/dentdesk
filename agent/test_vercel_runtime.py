@@ -12,7 +12,9 @@ import jwt
 from main import (
     APP, ApprovalGate, HUMAN_RESPONSE_PAUSE_SECONDS, _booking_status, _finish_call_is_authorized,
     _opening_greeting, _restore_voice_context, _tenant_signing_secret, _voice_claims_from_token,
+    _voice_user_aggregator_params,
 )
+from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 from supabase_config import (
     TenantConfigError,
     _bridge_headers,
@@ -157,6 +159,27 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         )[0]
         self.assertIn("_message_text(content).strip()", handler)
         self.assertIn("repair.transcription.empty", handler)
+
+
+    def test_cartesia_uses_external_turn_detection_instead_of_local_smart_turn(self):
+        params = _voice_user_aggregator_params("cartesia")
+        self.assertIsInstance(params.user_turn_strategies, ExternalUserTurnStrategies)
+        self.assertEqual(params.user_turn_stop_timeout, 5.0)
+        self.assertIsNone(params.empty_user_turn)
+
+    def test_gemini_stt_keeps_the_default_pipecat_turn_detector(self):
+        params = _voice_user_aggregator_params("native")
+        self.assertIsNone(params.user_turn_strategies)
+        self.assertIsNone(params.empty_user_turn)
+
+    def test_voice_turn_diagnostics_count_caller_inference_and_assistant_responses(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        self.assertIn('@user_aggregator.event_handler("on_user_turn_inference_triggered")', source)
+        self.assertIn('@assistant_aggregator.event_handler("on_assistant_turn_started")', source)
+        self.assertIn('@assistant_aggregator.event_handler("on_assistant_turn_stopped")', source)
+        self.assertIn('Caller turn %d stopped', source)
+        self.assertIn('inference_triggers=%d)', source)
+        self.assertIn('"Assistant response %d started after caller turn %d"', source)
 
     def test_bridge_uses_vercel_automation_bypass_header_when_configured(self):
         with patch.dict(os.environ, {"VERCEL_AUTOMATION_BYPASS_SECRET": "b" * 32}):

@@ -33,6 +33,7 @@ from pipecat.services.google.llm import GoogleLLMService
 from pipecat.services.google.tts import GeminiTTSService
 from pipecat.services.llm_service import FunctionCallParams
 from pipecat.transcriptions.language import Language
+from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 from pipecat.transports.websocket.fastapi import (
     FastAPIWebsocketParams,
     FastAPIWebsocketTransport,
@@ -156,9 +157,17 @@ def _restore_voice_context(context: LLMContext, raw_messages: Any) -> int:
     return len(newest_first)
 
 
-def _voice_user_aggregator_params() -> LLMUserAggregatorParams:
-    """Prevent empty/noisy speech turns from re-running the LLM prompt."""
+def _voice_user_aggregator_params(mode: str = "native") -> LLMUserAggregatorParams:
+    """Use exactly one authoritative source for speech-turn boundaries.
+
+    Cartesia Ink already detects and emits proposed caller start/end frames.
+    Configure Pipecat to consume those frames directly instead of also running
+    its local Smart Turn detector. Gemini STT has no external turn frames, so
+    it keeps Pipecat's normal transcript/audio turn detection.
+    """
+    strategies = ExternalUserTurnStrategies() if mode == "cartesia" else None
     return LLMUserAggregatorParams(
+        user_turn_strategies=strategies,
         user_turn_stop_timeout=VOICE_USER_TURN_STOP_TIMEOUT_SECONDS,
         empty_user_turn=None,
     )
@@ -1083,29 +1092,77 @@ RECOVERED SESSION SAFETY (highest priority):
     context = LLMContext(tools=tools)
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
-        user_params=_voice_user_aggregator_params(),
+        user_params=_voice_user_aggregator_params(mode),
     )
     response_pacing = HumanResponsePacingProcessor()
     pipeline = Pipeline([transport.input(), stt, user_aggregator, response_pacing, llm, tts, transport.output(), assistant_aggregator])
     worker = PipelineWorker(pipeline, params=PipelineParams(enable_metrics=False, enable_usage_metrics=False))
     rtvi = worker.rtvi
 
+    turn_diagnostics = {"turn": 0, "inferences": 0, "assistant_responses": 0}
+    turn_logger = logging.getLogger("voice.turns")
+
+    @user_aggregator.event_handler("on_user_turn_started")
+    async def on_user_turn_started(_aggregator: Any, _strategy: Any) -> None:
+        turn_diagnostics["turn"] += 1
+        turn_diagnostics["inferences"] = 0
+        turn_logger.info("Caller turn %d started", turn_diagnostics["turn"])
+
+    @user_aggregator.event_handler("on_user_turn_inference_triggered")
+    async def on_user_turn_inference_triggered(
+        _aggregator: Any, _strategy: Any, speculation: Any = None
+    ) -> None:
+        turn_diagnostics["inferences"] += 1
+        turn_logger.info(
+            "Caller turn %d inference trigger %d (speculative=%s)",
+            turn_diagnostics["turn"],
+            turn_diagnostics["inferences"],
+            speculation is not None,
+        )
+
     @user_aggregator.event_handler("on_user_turn_stopped")
     async def on_user_turn_stopped(_aggregator: Any, _strategy: Any, message: Any) -> None:
         # Empty turns are usually noise, speaker echo, or speech the STT could not decode.
         # Never run the LLM for an empty turn: it can replay the original greeting.
         content = message.get("content") if isinstance(message, dict) else getattr(message, "content", None)
-        if _message_text(content).strip():
+        transcript = _message_text(content).strip()
+        turn_logger.info(
+            "Caller turn %d stopped (transcript_chars=%d, inference_triggers=%d)",
+            turn_diagnostics["turn"],
+            len(transcript),
+            turn_diagnostics["inferences"],
+        )
+        if transcript:
             return
-        logging.getLogger("voice.turns").warning(
-            "User turn ended without a final transcript; waiting for another caller turn"
+        turn_logger.warning(
+            "Caller turn %d ended without a final transcript; waiting for another caller turn",
+            turn_diagnostics["turn"],
         )
         try:
             await rtvi.send_server_message({"type": "repair.transcription.empty"})
         except (RuntimeError, OSError):
-            logging.getLogger("voice.turns").debug(
+            turn_logger.debug(
                 "Could not send empty-transcription notice because the browser disconnected"
             )
+
+    @assistant_aggregator.event_handler("on_assistant_turn_started")
+    async def on_assistant_turn_started(_aggregator: Any) -> None:
+        turn_diagnostics["assistant_responses"] += 1
+        turn_logger.info(
+            "Assistant response %d started after caller turn %d",
+            turn_diagnostics["assistant_responses"],
+            turn_diagnostics["turn"],
+        )
+
+    @assistant_aggregator.event_handler("on_assistant_turn_stopped")
+    async def on_assistant_turn_stopped(_aggregator: Any, message: Any) -> None:
+        content = getattr(message, "content", None)
+        turn_logger.info(
+            "Assistant response %d stopped (transcript_chars=%d, caller_turn=%d)",
+            turn_diagnostics["assistant_responses"],
+            len(_message_text(content).strip()),
+            turn_diagnostics["turn"],
+        )
 
     @rtvi.event_handler("on_client_message")
     async def on_client_message(processor: Any, message: Any) -> None:
