@@ -88,15 +88,16 @@ class AvailabilityToolTests(unittest.TestCase):
         calendar = FakeCalCom({
             "2026-12-28": [{"start": "2026-12-28T09:00:00-05:00"}]
         })
-        with self.assertRaises(CalComError) as caught:
-            asyncio.run(get_open_consultation_slots(
-                calendar,
-                {},
-                time_zone="America/New_York",
-                working_hours=HOURS,
-                now=self.now,
-            ))
-        self.assertEqual(caught.exception.code, "calendar_slot_schema_mismatch")
+        result, metrics = asyncio.run(get_open_consultation_slots(
+            calendar,
+            {},
+            time_zone="America/New_York",
+            working_hours=HOURS,
+            now=self.now,
+        ))
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["errorCode"], "calendar_slot_schema_mismatch")
+        self.assertEqual(metrics["missing_end_count"], 1)
 
     def test_provider_openings_outside_firm_hours_are_not_reported_as_no_availability(self):
         calendar = FakeCalCom({
@@ -105,15 +106,16 @@ class AvailabilityToolTests(unittest.TestCase):
                 "end": "2026-12-28T18:30:00-05:00",
             }]
         })
-        with self.assertRaises(CalComError) as caught:
-            asyncio.run(get_open_consultation_slots(
-                calendar,
-                {},
-                time_zone="America/New_York",
-                working_hours=HOURS,
-                now=self.now,
-            ))
-        self.assertEqual(caught.exception.code, "calendar_working_hours_mismatch")
+        result, metrics = asyncio.run(get_open_consultation_slots(
+            calendar,
+            {},
+            time_zone="America/New_York",
+            working_hours=HOURS,
+            now=self.now,
+        ))
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["errorCode"], "calendar_working_hours_mismatch")
+        self.assertEqual(metrics["rejected_working_hours_count"], 1)
 
     def test_metrics_identify_the_exact_stage_that_rejected_provider_slots(self):
         rows, metrics = filter_slots_to_working_hours_detailed(
