@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { getVoiceAuthorizationError, getVoiceConnectError, getVoiceErrorDetails, shouldReportUnexpectedDisconnect } from './voice-session.js';
+import { buildVoiceResumeMessages, getVoiceAuthorizationError, getVoiceConnectError, getVoiceErrorDetails, shouldReportUnexpectedDisconnect } from './voice-session.js';
 
 test('graceful assistant goodbye does not report a transport failure', () => assert.equal(shouldReportUnexpectedDisconnect(true, false, false), false));
 test('user-requested stop does not report a transport failure', () => assert.equal(shouldReportUnexpectedDisconnect(false, true, false), false));
@@ -50,4 +50,40 @@ test('maps the Pipecat 1006 websocket handshake failure to firm setup guidance',
 
 test('does not replace unrelated startup or provider errors with websocket guidance', () => {
   assert.equal(getVoiceConnectError(new Error('Microphone permission denied')), null);
+});
+
+test('marks WebSocket/network errors as recoverable transport failures', () => {
+  const result = getVoiceErrorDetails({ data: { error: 'The voice connection encountered a network problem', fatal: false } });
+  assert.equal(result.retryable, true);
+  assert.equal(result.fatal, true);
+});
+
+test('does not reconnect the transport for an ordinary Gemini turn timeout', () => {
+  const result = getVoiceErrorDetails({ data: { error: 'LLM completion timeout', fatal: false } });
+  assert.equal(result.retryable, false);
+  assert.equal(result.fatal, false);
+});
+
+test('resume history includes only bounded caller and assistant messages in order', () => {
+  const result = buildVoiceResumeMessages([
+    { role: 'system', text: 'Do not include system prompts' },
+    { role: 'user', text: '  Caller question  ' },
+    { role: 'assistant', text: 'Assistant answer' },
+    { role: 'tool', text: 'Do not include tool output' },
+    { role: 'user', text: '   ' },
+  ]);
+  assert.deepEqual(result, [
+    { role: 'user', content: 'Caller question' },
+    { role: 'assistant', content: 'Assistant answer' },
+  ]);
+});
+
+test('resume history is limited to the latest 24 messages and 3000 chars per message', () => {
+  const result = buildVoiceResumeMessages(
+    Array.from({ length: 30 }, (_, index) => ({ role: 'user', text: `turn-${index}-${'x'.repeat(4_000)}` })),
+  );
+  assert.equal(result.length, 24);
+  assert.match(result[0].content, /^turn-6-/);
+  assert.equal(result[0].content.length, 3_000);
+  assert.equal(result.reduce((sum, item) => sum + item.content.length, 0) <= 24_000, true);
 });
