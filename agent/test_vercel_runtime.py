@@ -143,7 +143,12 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('"repair.session.resume"', handler)
         self.assertIn('"repair.session.resumed"', handler)
         self.assertIn('if resume_requested:', ready)
+        self.assertIn('"repair.call.log"', ready)
+        self.assertIn('"repair.call.log"', handler)
+        self.assertIn('"callLogId"', handler)
         self.assertIn('websocket.query_params.get("resume") == "1"', endpoint)
+        self.assertIn('asyncio.sleep(0, result=None) if resume_requested', endpoint)
+        self.assertIn('RECOVERED SESSION SAFETY', source)
 
     def test_empty_turn_handler_normalizes_structured_transcript_content(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
