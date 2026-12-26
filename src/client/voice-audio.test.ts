@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import { getAudioPlaybackFailure } from './voice-audio.js';
 
 test('normal track replacement AbortError is not shown as a playback failure', () => {
@@ -26,4 +27,11 @@ test('unknown playback errors are sanitized and do not expose provider payloads'
   });
   assert.equal(failure?.kind, 'playback-failed');
   assert.doesNotMatch(failure?.message ?? '', /secret-value|private provider response/i);
+});
+
+test('voice tester does not infer playback failure from audio-level meter silence', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /onRemoteAudioLevel|onClientBotAudioLevel|no audible playback level/i);
+  assert.match(source, /browser-playback-started/);
+  assert.match(source, /audio-element-error/);
 });
