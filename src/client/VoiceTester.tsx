@@ -850,6 +850,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (message.type === 'repair.tool.diagnostic') {
               console.info('[CounselDesk voice diagnostics]', {
                 event: 'tool-result',
+                sessionId: typeof message.sessionId === 'string' ? message.sessionId : 'unavailable',
                 toolName: typeof message.toolName === 'string' ? message.toolName : 'unknown',
                 toolCallId: typeof message.toolCallId === 'string' ? message.toolCallId : 'unavailable',
                 status: typeof message.status === 'string' ? message.status : 'unknown',
@@ -872,6 +873,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               }
               console.debug('[CounselDesk voice transport]', {
                 event: accepted ? 'heartbeat-acknowledged' : 'heartbeat-ack-ignored',
+                sessionId: typeof message.sessionId === 'string' ? message.sessionId : 'unavailable',
                 sequence,
                 lastAcceptedSequence: lastHeartbeatAckSequenceRef.current,
                 lastSentSequence: heartbeatSequenceRef.current,
