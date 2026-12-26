@@ -658,7 +658,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           // though this text-only session must not touch browser media.
           mediaManager: selectedTextOnly ? createTextOnlyMediaManager() as never : undefined,
         }),
-        connectionTimeoutMs: selectedTextOnly ? 15_000 : 30_000,
         // Connect the WebSocket and start the bot's audio player without waiting
         // for microphone permission; enable the mic from onConnected afterwards.
         enableMic: false,
