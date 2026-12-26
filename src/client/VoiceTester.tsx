@@ -875,14 +875,67 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             const failure = getVoiceErrorDetails(message);
             // Do not log the raw provider payload: it may contain caller text,
             // contact details, signed URLs, or credentials.
+            const diagnosticAt = new Date().toISOString();
+            const diagnosticSessionId = voiceSessionIdRef.current;
             console.warn('[CounselDesk voice transport]', {
               event: 'rtvi-error',
+              sessionId: diagnosticSessionId ?? 'unavailable',
               kind: failure.kind,
               code: failure.code,
               fatal: failure.fatal,
               transportLikeMessage: failure.retryable,
-              at: new Date().toISOString(),
+              at: diagnosticAt,
             });
+            if (diagnosticSessionId) {
+              const diagnosticProvider = failure.kind === 'model' ? 'gemini'
+                : failure.kind === 'speech' ? 'cartesia'
+                  : failure.kind === 'transport' ? 'transport' : 'unknown';
+              const diagnosticEvent = {
+                sessionId: diagnosticSessionId,
+                at: diagnosticAt,
+                stage: 'client_runtime_error',
+                severity: failure.fatal ? 'error' : 'warning',
+                code: failure.code,
+                provider: diagnosticProvider,
+                processor: 'BrowserVoiceClient',
+                fatal: failure.fatal,
+                durationMs: Math.max(0, Math.min(300_000, Math.round(performance.now() - startupStartedAt))),
+                count: pendingFunctionCallIdsRef.current.size,
+                textOnly: selectedTextOnly,
+              };
+              // Use the authenticated same-origin API as a second channel. This
+              // still persists the diagnosis when the WebSocket has just failed.
+              void fetch(`/api/tenants/${encodeURIComponent(tenant.id)}/voice-diagnostics`, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+                body: JSON.stringify({ events: [diagnosticEvent] }),
+                keepalive: true,
+              }).then((response) => {
+                if (!response.ok) {
+                  console.warn('[CounselDesk voice diagnostics]', {
+                    event: 'http-diagnostic-upload-rejected',
+                    sessionId: diagnosticSessionId,
+                    status: response.status,
+                  });
+                  return;
+                }
+                console.info('[CounselDesk voice diagnostics]', {
+                  event: 'http-diagnostic-uploaded',
+                  sessionId: diagnosticSessionId,
+                  code: failure.code,
+                  at: diagnosticAt,
+                });
+              }).catch((cause: unknown) => {
+                const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
+                console.warn('[CounselDesk voice diagnostics]', {
+                  event: 'http-diagnostic-upload-failed',
+                  sessionId: diagnosticSessionId,
+                  errorName,
+                  at: diagnosticAt,
+                });
+              });
+            }
             if (clientRef.current === client) {
               try {
                 client.sendClientMessage("repair.client.runtime.error", {
