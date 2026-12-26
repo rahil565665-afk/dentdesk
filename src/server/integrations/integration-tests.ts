@@ -373,14 +373,13 @@ async function runCartesiaSttCheck(
     new WebSocket(target, options) as unknown as CartesiaSttSocket);
 
   return await new Promise<IntegrationTestResult>((resolve) => {
-    let socket: CartesiaSttSocket;
+    let socket: CartesiaSttSocket | null = null;
     let finished = false;
     let connected = false;
     let sending = false;
     let offset = 0;
     let silenceChunks = 8;
     const chunkBytes = 2_560; // 80 ms of 16 kHz, 16-bit mono PCM.
-    const controller = new AbortController();
     const timeout = setTimeout(() => finish(
       'failed',
       'Cartesia Ink-2 did not complete the STT test within 20 seconds.',
@@ -394,7 +393,6 @@ async function runCartesiaSttCheck(
       if (finished) return;
       finished = true;
       clearTimeout(timeout);
-      controller.abort();
       try { socket?.close(); } catch { /* The socket may already be closed. */ }
       resolve(asTestResult('cartesia_stt', 'Cartesia Ink-2 speech recognition', status, message,
         elapsed(started), details));
@@ -402,6 +400,10 @@ async function runCartesiaSttCheck(
 
     const pumpAudio = () => {
       if (finished || !connected || sending) return;
+      if (!socket) {
+        finish('failed', 'Cartesia Ink-2 STT WebSocket was not initialized.');
+        return;
+      }
       sending = true;
       try {
         if (offset < audio.length) {
