@@ -873,7 +873,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               non_object_slot_count?: unknown;
               missing_end_count?: unknown;
               invalid_datetime_count?: unknown;
-              non_object_slot_count?: unknown;
               rejected_past_count?: unknown;
               rejected_range_count?: unknown;
               rejected_working_hours_count?: unknown;
