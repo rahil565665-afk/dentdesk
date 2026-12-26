@@ -72,14 +72,18 @@ The server writes structured, privacy-safe events under `voice.session`, `voice.
 
 ### Open consultation slots
 
-The LLM tool is named `open_consultation_slots`. It is the only source of live availability; working hours alone are never treated as proof that a slot is free. When the caller asks to see open appointments without giving a date range, the tool checks the next **seven local calendar days** in the firm's configured IANA timezone. Caller-specified date-only end dates are inclusive. Explicit ranges are limited to 14 days.
+The LLM tool is named `open_consultation_slots`. It is the only source of live availability; working hours alone are never treated as proof that a slot is free. When the caller asks to see open appointments without giving a date range, the tool checks the next **seven local calendar days** in the firm's configured IANA timezone. Caller-specified date-only end dates are inclusive. Explicit ranges are limited to 14 days. ISO datetimes without a UTC offset are interpreted in the firm's configured timezone; timezone-aware datetimes are normalized to UTC before calling Cal.com. This avoids rejecting a repeat lookup when the model echoes a firm-local time without an offset.
 
 The Cal.com request is bounded by a **9-second** provider deadline and the Pipecat tool handler has a **12-second** deadline as a final guard. The tool returns structured outcomes:
 
-- `ok=true`: the connected provider returned no records for the requested range, or real slots were parsed and matched against firm working hours.
-- `ok=false`: availability could not be verified. This includes malformed slot records and cases where Cal.com reports openings but none can be reconciled with the firm's configured hours. A stable `errorCode` distinguishes not-configured, authentication, network, timeout, rate-limit, invalid-response, slot-schema mismatch, working-hours mismatch, stale/range mismatch, and internal failures.
+- `ok=true` and `verified=true`: the connected provider returned no records for the requested range, or real slots were parsed and matched against firm working hours.
+- `ok=false` and `verified=false`: availability could not be verified. This includes malformed slot records, invalid caller/model date bounds, provider errors, and cases where Cal.com reports openings but none can be reconciled with the firm's configured hours. A stable `errorCode` distinguishes invalid start/end type, date, or format, missing/past/reversed/overlong ranges, invalid firm timezone, provider authentication/network/timeout/rate-limit, invalid response, slot-schema mismatch, working-hours mismatch, stale/range mismatch, and internal failures.
 
-An empty `availability` array is not a provider error. A failed check must never be described as proof that no appointments are available, and the assistant must offer staff follow-up rather than inventing times. Booking, rescheduling, and cancellation still require explicit browser approval and are not replayed during reconnect.
+The diagnostic event `calendar_request_rejected` records only the stable error code, provider label, and elapsed time. It never records the actual date bounds, caller text, tool arguments, or provider response. This makes a malformed repeat request diagnosable without exposing appointment or caller data.
+
+For the explicit text-only smoke test's third step, the server retains only the last successful window's ISO date bounds. If the model supplies invalid bounds while requesting that exact repeat, the server retries those same bounds with a **new Cal.com request**. It never reuses cached slot results, and the fallback is disabled outside text-only smoke step 3. The runtime emits a warning event with code `repeat_bounds_reused` when this safeguard is used.
+
+The latest tool result is authoritative. If any availability check returns `ok=false`, all previously returned slots are considered stale and the assistant must say that it could not verify the latest request. It must not reuse an earlier successful result or claim that the live calendar was confirmed until a subsequent tool call returns `ok=true` and `verified=true`. An empty `availability` array with a verified result is a normal provider-confirmed empty range, not a provider error. Booking, rescheduling, and cancellation still require explicit browser approval and are not replayed during reconnect.
 
 
 ## Authenticated browser text-only test mode

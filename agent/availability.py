@@ -63,6 +63,7 @@ async def get_open_consultation_slots(
     ):
         return {
             "ok": False,
+            "verified": False,
             "errorCode": "calendar_slot_schema_mismatch",
             "message": "Cal.com returned data that did not match the expected date-keyed range response. Availability could not be verified.",
         }, metrics
@@ -82,6 +83,7 @@ async def get_open_consultation_slots(
             message = "Cal.com returned appointment times outside the requested date range. Availability could not be verified."
         return {
             "ok": False,
+            "verified": False,
             "errorCode": error_code,
             "message": message,
         }, metrics
@@ -97,6 +99,7 @@ async def get_open_consultation_slots(
     ]
     result = {
         "ok": True,
+        "verified": True,
         "availability": slots,
         "source": "calcom_live_calendar",
         "bookable": True,

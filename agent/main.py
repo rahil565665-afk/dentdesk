@@ -46,7 +46,7 @@ from pipecat.workers.runner import WorkerRunner
 if __package__:
     from .calcom import CalComClient, CalComError
     from .availability import get_open_consultation_slots
-    from .scheduling import find_exact_available_slot
+    from .scheduling import AvailabilityWindowError, find_exact_available_slot
     from .voice_diagnostics import VoiceAudioIngressMetrics, VoiceDiagnosticJournal, classify_voice_provider_error
     from .supabase_config import (
         TenantConfigError,
@@ -63,7 +63,7 @@ if __package__:
 else:
     from calcom import CalComClient, CalComError
     from availability import get_open_consultation_slots
-    from scheduling import find_exact_available_slot
+    from scheduling import AvailabilityWindowError, find_exact_available_slot
     from voice_diagnostics import VoiceAudioIngressMetrics, VoiceDiagnosticJournal, classify_voice_provider_error
     from supabase_config import (
         TenantConfigError,
@@ -237,6 +237,36 @@ def _voice_user_aggregator_params(mode: str = "native", *, text_only: bool = Fal
         user_turn_stop_timeout=VOICE_USER_TURN_STOP_TIMEOUT_SECONDS,
         empty_user_turn=None,
     )
+
+
+
+def should_reuse_previous_availability_window(
+    *,
+    text_only: bool,
+    smoke_step: int,
+    previous_window: tuple[str, str] | None,
+) -> bool:
+    """Permit exact-window retry only for the explicit third read-only smoke step."""
+    return text_only is True and smoke_step == 3 and previous_window is not None
+
+
+def unverified_calendar_result(error_code: str, detail: Any = None) -> dict[str, Any]:
+    """Normalize every failed availability attempt and explicitly invalidate stale results."""
+    safe_detail = detail.strip()[:240] if isinstance(detail, str) else ""
+    message = (
+        "The most recent live calendar lookup was not verified. Treat every earlier availability "
+        "result in this conversation as stale. Do not repeat or claim any previously listed time "
+        "is currently available. Tell the caller that availability could not be rechecked and "
+        "offer to retry or have firm staff confirm it."
+    )
+    if safe_detail:
+        message += f" Diagnostic: {safe_detail}"
+    return {
+        "ok": False,
+        "verified": False,
+        "errorCode": error_code if re.fullmatch(r"[a-z0-9_]{1,64}", error_code) else "calendar_unverified",
+        "message": message,
+    }
 
 
 def _google_llm_settings(system_instruction: str) -> tuple[str, GoogleLLMService.Settings]:
@@ -718,7 +748,10 @@ async def _run_session(
     """Run one tenant-scoped Pipecat pipeline with preloaded firm configuration."""
     session_started_at = asyncio.get_running_loop().time()
     session_id = secrets.token_hex(8)
-    session_diagnostics = {"heartbeats": 0, "resume_messages": 0, "disconnects": 0, "text_only": text_only}
+    session_diagnostics = {"heartbeats": 0, "resume_messages": 0, "disconnects": 0, "text_only": text_only, "smoke_step": 0}
+    # Keep only the last verified date bounds (not returned slots) so the
+    # explicit third smoke step can make a fresh provider request for the same range.
+    last_successful_availability_window: tuple[str, str] | None = None
     session_logger = logging.getLogger("voice.session")
     diagnostics_logger = logging.getLogger("voice.diagnostics")
     stt_logger = logging.getLogger("voice.stt")
@@ -876,6 +909,7 @@ async def _run_session(
     @tool_options(timeout_secs=12.0)
     async def open_consultation_slots(params: FunctionCallParams) -> None:
         """Find real consultation openings; defaults to the next seven days."""
+        nonlocal last_successful_availability_window
         started = asyncio.get_running_loop().time()
         raw_call_id = getattr(params, "tool_call_id", None)
         tool_call_id = (
@@ -892,14 +926,47 @@ async def _run_session(
         )
         try:
             now = datetime.now(timezone.utc)
-            availability_result, slot_metrics = await get_open_consultation_slots(
-                require_cal(),
-                arguments,
-                time_zone=zone_name,
-                working_hours=clinic.get("working_hours") if isinstance(clinic.get("working_hours"), dict) else {},
-                now=now,
-                timeout_seconds=9.0,
-            )
+            calendar = require_cal()
+            working_hours = clinic.get("working_hours") if isinstance(clinic.get("working_hours"), dict) else {}
+            try:
+                availability_result, slot_metrics = await get_open_consultation_slots(
+                    calendar,
+                    arguments,
+                    time_zone=zone_name,
+                    working_hours=working_hours,
+                    now=now,
+                    timeout_seconds=9.0,
+                )
+            except AvailabilityWindowError as range_error:
+                # Smoke step 3 explicitly asks to repeat step 2. If Gemini
+                # reconstructs malformed optional bounds, retry the exact
+                # previously verified window with a fresh Cal.com request.
+                if not should_reuse_previous_availability_window(
+                    text_only=text_only,
+                    smoke_step=session_diagnostics.get("smoke_step", 0),
+                    previous_window=last_successful_availability_window,
+                ):
+                    raise
+                previous_start, previous_end = last_successful_availability_window
+                record_diagnostic(
+                    "calendar_request_rejected",
+                    severity="warning",
+                    code="repeat_bounds_reused",
+                    provider="calcom",
+                )
+                tool_logger.warning(
+                    "Repeated smoke lookup supplied an invalid date range (session=%s error_code=%s); retrying the previously verified window with a fresh provider request",
+                    session_id,
+                    range_error.code,
+                )
+                availability_result, slot_metrics = await get_open_consultation_slots(
+                    calendar,
+                    {"start": previous_start, "end": previous_end},
+                    time_zone=zone_name,
+                    working_hours=working_hours,
+                    now=now,
+                    timeout_seconds=9.0,
+                )
             duration_ms = round((asyncio.get_running_loop().time() - started) * 1000)
             if availability_result.get("ok") is not True:
                 error_code = str(availability_result.get("errorCode") or "calendar_unverified")
@@ -923,8 +990,22 @@ async def _run_session(
                     error_code=error_code,
                     slot_metrics=slot_metrics,
                 )
-                await params.result_callback(availability_result)
+                record_diagnostic(
+                    "calendar_request_rejected",
+                    severity="error",
+                    code=error_code,
+                    provider="calcom",
+                    duration_ms=duration_ms,
+                )
+                await params.result_callback(unverified_calendar_result(
+                    error_code,
+                    availability_result.get("message"),
+                ))
                 return
+            last_successful_availability_window = (
+                str(availability_result["windowStart"]),
+                str(availability_result["windowEnd"]),
+            )
             tool_logger.info(
                 "Calendar tool completed (session=%s tool_call_id=%s status=ok elapsed_ms=%d provider_slots=%d parsed_slots=%d rejected_by_hours=%d rejected_by_range=%d slot_count=%d)",
                 session_id,
@@ -958,14 +1039,32 @@ async def _run_session(
                 duration_ms=duration_ms,
                 error_code="calendar_timeout",
             )
-            await params.result_callback({
-                "ok": False,
-                "errorCode": "calendar_timeout",
-                "message": "The connected calendar did not respond within nine seconds. Availability could not be verified. Offer a staff callback or ask to check another time; never guess or claim an appointment is available.",
-            })
+            record_diagnostic(
+                "calendar_request_rejected",
+                severity="error",
+                code="calendar_timeout",
+                provider="calcom",
+                duration_ms=duration_ms,
+            )
+            await params.result_callback(unverified_calendar_result(
+                "calendar_timeout",
+                "The connected calendar did not respond within nine seconds.",
+            ))
         except (ValueError, CalComError) as exc:
             duration_ms = round((asyncio.get_running_loop().time() - started) * 1000)
-            error_code = exc.code if isinstance(exc, CalComError) else "calendar_invalid_request"
+            error_code = (
+                exc.code
+                if isinstance(exc, CalComError)
+                else exc.code if isinstance(exc, AvailabilityWindowError)
+                else "calendar_invalid_request"
+            )
+            record_diagnostic(
+                "calendar_request_rejected",
+                severity="error",
+                code=error_code,
+                provider="calcom",
+                duration_ms=duration_ms,
+            )
             tool_logger.warning(
                 "Calendar tool failed (session=%s tool_call_id=%s error_code=%s exception_type=%s elapsed_ms=%d)",
                 session_id,
@@ -980,11 +1079,10 @@ async def _run_session(
                 duration_ms=duration_ms,
                 error_code=error_code,
             )
-            await params.result_callback({
-                "ok": False,
-                "errorCode": error_code,
-                "message": str(exc),
-            })
+            await params.result_callback(unverified_calendar_result(
+                error_code,
+                "The requested availability range could not be validated.",
+            ))
         except Exception as exc:
             # Never log tool arguments, caller details, or provider response bodies.
             duration_ms = round((asyncio.get_running_loop().time() - started) * 1000)
@@ -1001,11 +1099,10 @@ async def _run_session(
                 duration_ms=duration_ms,
                 error_code="calendar_internal_error",
             )
-            await params.result_callback({
-                "ok": False,
-                "errorCode": "calendar_internal_error",
-                "message": "The calendar check failed unexpectedly. Availability could not be verified; offer a staff callback rather than guessing.",
-            })
+            await params.result_callback(unverified_calendar_result(
+                "calendar_internal_error",
+                "The calendar check failed unexpectedly.",
+            ))
 
     async def create_booking(params: FunctionCallParams) -> None:
         try:
@@ -1264,11 +1361,15 @@ async def _run_session(
                 "Cal.com calendar, filtered by the firm's configured working hours. Call this "
                 "whenever the caller asks to see open appointment slots. If they did not specify "
                 "a date range, omit start and end to check the next seven calendar days in the "
-                "firm's timezone. Never invent or infer availability."
+                "firm's timezone. For a repeat request, repeat the exact previous date range; if "
+                "the previous lookup used the default window, omit both bounds again. A local "
+                "datetime without an offset is interpreted in the firm's configured timezone. "
+                "The newest tool result is authoritative: if ok is false, earlier results are stale. "
+                "Never invent or infer availability."
             ),
             properties={
-                "start": {"type": "string", "description": "Optional ISO-8601 date or timezone-aware datetime for the beginning of a caller-specified range."},
-                "end": {"type": "string", "description": "Optional ISO-8601 date or timezone-aware datetime for the end of a caller-specified range; date-only end dates are inclusive."},
+                "start": {"type": "string", "description": "Optional ISO-8601 date or datetime for the beginning of a caller-specified range. A datetime without an offset is interpreted in the firm's configured timezone."},
+                "end": {"type": "string", "description": "Optional ISO-8601 date or datetime for the end of a caller-specified range. A datetime without an offset is interpreted in the firm's configured timezone; date-only end dates are inclusive."},
             },
             required=[],
             handler=open_consultation_slots,
@@ -1324,6 +1425,8 @@ AUTHENTICATED TEXT-ONLY TEST MODE (highest priority):
 - Never claim that an appointment is booked.
 - Do not request or submit approval for a booking, reschedule, cancellation, handoff, or call-ending action.
 - Only open_consultation_slots is available in this mode. If asked to change or book anything, explain that the test cannot make calendar changes.
+- The newest calendar-tool result is authoritative. If its result has ok=false, all earlier availability results are stale; say that availability could not be verified. Never repeat earlier slot suggestions or claim that the live calendar was confirmed after a failed lookup.
+- For a repeat request, recheck the exact same date range as the immediately preceding successful lookup. If that lookup used the default range, omit both start and end again.
 """
     if resume_requested:
         system_instruction += """
@@ -1667,7 +1770,7 @@ RECOVERED SESSION SAFETY (highest priority):
 
     @rtvi.event_handler("on_client_message")
     async def on_client_message(processor: Any, message: Any) -> None:
-        nonlocal call_log_id
+        nonlocal call_log_id, last_successful_availability_window
         data = message.data if isinstance(message.data, dict) else {}
 
         if message.type == "repair.text.input":
@@ -1726,6 +1829,11 @@ RECOVERED SESSION SAFETY (highest priority):
                     safe_label = label if isinstance(label, str) and label in {
                         "direct booking intent", "next-week calendar lookup", "repeat calendar lookup"
                     } else "unknown"
+                    session_diagnostics["smoke_step"] = step
+                    if step == 2:
+                        # Step 3 may repeat only a range verified by step 2,
+                        # never a leftover range from step 1 or an older turn.
+                        last_successful_availability_window = None
                     session_logger.info(
                         "Browser text smoke step started (session=%s step=%d label=%s)",
                         session_id,

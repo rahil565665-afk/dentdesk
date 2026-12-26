@@ -15,6 +15,7 @@ from main import (
     _opening_greeting, _restore_voice_context, _tenant_signing_secret, _voice_claims_from_token,
     _voice_user_aggregator_params,
     _instrument_websocket_lifecycle,
+    unverified_calendar_result, should_reuse_previous_availability_window,
 )
 from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 from supabase_config import (
@@ -32,6 +33,55 @@ TENANT_B = "00000000-0000-4000-8000-000000000002"
 
 
 class SharedVercelVoiceRuntimeTests(unittest.TestCase):
+
+
+    def test_previous_window_retry_is_limited_to_the_explicit_third_text_only_smoke_step(self):
+        previous = ("2026-12-28T05:00:00+00:00", "2027-01-04T05:00:00+00:00")
+        self.assertTrue(should_reuse_previous_availability_window(
+            text_only=True,
+            smoke_step=3,
+            previous_window=previous,
+        ))
+        self.assertFalse(should_reuse_previous_availability_window(
+            text_only=False,
+            smoke_step=3,
+            previous_window=previous,
+        ))
+        self.assertFalse(should_reuse_previous_availability_window(
+            text_only=True,
+            smoke_step=2,
+            previous_window=previous,
+        ))
+        self.assertFalse(should_reuse_previous_availability_window(
+            text_only=True,
+            smoke_step=3,
+            previous_window=None,
+        ))
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        self.assertIn("except AvailabilityWindowError as range_error", source)
+        self.assertIn('{"start": previous_start, "end": previous_end}', source)
+        self.assertIn("last_successful_availability_window = (", source)
+
+    def test_unverified_calendar_result_invalidates_every_earlier_slot_suggestion(self):
+        result = unverified_calendar_result(
+            "start_timezone_missing",
+            "The requested availability range could not be validated.",
+        )
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["verified"])
+        self.assertEqual(result["errorCode"], "start_timezone_missing")
+        self.assertIn("earlier availability result", result["message"])
+        self.assertIn("stale", result["message"])
+        self.assertIn("Do not repeat or claim", result["message"])
+
+    def test_text_only_prompt_makes_latest_calendar_result_authoritative(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        self.assertIn("The newest tool result is authoritative", source)
+        self.assertIn("all earlier availability results are stale", source)
+        self.assertIn("For a repeat request, repeat the exact previous date range", source)
+        self.assertIn("omit both bounds again", source)
+        self.assertIn("calendar_request_rejected", source)
+
     def test_opening_greeting_places_role_identification_once_before_the_opening_question(self):
         greeting = _opening_greeting({
             "firm_name": "Northstar Legal Group",

@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from availability import get_open_consultation_slots
 from calcom import CalComError
-from scheduling import filter_slots_to_working_hours_detailed, inspect_calcom_slot_response
+from scheduling import AvailabilityWindowError, filter_slots_to_working_hours_detailed, inspect_calcom_slot_response
 
 
 HOURS = {
@@ -64,6 +64,7 @@ class AvailabilityToolTests(unittest.TestCase):
             now=self.now,
         ))
         self.assertTrue(result["ok"])
+        self.assertTrue(result["verified"])
         self.assertEqual(len(result["availability"]), 2)
         self.assertEqual(metrics["provider_slot_count"], 2)
         self.assertEqual(metrics["parsed_slot_count"], 2)
@@ -96,6 +97,7 @@ class AvailabilityToolTests(unittest.TestCase):
             now=self.now,
         ))
         self.assertFalse(result["ok"])
+        self.assertFalse(result["verified"])
         self.assertEqual(result["errorCode"], "calendar_slot_schema_mismatch")
         self.assertEqual(metrics["missing_end_count"], 1)
 
@@ -177,6 +179,40 @@ class AvailabilityToolTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(result["errorCode"], "calendar_range_mismatch")
         self.assertEqual(metrics["rejected_range_count"], 1)
+
+
+    def test_repeat_lookup_with_naive_firm_local_bounds_reaches_calcom(self):
+        calendar = FakeCalCom(self._slots())
+        result, _metrics = asyncio.run(get_open_consultation_slots(
+            calendar,
+            {"start": "2026-12-28T09:00:00", "end": "2026-12-28T10:00:00"},
+            time_zone="America/New_York",
+            working_hours=HOURS,
+            now=self.now,
+        ))
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["verified"])
+        self.assertEqual(
+            calendar.calls[0][0],
+            datetime(2026, 12, 28, 14, tzinfo=timezone.utc),
+        )
+        self.assertEqual(
+            calendar.calls[0][1],
+            datetime(2026, 12, 28, 15, tzinfo=timezone.utc),
+        )
+
+    def test_invalid_repeat_lookup_is_classified_before_any_provider_request(self):
+        calendar = FakeCalCom(self._slots())
+        with self.assertRaises(AvailabilityWindowError) as raised:
+            asyncio.run(get_open_consultation_slots(
+                calendar,
+                {"start": "next Monday at noon"},
+                time_zone="America/New_York",
+                working_hours=HOURS,
+                now=self.now,
+            ))
+        self.assertEqual(raised.exception.code, "start_format_invalid")
+        self.assertEqual(calendar.calls, [])
 
     def test_tool_timeout_remains_bounded(self):
         async def slow(*_args):

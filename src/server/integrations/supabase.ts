@@ -342,7 +342,7 @@ export interface VoiceDiagnosticEvent {
     | 'llm_context_dispatched' | 'llm_completion_timeout' | 'pipeline_error'
     | 'assistant_response_started' | 'assistant_response_stopped'
     | 'function_call_started' | 'function_call_stopped'
-    | 'websocket_disconnected' | 'session_finished';
+    | 'calendar_request_rejected' | 'websocket_disconnected' | 'session_finished';
   severity: 'info' | 'warning' | 'error';
   code?: string;
   provider?: 'gemini' | 'cartesia' | 'calcom' | 'transport' | 'unknown';
