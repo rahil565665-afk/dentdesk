@@ -262,3 +262,15 @@ test('interrupted assistant questions are explicitly requested on resume and nev
   assert.match(api, /'audio_ingress_stalled',\s*'audio_ingress_restored'/);
 });
 
+
+
+test('server speech-provider failover is surfaced without ending or restarting the active call', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  const handler = source.split("if (message.type === 'repair.tts.failover')")[1]?.split(
+    "if (message.type === 'repair.audio.ingress.stalled')",
+  )[0] ?? '';
+  assert.match(handler, /speech-provider-failover/);
+  assert.match(handler, /appendTranscript\(\{ role: 'system'/);
+  assert.match(handler, /The call is still active/);
+  assert.doesNotMatch(handler, /client\.disconnect|reconnectRequestedRef/);
+});

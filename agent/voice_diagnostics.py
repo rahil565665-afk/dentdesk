@@ -38,7 +38,8 @@ class VoiceDiagnosticJournal:
         "calendar_request_rejected", "websocket_disconnected", "session_finished",
         "client_runtime_error", "stt_provider_connected", "stt_provider_disconnected",
         "stt_provider_error", "tts_provider_connected", "tts_provider_disconnected",
-        "tts_provider_error", "audio_ingress_stalled", "audio_ingress_restored",
+        "tts_provider_error", "tts_provider_failover",
+        "audio_ingress_stalled", "audio_ingress_restored",
     }
 
     def __init__(self, session_id: str, *, max_events: int = 80) -> None:
