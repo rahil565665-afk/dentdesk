@@ -1240,7 +1240,11 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 asyncio.sleep(0, result=None) if resume_requested else insert_browser_call_log(tenant_id),
                 return_exceptions=True,
             )
-            if isinstance(call_log_result, str) and call_log_result:
+            if resume_requested:
+                # The resumed socket reuses the prior call record supplied by
+                # the browser in repair.session.resume.
+                call_log_id = None
+            elif isinstance(call_log_result, str) and call_log_result:
                 call_log_id = call_log_result
             else:
                 logging.getLogger("voice.session").warning(
