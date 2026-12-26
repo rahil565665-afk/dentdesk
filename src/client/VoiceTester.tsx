@@ -458,6 +458,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               setStatus('error');
               setPending(null);
               pendingRef.current = null;
+              if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
+              heartbeatRef.current = null;
+              if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
+              rolloverTimerRef.current = null;
+              if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
+              resumeAckTimerRef.current = null;
               if (clientRef.current === client) clientRef.current = null;
               setAudioClient(null);
               void client.disconnect().catch(() => {});
@@ -500,6 +506,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               clearTurnResponseTimer();
               if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
               heartbeatRef.current = null;
+              if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
+              rolloverTimerRef.current = null;
+              if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
+              resumeAckTimerRef.current = null;
               if (clientRef.current === client) clientRef.current = null;
               setAudioClient(null);
               void client.disconnect().catch(() => {});
@@ -615,6 +625,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               resumeAckTimerRef.current = null;
               recoveryAttemptsRef.current = 0;
               setError('');
+              voicePhaseRef.current = 'listening';
               setStatus('listening');
               appendTranscript({ role: 'system', text: 'Connection restored. The previous conversation has been resumed.' });
             }
