@@ -235,6 +235,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const [textOnly, setTextOnly] = useState(false);
   const [textDraft, setTextDraft] = useState('');
   const [sendingText, setSendingText] = useState(false);
+  const [textSmokeRunning, setTextSmokeRunning] = useState(false);
   const [sttStatus, setSttStatus] = useState<{ provider: string; state: string; errorCode: string | null } | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [audioClient, setAudioClient] = useState<PipecatClient | null>(null);
@@ -442,6 +443,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       timeout: null,
     };
     appendTranscript({ role: "system", text: message });
+    setTextSmokeRunning(false);
     if (failed) setError(message);
     voicePhaseRef.current = "listening";
     setStatus("listening");
@@ -498,6 +500,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       timeout: null,
     };
     setError("");
+    setTextSmokeRunning(true);
     advanceTextSmoke();
   }
 
@@ -533,6 +536,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     const selectedTextOnly = options.textOnly ?? textOnlyRef.current;
     textOnlyRef.current = selectedTextOnly;
     setTextOnly(selectedTextOnly);
+    setTextSmokeRunning(false);
+    if (textSmokeRef.current.timeout !== null) window.clearTimeout(textSmokeRef.current.timeout);
+    textSmokeRef.current = { running: false, step: 0, toolRequired: false, toolSeen: false, postToolResponseStarted: false, timeout: null };
     const runId = ++startGenerationRef.current;
     const resumeMessages = options.resume
       ? buildVoiceResumeMessages(
@@ -1371,6 +1377,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   }
 
   function stop() {
+    if (textSmokeRef.current.timeout !== null) window.clearTimeout(textSmokeRef.current.timeout);
+    textSmokeRef.current = { running: false, step: 0, toolRequired: false, toolSeen: false, postToolResponseStarted: false, timeout: null };
+    setTextSmokeRunning(false);
     startGenerationRef.current += 1;
     startingRef.current = false;
     runAbortRef.current?.abort();
@@ -1391,6 +1400,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     clientRef.current = null;
     setAudioClient(null);
     if (client) void client.disconnect().catch(() => {});
+    textOnlyRef.current = false;
+    setTextOnly(false);
+    serverReadyRef.current = false;
+    transportConnectedRef.current = false;
     voicePhaseRef.current = 'disconnected';
     setStatus('disconnected');
     setPending(null);
@@ -1411,13 +1424,18 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const statusLabel: Record<VoiceStatus, string> = {
     idle: 'Ready to test', waking: 'Waking agent…', connecting: 'Connecting to assistant', listening: 'Listening', processing: 'Processing request', speaking: 'Assistant speaking', transfer_requested: 'Handoff requested', disconnected: 'Call ended', error: 'Connection needs attention',
   };
+  const displayStatusLabel = status === 'connecting' && serverReadyRef.current && !textOnly && !microphoneReadyRef.current
+    ? 'Connected · starting microphone'
+    : textOnly && status === 'listening'
+      ? 'Ready for typed input'
+      : statusLabel[status];
   const minutes = String(Math.floor(elapsed / 60)).padStart(2, '0');
   const seconds = String(elapsed % 60).padStart(2, '0');
   const visibleError = microphoneIssue || error || (!tenant.agentUrl?.trim() ? 'The shared Vercel voice runtime URL is missing.' : '');
 
   return <>
     <BotAudioOutput
-      client={audioClient}
+      client={textOnly ? null : audioClient}
       onPlaybackBlocked={(cause) => {
         const failure = getAudioPlaybackFailure(cause);
         if (failure) setError(failure.message);
@@ -1425,19 +1443,70 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     />
     <div className="voice-layout">
     <section className="voice-stage panel">
-      <div className="voice-stage-top"><div><div className="eyebrow">LIVE BROWSER SESSION</div><h2>{tenant.name}</h2></div><span className={`call-state ${live ? 'live' : 'done'}`}><i />{statusLabel[status]}</span></div>
+      <div className="voice-stage-top"><div><div className="eyebrow">LIVE BROWSER SESSION</div><h2>{tenant.name}</h2></div><span className={`call-state ${live ? 'live' : 'done'}`}><i />{displayStatusLabel}</span></div>
       <div className={`voice-circle ${status}`}><div className="voice-circle-inner"><div className="voice-ring ring-one" /><div className="voice-ring ring-two" />{status === 'error' ? <ShieldAlert size={27} /> : status === 'disconnected' ? <MicOff size={25} /> : <AudioLines size={28} />}</div></div>
       <div className="voice-timer">{minutes}:{seconds}</div>
-      <p className="voice-caption">{status === 'idle' ? 'Your microphone is off until you begin a test call.' : status === 'waking' ? 'Checking the shared voice runtime.' : status === 'listening' ? 'Briefly describe the legal help you are seeking. Do not share confidential matter details before conflict screening.' : status === 'speaking' ? 'Listen to the response, or speak to interrupt.' : status === 'transfer_requested' ? 'A handoff event has been recorded for firm staff. No phone transfer occurred.' : status === 'disconnected' ? 'The test session has ended.' : statusLabel[status] + '…'}</p>
+      <p className="voice-caption">{textOnly
+        ? 'Typed-message mode is connected to the real firm receptionist. No microphone or browser audio is requested.'
+        : status === 'idle'
+          ? 'Your microphone is off until you begin a voice test.'
+          : status === 'waking'
+            ? 'Checking the shared voice runtime.'
+            : status === 'listening'
+              ? 'Briefly describe the legal help you are seeking. Do not share confidential matter details before conflict screening.'
+              : status === 'speaking'
+                ? 'Listen to the response, or speak to interrupt.'
+                : status === 'transfer_requested'
+                  ? 'A handoff event has been recorded for firm staff. No phone transfer occurred.'
+                  : status === 'disconnected'
+                    ? 'The test session has ended.'
+                    : displayStatusLabel + '…'}</p>
       {visibleError && <div className="alert error voice-error">{visibleError}</div>}
       {live && elapsed >= 240 && <div className="alert voice-error">This browser connection is being refreshed before its hosting time limit. CounselDesk will restore the visible conversation automatically unless an approval is pending.</div>}
-      <div className="voice-controls">{live ? <button className="button danger" onClick={stop}><CircleStop size={17} /> End test call</button> : <button className="button primary" onClick={() => void start()}><Phone size={16} /> Start browser test</button>}</div>
-      <div className="audio-privacy"><ShieldAlert size={14} /> Audio streams live and is not recorded.</div>
+      <div className="voice-controls">
+        {live ? (
+          <button className="button danger" onClick={stop}><CircleStop size={17} /> End test call</button>
+        ) : (
+          <>
+            <button className="button primary" onClick={() => void start({ textOnly: false })}><Phone size={16} /> Start voice test</button>
+            <button className="button secondary" onClick={() => void start({ textOnly: true })}>Start text-only test</button>
+          </>
+        )}
+      </div>
+      <div className="audio-privacy"><ShieldAlert size={14} /> {textOnly ? 'No microphone permission or audio stream is used in this session.' : 'Voice audio streams live and is not recorded.'}</div>
     </section>
     <section className="transcript-panel panel">
-      <div className="panel-head"><div><div className="eyebrow">CONVERSATION</div><h2>Live transcript</h2></div><span className="mini-badge">TEXT ONLY</span></div>
+      <div className="panel-head"><div><div className="eyebrow">CONVERSATION</div><h2>Live transcript</h2></div><span className="mini-badge">{textOnly ? 'TEXT-ONLY TEST' : 'VOICE TEST'}</span></div>
       <div className="transcript-list" ref={transcriptRef}>{transcript.length ? transcript.map((item, index) => <div className={`transcript-line ${item.role}`} key={index}><span>{item.role === 'assistant' ? 'ASSISTANT' : item.role === 'user' ? 'CALLER' : 'SYSTEM'}</span><p>{item.text}</p></div>) : <div className="transcript-empty"><Headphones size={22} /><p>Start a test call to see the conversation here.</p></div>}</div>
-      <div className="transcript-footer"><Mic size={14} /> {live ? 'Microphone connected · Browser audio' : 'No active microphone'}<span className={live ? 'status-dot mint' : 'status-dot'} /></div>
+      {live && textOnly && (
+        <div className="text-test-controls">
+          <label className="field-label">Send a caller message</label>
+          <textarea
+            className="textarea"
+            rows={2}
+            value={textDraft}
+            onChange={(event) => setTextDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault();
+                void sendTextMessage();
+              }
+            }}
+            placeholder="Type what a caller would say…"
+            disabled={sendingText || textSmokeRunning}
+          />
+          <div className="voice-controls">
+            <button className="button primary" onClick={() => void sendTextMessage()} disabled={!textDraft.trim() || sendingText || textSmokeRunning}>
+              {sendingText ? 'Sending…' : 'Send message'}
+            </button>
+            <button className="button secondary" onClick={runTextSmokeTest} disabled={textSmokeRunning || sendingText}>
+              {textSmokeRunning ? 'Running smoke test…' : 'Run 3-step text smoke test'}
+            </button>
+          </div>
+          {sttStatus && <div className="inline-notice">Speech recognition service: {sttStatus.provider} · {sttStatus.state}{sttStatus.errorCode ? ' · ' + sttStatus.errorCode : ''}. Audio input is disabled for this test.</div>}
+        </div>
+      )}
+      <div className="transcript-footer"><Mic size={14} /> {live ? (textOnly ? 'Typed text · No microphone requested' : microphoneReadyRef.current ? 'Microphone connected · Browser audio' : 'Assistant connected · Microphone starting') : 'No active microphone'}<span className={live ? 'status-dot mint' : 'status-dot'} /></div>
     </section>
     {pending && <div className="modal-backdrop"><section className="modal-card confirm-modal" role="dialog" aria-modal="true" aria-labelledby="consultation-confirmation-title"><div className="confirm-icon"><ShieldAlert size={20} /></div><div className="eyebrow">CALLER APPROVAL REQUIRED</div><h2 id="consultation-confirmation-title">Confirm consultation action</h2><p>{pending.summary}</p><div className="confirm-warning">Nothing will be changed until you approve this action.</div><div className="modal-actions"><button className="button ghost" onClick={() => decide(false)}><X size={15} /> Don’t proceed</button><button className="button primary" onClick={() => decide(true)}><Check size={15} /> Approve action</button></div></section></div>}
     </div>
