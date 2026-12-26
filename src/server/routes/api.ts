@@ -113,6 +113,7 @@ const agentAppointmentSchema = z.object({
   appointmentType: z.string().trim().min(1).max(160),
   attendeeName: z.string().trim().min(1).max(160),
   attendeeEmail: z.string().trim().email().max(254).optional(),
+  attendeePhone: z.string().trim().regex(/^\+[1-9]\d{7,14}$/).optional(),
   callId: z.string().uuid().nullable().optional(),
 }).strict();
 
@@ -185,6 +186,7 @@ apiRouter.post('/agent/appointments', asyncRoute(async (req, res) => {
     type: input.appointmentType,
     name: input.attendeeName,
     email: input.attendeeEmail,
+    phone: input.attendeePhone,
     callId: input.callId ?? undefined,
   });
   res.status(201).json({ ok: true });
