@@ -237,7 +237,7 @@ def run_full_call_scenario() -> dict[str, Any]:
     call.caller("New York.")
     call.caller("Example Holdings.")
     call.caller("Yes, please check the next available consultation.")
-    call.caller("That time works.")
+    call.caller("That works.")
     approval_message = call.approve_booking(True)
 
     prompt = call.system_prompt
