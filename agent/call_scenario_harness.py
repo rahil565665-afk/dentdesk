@@ -87,7 +87,7 @@ class ScriptedLegalIntakeCall:
                 return "Please provide your full name and email address."
             self.contact["email"] = email_match.group(0).lower()
             self.contact["name"] = re.sub(
-                r"(?i)\\bmy email is\\b.*$",
+                r"(?i)\bmy email is\b.*$",
                 "",
                 text[: email_match.start()],
             ).strip(" ,.;") or "Test Caller"
