@@ -17,6 +17,7 @@ import {
   VOICE_RESPONSE_WARNING_MS,
   shouldReportUnexpectedDisconnect,
   shouldRecoverFromHeartbeatTimeout,
+  shouldRecoverFromFatalVoiceError,
 } from './voice-session.js';
 import { getAudioPlaybackFailure } from './voice-audio.js';
 import { shouldRenderAssistantOutput } from './voice-transcript.js';
@@ -882,13 +883,15 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               transportLikeMessage: failure.retryable,
               at: new Date().toISOString(),
             });
-            if (selectedTextOnly && clientRef.current === client) {
+            if (clientRef.current === client) {
               try {
                 client.sendClientMessage("repair.client.runtime.error", {
                   code: failure.code,
                   fatal: failure.fatal,
                   smokeStep: textSmokeRef.current.running ? textSmokeRef.current.step + 1 : 0,
                   pendingFunctionCalls: pendingFunctionCallIdsRef.current.size,
+                  phase: voicePhaseRef.current,
+                  elapsedMs: Math.max(0, Math.min(300_000, Math.round(performance.now() - startupStartedAt))),
                 });
               } catch {
                 // The transport may already be closed. Never block safe error handling.
@@ -933,6 +936,22 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               resumeAckTimerRef.current = null;
               if (clientRef.current === client) clientRef.current = null;
               setAudioClient(null);
+              void client.disconnect().catch(() => {});
+            } else if (shouldRecoverFromFatalVoiceError(failure.fatal, false, failure.code) && !selectedTextOnly) {
+              // The failed Pipecat worker cannot resume, but the browser can
+              // establish a fresh worker and restore bounded caller/assistant
+              // text. Keep the client ref until onDisconnected runs so the
+              // existing guarded reconnect path performs exactly one recovery.
+              reconnectRequestedRef.current = true;
+              setError('The voice service ended this session. Reconnecting and restoring the conversation…');
+              voicePhaseRef.current = 'connecting';
+              setStatus('connecting');
+              if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
+              heartbeatRef.current = null;
+              if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
+              rolloverTimerRef.current = null;
+              if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
+              resumeAckTimerRef.current = null;
               void client.disconnect().catch(() => {});
             } else if (failure.fatal) {
               sessionFailed = true;
@@ -1210,6 +1229,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               stage?: unknown;
               fatal?: unknown;
               processor?: unknown;
+              processorUsable?: unknown;
               calendarConfigured?: unknown;
               registeredTools?: unknown;
               calendarConfigurationError?: unknown;
@@ -1274,6 +1294,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 code,
                 fatal: message.fatal === true,
                 processor,
+                processorUsable: typeof message.processorUsable === 'boolean' ? message.processorUsable : null,
                 at: new Date().toISOString(),
               });
               setError("Voice runtime diagnostic: " + code + " (" + stage + ").");
