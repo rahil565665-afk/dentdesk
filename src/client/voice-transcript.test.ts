@@ -54,6 +54,16 @@ test('assistant output deduplication resets at each LLM response and suppresses 
   assert.match(source, /duplicate-assistant-output-suppressed/);
 });
 
+test('fatal live voice errors are reported and recover without replaying pending approvals', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  const handler = source.split('onError: (message) => {')[1]?.split('// The server emits both modern user-input')[0] ?? '';
+  assert.ok(handler.length > 0);
+  assert.ok(handler.includes('client.sendClientMessage("repair.client.runtime.error"'));
+  assert.ok(handler.includes('shouldRecoverFromFatalVoiceError(failure.fatal, false, failure.code)'));
+  assert.ok(handler.includes('reconnectRequestedRef.current = true'));
+  assert.ok(handler.includes('if (failure.fatal && pendingRef.current)'));
+  assert.match(handler, /Smoke test stopped because the voice runtime reported a fatal session error/);
+});
 test('keeps the upstream Pipecat interruption-audio fix pinned', () => {
   const packageJson = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
     dependencies: Record<string, string>;

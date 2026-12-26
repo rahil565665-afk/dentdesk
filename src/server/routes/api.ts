@@ -89,6 +89,9 @@ const voiceDiagnosticEventSchema = z.object({
     'assistant_response_started', 'assistant_response_stopped',
     'function_call_started', 'function_call_stopped',
     'calendar_request_rejected', 'websocket_disconnected', 'session_finished',
+    'client_runtime_error', 'stt_provider_connected', 'stt_provider_disconnected',
+    'stt_provider_error', 'tts_provider_connected', 'tts_provider_disconnected',
+    'tts_provider_error',
   ]),
   severity: z.enum(['info', 'warning', 'error']),
   code: z.string().regex(/^[a-z0-9_]{1,64}$/).optional(),
@@ -712,6 +715,31 @@ apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => 
     });
     throw error;
   }
+}));
+
+apiRouter.post('/tenants/:tenantId/voice-diagnostics', asyncRoute(async (req, res) => {
+  const id = tenantId(req);
+  await requireTenantRole(req, id);
+  const input = parseBody(z.object({
+    events: z.array(voiceDiagnosticEventSchema).min(1).max(10),
+  }).strict(), req.body);
+  const saved = await insertVoiceDiagnosticEvents(id, input.events);
+  for (const event of input.events) {
+    if (event.stage === 'client_runtime_error') {
+      console.error('[voice-diagnostics] browser reported runtime error', {
+        sessionId: event.sessionId,
+        code: event.code ?? 'unknown_voice_error',
+        provider: event.provider ?? 'unknown',
+        fatal: event.fatal === true,
+        processor: event.processor ?? 'unknown',
+        textOnly: event.textOnly === true,
+        durationMs: event.durationMs ?? null,
+        pendingFunctionCalls: event.count ?? 0,
+      });
+    }
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(201).json({ ok: true, saved });
 }));
 
 apiRouter.get('/tenants/:tenantId/voice-diagnostics', asyncRoute(async (req, res) => {

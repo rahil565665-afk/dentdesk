@@ -17,6 +17,7 @@ import {
   VOICE_RESPONSE_WARNING_MS,
   shouldReportUnexpectedDisconnect,
   shouldRecoverFromHeartbeatTimeout,
+  shouldRecoverFromFatalVoiceError,
 } from './voice-session.js';
 import { getAudioPlaybackFailure } from './voice-audio.js';
 import { shouldRenderAssistantOutput } from './voice-transcript.js';
@@ -874,21 +875,76 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             const failure = getVoiceErrorDetails(message);
             // Do not log the raw provider payload: it may contain caller text,
             // contact details, signed URLs, or credentials.
+            const diagnosticAt = new Date().toISOString();
+            const diagnosticSessionId = voiceSessionIdRef.current;
             console.warn('[CounselDesk voice transport]', {
               event: 'rtvi-error',
+              sessionId: diagnosticSessionId ?? 'unavailable',
               kind: failure.kind,
               code: failure.code,
               fatal: failure.fatal,
               transportLikeMessage: failure.retryable,
-              at: new Date().toISOString(),
+              at: diagnosticAt,
             });
-            if (selectedTextOnly && clientRef.current === client) {
+            if (diagnosticSessionId) {
+              const diagnosticProvider = failure.kind === 'model' ? 'gemini'
+                : failure.kind === 'speech' ? 'cartesia'
+                  : failure.kind === 'transport' ? 'transport' : 'unknown';
+              const diagnosticEvent = {
+                sessionId: diagnosticSessionId,
+                at: diagnosticAt,
+                stage: 'client_runtime_error',
+                severity: failure.fatal ? 'error' : 'warning',
+                code: failure.code,
+                provider: diagnosticProvider,
+                processor: 'BrowserVoiceClient',
+                fatal: failure.fatal,
+                durationMs: Math.max(0, Math.min(300_000, Math.round(performance.now() - startupStartedAt))),
+                count: pendingFunctionCallIdsRef.current.size,
+                textOnly: selectedTextOnly,
+              };
+              // Use the authenticated same-origin API as a second channel. This
+              // still persists the diagnosis when the WebSocket has just failed.
+              void fetch(`/api/tenants/${encodeURIComponent(tenant.id)}/voice-diagnostics`, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+                body: JSON.stringify({ events: [diagnosticEvent] }),
+                keepalive: true,
+              }).then((response) => {
+                if (!response.ok) {
+                  console.warn('[CounselDesk voice diagnostics]', {
+                    event: 'http-diagnostic-upload-rejected',
+                    sessionId: diagnosticSessionId,
+                    status: response.status,
+                  });
+                  return;
+                }
+                console.info('[CounselDesk voice diagnostics]', {
+                  event: 'http-diagnostic-uploaded',
+                  sessionId: diagnosticSessionId,
+                  code: failure.code,
+                  at: diagnosticAt,
+                });
+              }).catch((cause: unknown) => {
+                const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
+                console.warn('[CounselDesk voice diagnostics]', {
+                  event: 'http-diagnostic-upload-failed',
+                  sessionId: diagnosticSessionId,
+                  errorName,
+                  at: diagnosticAt,
+                });
+              });
+            }
+            if (clientRef.current === client) {
               try {
                 client.sendClientMessage("repair.client.runtime.error", {
                   code: failure.code,
                   fatal: failure.fatal,
                   smokeStep: textSmokeRef.current.running ? textSmokeRef.current.step + 1 : 0,
                   pendingFunctionCalls: pendingFunctionCallIdsRef.current.size,
+                  phase: voicePhaseRef.current,
+                  elapsedMs: Math.max(0, Math.min(300_000, Math.round(performance.now() - startupStartedAt))),
                 });
               } catch {
                 // The transport may already be closed. Never block safe error handling.
@@ -933,6 +989,22 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               resumeAckTimerRef.current = null;
               if (clientRef.current === client) clientRef.current = null;
               setAudioClient(null);
+              void client.disconnect().catch(() => {});
+            } else if (shouldRecoverFromFatalVoiceError(failure.fatal, false, failure.code) && !selectedTextOnly) {
+              // The failed Pipecat worker cannot resume, but the browser can
+              // establish a fresh worker and restore bounded caller/assistant
+              // text. Keep the client ref until onDisconnected runs so the
+              // existing guarded reconnect path performs exactly one recovery.
+              reconnectRequestedRef.current = true;
+              setError('The voice service ended this session. Reconnecting and restoring the conversation…');
+              voicePhaseRef.current = 'connecting';
+              setStatus('connecting');
+              if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
+              heartbeatRef.current = null;
+              if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
+              rolloverTimerRef.current = null;
+              if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
+              resumeAckTimerRef.current = null;
               void client.disconnect().catch(() => {});
             } else if (failure.fatal) {
               sessionFailed = true;
@@ -1210,6 +1282,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               stage?: unknown;
               fatal?: unknown;
               processor?: unknown;
+              processorUsable?: unknown;
               calendarConfigured?: unknown;
               registeredTools?: unknown;
               calendarConfigurationError?: unknown;
@@ -1274,6 +1347,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 code,
                 fatal: message.fatal === true,
                 processor,
+                processorUsable: typeof message.processorUsable === 'boolean' ? message.processorUsable : null,
                 at: new Date().toISOString(),
               });
               setError("Voice runtime diagnostic: " + code + " (" + stage + ").");

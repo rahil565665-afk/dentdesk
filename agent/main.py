@@ -758,7 +758,7 @@ async def _run_session(
     tool_logger = logging.getLogger("voice.tools")
     diagnostic_journal = VoiceDiagnosticJournal(session_id)
 
-    def record_diagnostic(stage: str, *, severity: str = "info", **details: Any) -> None:
+    def record_diagnostic(stage: str, *, severity: str = "info", **details: Any) -> dict[str, Any] | None:
         event = diagnostic_journal.record(
             stage,
             severity=severity,
@@ -772,6 +772,7 @@ async def _run_session(
                 "VOICE_DIAGNOSTIC %s",
                 json.dumps(event, separators=(",", ":"), sort_keys=True),
             )
+        return event
 
     record_diagnostic("session_initialized", code="session_started", provider="gemini")
     credentials = clinic.get("provider_credentials", {})
@@ -1550,15 +1551,32 @@ RECOVERED SESSION SAFETY (highest priority):
         processor_name = type(processor).__name__ if processor is not None else "unknown"
         processor_folded = processor_name.casefold()
         provider = "cartesia" if "cartesia" in processor_folded else "gemini" if any(marker in processor_folded for marker in ("google", "gemini", "llm")) else "unknown"
-        error_code = classify_voice_provider_error(getattr(frame, "error", ""))
+        error_text = getattr(frame, "error", "")
+        error_code = classify_voice_provider_error(error_text)
         fatal = getattr(frame, "fatal", False) is True
+        processor_usable = getattr(processor, "is_usable", True) is not False
+        if provider == "unknown" and mode == "cartesia":
+            # Upstream diagnostic processors can become ErrorFrame.processor
+            # during propagation; the active speech provider is still known.
+            provider = "cartesia"
+        severity = "error" if fatal or not processor_usable else "warning"
         record_diagnostic(
             "pipeline_error",
-            severity="error" if fatal else "warning",
+            severity=severity,
             code=error_code,
             provider=provider,
             processor=processor_name,
             fatal=fatal,
+        )
+        session_logger.log(
+            logging.ERROR if severity == "error" else logging.WARNING,
+            "Pipecat pipeline error (session=%s code=%s provider=%s processor=%s fatal=%s processor_usable=%s)",
+            session_id,
+            error_code,
+            provider,
+            processor_name,
+            fatal,
+            processor_usable,
         )
         try:
             await rtvi.send_server_message({
@@ -1567,6 +1585,7 @@ RECOVERED SESSION SAFETY (highest priority):
                 "code": error_code,
                 "fatal": fatal,
                 "processor": processor_name,
+                "processorUsable": processor_usable,
             })
         except (RuntimeError, OSError):
             pass
@@ -1625,6 +1644,12 @@ RECOVERED SESSION SAFETY (highest priority):
             stt_diagnostics["provider"],
             round((asyncio.get_running_loop().time() - session_started_at) * 1000),
         )
+        record_diagnostic(
+            "stt_provider_connected",
+            code="stt_connected",
+            provider="cartesia" if mode == "cartesia" else "gemini",
+            duration_ms=round((asyncio.get_running_loop().time() - session_started_at) * 1000),
+        )
         await publish_stt_status()
 
     @stt.event_handler("on_disconnected")
@@ -1635,6 +1660,13 @@ RECOVERED SESSION SAFETY (highest priority):
             session_id,
             stt_diagnostics["provider"],
             audio_ingress_metrics.snapshot(),
+        )
+        record_diagnostic(
+            "stt_provider_disconnected",
+            severity="warning",
+            code="stt_disconnected",
+            provider="cartesia" if mode == "cartesia" else "gemini",
+            count=audio_ingress_metrics.frame_count,
         )
         await publish_stt_status()
 
@@ -1650,7 +1682,62 @@ RECOVERED SESSION SAFETY (highest priority):
             error_code,
             audio_ingress_metrics.snapshot(),
         )
+        record_diagnostic(
+            "stt_provider_error",
+            severity="error",
+            code=error_code,
+            provider="cartesia" if mode == "cartesia" else "gemini",
+            count=audio_ingress_metrics.frame_count,
+        )
         await publish_stt_status()
+
+    if mode == "cartesia" and not text_only:
+        tts_logger = logging.getLogger("voice.tts")
+
+        @tts.event_handler("on_connected")
+        async def on_tts_connected(_service: Any) -> None:
+            record_diagnostic(
+                "tts_provider_connected",
+                code="tts_connected",
+                provider="cartesia",
+                duration_ms=round((asyncio.get_running_loop().time() - session_started_at) * 1000),
+            )
+            tts_logger.info(
+                "Speech output provider connected (session=%s provider=cartesia elapsed_ms=%d)",
+                session_id,
+                round((asyncio.get_running_loop().time() - session_started_at) * 1000),
+            )
+
+        @tts.event_handler("on_disconnected")
+        async def on_tts_disconnected(_service: Any) -> None:
+            record_diagnostic(
+                "tts_provider_disconnected",
+                severity="warning",
+                code="tts_disconnected",
+                provider="cartesia",
+                count=turn_diagnostics["assistant_responses"],
+            )
+            tts_logger.warning(
+                "Speech output provider disconnected (session=%s assistant_responses=%d)",
+                session_id,
+                turn_diagnostics["assistant_responses"],
+            )
+
+        @tts.event_handler("on_connection_error")
+        async def on_tts_connection_error(_service: Any, error: str) -> None:
+            error_code = classify_voice_provider_error(error)
+            record_diagnostic(
+                "tts_provider_error",
+                severity="error",
+                code=error_code,
+                provider="cartesia",
+                count=turn_diagnostics["assistant_responses"],
+            )
+            tts_logger.error(
+                "Speech output provider connection error (session=%s provider=cartesia error_code=%s)",
+                session_id,
+                error_code,
+            )
 
     if mode == "cartesia":
         @stt.event_handler("on_turn_start")
@@ -1842,27 +1929,39 @@ RECOVERED SESSION SAFETY (highest priority):
                     )
             return
         if message.type == "repair.client.runtime.error":
-            if text_only:
-                raw_code = data.get("code")
-                allowed_codes = {
-                    "llm_completion_timeout", "provider_auth_error", "provider_rate_limit",
-                    "gemini_provider_error", "cartesia_provider_error", "transport_error",
-                    "provider_timeout", "fatal_runtime_error", "voice_service_error",
-                }
-                safe_code = raw_code if isinstance(raw_code, str) and raw_code in allowed_codes else "unknown_voice_error"
-                fatal = data.get("fatal") is True
-                step = data.get("smokeStep")
-                safe_step = step if isinstance(step, int) and not isinstance(step, bool) and 1 <= step <= 3 else 0
-                pending_calls = data.get("pendingFunctionCalls")
-                safe_pending_calls = pending_calls if isinstance(pending_calls, int) and not isinstance(pending_calls, bool) and 0 <= pending_calls <= 32 else 0
-                session_logger.error(
-                    "Browser reported voice runtime error (session=%s code=%s fatal=%s smoke_step=%d pending_function_calls=%d)",
-                    session_id,
-                    safe_code,
-                    fatal,
-                    safe_step,
-                    safe_pending_calls,
-                )
+            raw_code = data.get("code")
+            allowed_codes = {
+                "llm_completion_timeout", "provider_auth_error", "provider_rate_limit",
+                "gemini_provider_error", "cartesia_provider_error", "transport_error",
+                "provider_timeout", "fatal_runtime_error", "voice_service_error",
+            }
+            safe_code = raw_code if isinstance(raw_code, str) and raw_code in allowed_codes else "unknown_voice_error"
+            fatal = data.get("fatal") is True
+            step = data.get("smokeStep")
+            safe_step = step if isinstance(step, int) and not isinstance(step, bool) and 1 <= step <= 3 else 0
+            pending_calls = data.get("pendingFunctionCalls")
+            safe_pending_calls = pending_calls if isinstance(pending_calls, int) and not isinstance(pending_calls, bool) and 0 <= pending_calls <= 32 else 0
+            elapsed_ms = data.get("elapsedMs")
+            safe_elapsed_ms = elapsed_ms if isinstance(elapsed_ms, int) and not isinstance(elapsed_ms, bool) and 0 <= elapsed_ms <= 300_000 else None
+            phase = data.get("phase")
+            safe_phase = phase if isinstance(phase, str) and phase in {
+                "idle", "connecting", "listening", "processing", "speaking", "error", "disconnected"
+            } else "unknown"
+            session_logger.log(
+                logging.ERROR if fatal else logging.WARNING,
+                "Browser reported voice runtime error (session=%s code=%s fatal=%s mode=%s phase=%s smoke_step=%d pending_function_calls=%d elapsed_ms=%s)",
+                session_id,
+                safe_code,
+                fatal,
+                mode,
+                safe_phase,
+                safe_step,
+                safe_pending_calls,
+                safe_elapsed_ms if safe_elapsed_ms is not None else "unknown",
+            )
+            # Durable per-firm persistence is performed by the authenticated
+            # same-origin HTTPS fallback; this event remains in Python logs for
+            # correlation with the active worker and its lifecycle.
             return
         if message.type == "repair.tool.diagnostic.ack":
             if text_only:
@@ -2018,7 +2117,14 @@ RECOVERED SESSION SAFETY (highest priority):
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(_transport: Any, _client: Any) -> None:
         session_diagnostics["disconnects"] += 1
-        record_diagnostic("websocket_disconnected", severity="warning", code="browser_transport_disconnected", count=session_diagnostics["disconnects"])
+        record_diagnostic(
+            "websocket_disconnected",
+            severity="warning",
+            code="browser_transport_disconnected",
+            provider="transport",
+            count=session_diagnostics["disconnects"],
+            duration_ms=round((asyncio.get_running_loop().time() - session_started_at) * 1000),
+        )
         session_logger.warning(
             "Browser voice transport disconnected (session=%s elapsed_ms=%d; disconnects=%d; caller_turn=%d; assistant_responses=%d; heartbeats=%d; resume_messages=%d; pending_approvals=%d)",
             session_id,
@@ -2052,7 +2158,16 @@ RECOVERED SESSION SAFETY (highest priority):
             duration_ms=round((asyncio.get_running_loop().time() - session_started_at) * 1000),
             count=turn_diagnostics["assistant_responses"],
         )
-        await record_voice_diagnostics(diagnostic_journal.snapshot())
+        remaining_events = diagnostic_journal.snapshot(clear=True)
+        if remaining_events:
+            try:
+                await record_voice_diagnostics(remaining_events)
+            except Exception as exc:
+                logging.getLogger("voice.diagnostics").error(
+                    "Final voice diagnostic persistence failed (session=%s exception_type=%s)",
+                    session_id,
+                    type(exc).__name__,
+                )
 
 
 @APP.websocket("/")

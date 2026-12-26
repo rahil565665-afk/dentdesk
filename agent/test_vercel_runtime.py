@@ -317,10 +317,31 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('"repair.tool.diagnostic.ack"', handler)
         self.assertIn('"Browser acknowledged calendar tool diagnostic (session=%s tool_call_id=%s status=%s smoke_step=%d)"', handler)
         self.assertIn('"repair.client.runtime.error"', handler)
-        self.assertIn('"Browser reported voice runtime error (session=%s code=%s fatal=%s smoke_step=%d pending_function_calls=%d)"', handler)
+        self.assertIn('"Browser reported voice runtime error (session=%s code=%s fatal=%s mode=%s phase=%s smoke_step=%d pending_function_calls=%d elapsed_ms=%s)"', handler)
         self.assertIn('safe_code = raw_code if isinstance(raw_code, str) and raw_code in allowed_codes else "unknown_voice_error"', handler)
+        self.assertIn('session_logger.log(', handler)
         self.assertIn('"Calendar tool diagnostic sent (session=%s tool_call_id=%s status=%s)"', source)
         self.assertIn("time_zone=%s calendar_configured=%s", source)
+
+    def test_live_voice_runtime_errors_use_an_independent_authenticated_http_channel(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        handler = source.split('if message.type == "repair.client.runtime.error":', 1)[1].split(
+            'if message.type == "repair.tool.diagnostic.ack":', 1
+        )[0]
+        self.assertIn("Browser reported voice runtime error", handler)
+        self.assertIn("safe_phase", handler)
+        self.assertNotIn("if text_only:", handler)
+        api_source = Path(__file__).parents[1].joinpath("src/server/routes/api.ts").read_text(encoding="utf-8")
+        client_source = Path(__file__).parents[1].joinpath("src/client/VoiceTester.tsx").read_text(encoding="utf-8")
+        self.assertIn("apiRouter.post('/tenants/:tenantId/voice-diagnostics'", api_source)
+        self.assertIn("await requireTenantRole(req, id)", api_source)
+        self.assertIn("insertVoiceDiagnosticEvents(id, input.events)", api_source)
+        self.assertIn("/api/tenants/\u0024{encodeURIComponent(tenant.id)}/voice-diagnostics", client_source)
+        self.assertIn('@tts.event_handler("on_connected")', source)
+        self.assertIn('@tts.event_handler("on_disconnected")', source)
+        self.assertIn('@tts.event_handler("on_connection_error")', source)
+        self.assertIn('"stt_provider_error"', source)
+        self.assertIn('"tts_provider_error"', source)
 
     def test_bridge_uses_vercel_automation_bypass_header_when_configured(self):
         with patch.dict(os.environ, {"VERCEL_AUTOMATION_BYPASS_SECRET": "b" * 32}):
@@ -657,7 +678,9 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('@worker.event_handler("on_pipeline_error")', session)
         self.assertIn('@llm.event_handler("on_completion_timeout")', session)
         self.assertIn("VoicePipelineDiagnosticsProcessor", source)
-        self.assertIn("await record_voice_diagnostics(diagnostic_journal.snapshot())", session)
+        self.assertIn("remaining_events = diagnostic_journal.snapshot(clear=True)", session)
+        self.assertIn("await record_voice_diagnostics(remaining_events)", session)
+        self.assertIn("if remaining_events:", session)
         self.assertIn('"VOICE_DIAGNOSTIC %s"', source)
         self.assertIn('"llm_context_dispatched"', source)
         self.assertIn("self._record_event(", source)
