@@ -6,6 +6,9 @@ import { AudioLines, Check, CircleStop, Headphones, Mic, MicOff, Phone, ShieldAl
 import type { Company, VoiceStatus } from './types.js';
 import {
   buildVoiceResumeMessages,
+  getMicrophoneRecoveryDelayMs,
+  getVoiceTokenRefreshDelayMs,
+  VOICE_TOKEN_REFRESH_RETRY_MS,
   getVoiceAuthorizationError,
   getVoiceConnectError,
   getVoiceErrorDetails,
@@ -409,9 +412,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         void fetchVoiceToken(tokenController.signal)
           .then(() => {
             const expiresAt = voiceTokenRef.current?.expiresAt ?? Date.now() + 60_000;
-            scheduleRefresh(Math.max(5_000, expiresAt - Date.now() - 30_000));
+            scheduleRefresh(getVoiceTokenRefreshDelayMs(expiresAt));
           })
-          .catch(() => scheduleRefresh(30_000));
+          .catch(() => scheduleRefresh(VOICE_TOKEN_REFRESH_RETRY_MS));
       }, Math.max(1_000, delayMs));
     };
 
@@ -419,8 +422,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     // dashboard is open, 30 seconds before expiry, with a slow retry on errors.
     void getVoiceToken(tokenController.signal).then(() => {
       const expiresAt = voiceTokenRef.current?.expiresAt ?? Date.now() + 60_000;
-      scheduleRefresh(Math.max(5_000, expiresAt - Date.now() - 30_000));
-    }).catch(() => scheduleRefresh(30_000));
+      scheduleRefresh(getVoiceTokenRefreshDelayMs(expiresAt));
+    }).catch(() => scheduleRefresh(VOICE_TOKEN_REFRESH_RETRY_MS));
 
     return () => {
       cancelled = true;
@@ -1728,8 +1731,11 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           setMicrophoneIssue('The microphone could not be reconnected after three attempts. Check browser permission and the selected input device, then restart the call.');
           return;
         }
-        const delays = [350, 800, 1_500];
-        const delayMs = delays[microphoneRecoveryAttempts] ?? 1_500;
+        const delayMs = getMicrophoneRecoveryDelayMs(microphoneRecoveryAttempts);
+        if (delayMs === null) {
+          setMicrophoneIssue('The microphone could not be reconnected after three attempts. Check browser permission and the selected input device, then restart the call.');
+          return;
+        }
         microphoneRecoveryAttempts += 1;
         console.warn('[CounselDesk voice devices]', { event: 'microphone-recovery-scheduled', attempt: microphoneRecoveryAttempts, delayMs, at: new Date().toISOString() });
         microphoneRecoveryTimer = window.setTimeout(() => {
