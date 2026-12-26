@@ -81,8 +81,8 @@ test('keeps the upstream Pipecat interruption-audio fix pinned', () => {
   const packageJson = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
     dependencies: Record<string, string>;
   };
-  assert.equal(packageJson.dependencies['@pipecat-ai/client-js'], '1.17.0');
-  assert.equal(packageJson.dependencies['@pipecat-ai/websocket-transport'], '1.8.3');
+  assert.equal(packageJson.dependencies['@pipecat-ai/client-js'], '1.20.0');
+  assert.equal(packageJson.dependencies['@pipecat-ai/websocket-transport'], '1.9.1');
 });
 
 
