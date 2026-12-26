@@ -1811,15 +1811,28 @@ RECOVERED SESSION SAFETY (highest priority):
                         retry_turn,
                         error_code,
                     )
+                    # Keep retry_pending true until the second generation actually starts.
+                    # If neither a start event nor a result appears, fail closed with a
+                    # spoken fallback rather than allowing a duplicate retry.
+                    async def expire_unstarted_retry() -> None:
+                        await asyncio.sleep(5.0)
+                        if (
+                            llm_recovery_state["retry_pending"]
+                            and llm_recovery_state["turn"] == retry_turn
+                            and not llm_recovery_state["closing"]
+                        ):
+                            llm_recovery_state["retry_pending"] = False
+                            await send_llm_fallback(error_code)
+
+                    asyncio.create_task(expire_unstarted_retry())
                 except Exception as exc:
+                    llm_recovery_state["retry_pending"] = False
                     session_logger.error(
                         "Could not queue Gemini turn retry (session=%s exception_type=%s)",
                         session_id,
                         type(exc).__name__,
                     )
                     await send_llm_fallback(error_code)
-                finally:
-                    llm_recovery_state["retry_pending"] = False
 
             asyncio.create_task(retry_current_turn())
             return
@@ -2127,6 +2140,7 @@ RECOVERED SESSION SAFETY (highest priority):
     @assistant_aggregator.event_handler("on_assistant_turn_started")
     async def on_assistant_turn_started(_aggregator: Any) -> None:
         turn_diagnostics["assistant_responses"] += 1
+        llm_recovery_state["retry_pending"] = False
         record_diagnostic("assistant_response_started", code="assistant_turn_started", provider="gemini", count=turn_diagnostics["assistant_responses"])
         turn_logger.info(
             "Assistant response %d started after caller turn %d",
