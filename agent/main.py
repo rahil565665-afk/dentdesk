@@ -805,6 +805,30 @@ async def _run_session(
                 timeout_seconds=9.0,
             )
             duration_ms = round((asyncio.get_running_loop().time() - started) * 1000)
+            if availability_result.get("ok") is not True:
+                error_code = str(availability_result.get("errorCode") or "calendar_unverified")
+                tool_logger.warning(
+                    "Calendar slots could not be reconciled (session=%s tool_call_id=%s error_code=%s elapsed_ms=%d provider_slots=%d parsed_slots=%d missing_end=%d rejected_by_hours=%d rejected_by_range=%d enabled_days=%d)",
+                    session_id,
+                    tool_call_id,
+                    error_code,
+                    duration_ms,
+                    slot_metrics["provider_slot_count"],
+                    slot_metrics["parsed_slot_count"],
+                    slot_metrics["missing_end_count"],
+                    slot_metrics["rejected_working_hours_count"],
+                    slot_metrics["rejected_range_count"],
+                    slot_metrics["enabled_working_days"],
+                )
+                await emit_calendar_tool_diagnostic(
+                    tool_call_id=tool_call_id,
+                    status="failed",
+                    duration_ms=duration_ms,
+                    error_code=error_code,
+                    slot_metrics=slot_metrics,
+                )
+                await params.result_callback(availability_result)
+                return
             tool_logger.info(
                 "Calendar tool completed (session=%s tool_call_id=%s status=ok elapsed_ms=%d provider_slots=%d parsed_slots=%d rejected_by_hours=%d rejected_by_range=%d slot_count=%d)",
                 session_id,
