@@ -1770,7 +1770,7 @@ RECOVERED SESSION SAFETY (highest priority):
 
     @rtvi.event_handler("on_client_message")
     async def on_client_message(processor: Any, message: Any) -> None:
-        nonlocal call_log_id
+        nonlocal call_log_id, last_successful_availability_window
         data = message.data if isinstance(message.data, dict) else {}
 
         if message.type == "repair.text.input":
@@ -1830,6 +1830,10 @@ RECOVERED SESSION SAFETY (highest priority):
                         "direct booking intent", "next-week calendar lookup", "repeat calendar lookup"
                     } else "unknown"
                     session_diagnostics["smoke_step"] = step
+                    if step == 2:
+                        # Step 3 may repeat only a range verified by step 2,
+                        # never a leftover range from step 1 or an older turn.
+                        last_successful_availability_window = None
                     session_logger.info(
                         "Browser text smoke step started (session=%s step=%d label=%s)",
                         session_id,
