@@ -865,9 +865,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               errorCode?: unknown;
               slotCount?: unknown;
               date_bucket_count?: unknown;
+              invalid_date_bucket_count?: unknown;
+              non_array_bucket_count?: unknown;
               provider_slot_count?: unknown;
               parsed_slot_count?: unknown;
               missing_start_count?: unknown;
+              non_object_slot_count?: unknown;
               missing_end_count?: unknown;
               invalid_datetime_count?: unknown;
               non_object_slot_count?: unknown;
@@ -901,9 +904,14 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 durationMs: typeof message.durationMs === 'number' ? message.durationMs : null,
                 errorCode: typeof message.errorCode === 'string' ? message.errorCode : null,
                 slotCount: typeof message.slotCount === 'number' ? message.slotCount : null,
+                dateBucketCount: typeof message.date_bucket_count === 'number' ? message.date_bucket_count : null,
+                invalidDateBucketCount: typeof message.invalid_date_bucket_count === 'number' ? message.invalid_date_bucket_count : null,
+                nonArrayBucketCount: typeof message.non_array_bucket_count === 'number' ? message.non_array_bucket_count : null,
                 providerSlotCount: typeof message.provider_slot_count === 'number' ? message.provider_slot_count : null,
                 parsedSlotCount: typeof message.parsed_slot_count === 'number' ? message.parsed_slot_count : null,
+                missingStartCount: typeof message.missing_start_count === 'number' ? message.missing_start_count : null,
                 missingEndCount: typeof message.missing_end_count === 'number' ? message.missing_end_count : null,
+                nonObjectSlotCount: typeof message.non_object_slot_count === 'number' ? message.non_object_slot_count : null,
                 invalidDateTimeCount: typeof message.invalid_datetime_count === 'number' ? message.invalid_datetime_count : null,
                 rejectedPastCount: typeof message.rejected_past_count === 'number' ? message.rejected_past_count : null,
                 rejectedRangeCount: typeof message.rejected_range_count === 'number' ? message.rejected_range_count : null,
