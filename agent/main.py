@@ -1356,15 +1356,30 @@ RECOVERED SESSION SAFETY (highest priority):
     response_pacing = HumanResponsePacingProcessor()
     audio_ingress_metrics = VoiceAudioIngressMetrics()
     audio_ingress = VoiceAudioIngressDiagnosticsProcessor(audio_ingress_metrics, session_id)
-    pipeline = Pipeline([transport.input(), audio_ingress, stt, user_aggregator, response_pacing, llm, tts, transport.output(), assistant_aggregator])
+    # The text-only browser test sends RTVI send-text messages directly into
+    # the LLM context. It has no audio input/output, so do not start STT or TTS
+    # providers (which otherwise create unnecessary Cartesia connections and
+    # can time out despite there being no audio to process).
+    pipeline_processors = [transport.input(), audio_ingress]
+    if not text_only:
+        pipeline_processors.append(stt)
+    pipeline_processors.extend([user_aggregator, response_pacing, llm])
+    if not text_only:
+        pipeline_processors.append(tts)
+    pipeline_processors.extend([transport.output(), assistant_aggregator])
+    pipeline = Pipeline(pipeline_processors)
+    if text_only:
+        session_logger.info(
+            "Text-only pipeline excludes speech recognition and speech synthesis services"
+        )
     worker = PipelineWorker(pipeline, params=PipelineParams(enable_metrics=False, enable_usage_metrics=False))
     rtvi = worker.rtvi
 
     turn_diagnostics = {"turn": 0, "inferences": 0, "assistant_responses": 0, "stt_updates": 0}
     turn_logger = logging.getLogger("voice.turns")
     stt_diagnostics: dict[str, Any] = {
-        "provider": "cartesia_ink" if mode == "cartesia" else "gemini",
-        "state": "connecting",
+        "provider": "disabled" if text_only else ("cartesia_ink" if mode == "cartesia" else "gemini"),
+        "state": "not_required" if text_only else "connecting",
         "errorCode": None,
         "lastTurnUpdateAt": 0.0,
     }

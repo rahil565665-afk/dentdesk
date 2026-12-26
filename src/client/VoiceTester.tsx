@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { PipecatClient, RTVIEvent } from '@pipecat-ai/client-js';
 import { ProtobufFrameSerializer, WebSocketTransport } from '@pipecat-ai/websocket-transport';
+import { createTextOnlyMediaManager } from './text-only-media-manager.js';
 import { AudioLines, Check, CircleStop, Headphones, Mic, MicOff, Phone, ShieldAlert, X } from 'lucide-react';
 import type { Company, VoiceStatus } from './types.js';
 import {
@@ -525,7 +526,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   }
 
   function runTextSmokeTest() {
-    if (!textOnlyRef.current || !clientRef.current || textSmokeRef.current.running) return;
+    if (!textOnlyRef.current || !serverReadyRef.current || !clientRef.current || textSmokeRef.current.running) return;
     textSmokeRef.current = {
       running: true,
       step: -1,
@@ -542,7 +543,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   async function sendTextMessage() {
     const client = clientRef.current;
     const content = textDraft.trim();
-    if (!client || !textOnlyRef.current || !content || sendingText) return;
+    if (!client || !textOnlyRef.current || !serverReadyRef.current || !content || sendingText) return;
     setSendingText(true);
     setTextDraft("");
     setError("");
@@ -652,6 +653,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           serializer: new ProtobufFrameSerializer(),
           recorderSampleRate: 16000,
           playerSampleRate: 24000,
+          // The WebSocket transport otherwise creates a Daily media manager.
+          // Its startCamera/audio-player setup can block client-ready even
+          // though this text-only session must not touch browser media.
+          mediaManager: selectedTextOnly ? createTextOnlyMediaManager() as never : undefined,
         }),
         // Connect the WebSocket and start the bot's audio player without waiting
         // for microphone permission; enable the mic from onConnected afterwards.
@@ -662,7 +667,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             console.info('[CounselDesk voice transport]', { event: 'state-changed', state: transportState, elapsedMs: Math.round(performance.now() - startupStartedAt), at: new Date().toISOString() });
             if (transportState === 'connecting' || transportState === 'connected' || transportState === 'authenticating') setStatus('connecting');
             else if (transportState === 'ready') {
-              const ready = selectedTextOnly || microphoneReadyRef.current;
+              // WebSocket ready only means the transport can send RTVI messages.
+              // Typed input must remain disabled until the server confirms bot-ready.
+              const ready = selectedTextOnly ? serverReadyRef.current : microphoneReadyRef.current;
               voicePhaseRef.current = ready ? 'listening' : 'connecting';
               setStatus(ready ? 'listening' : 'connecting');
             }
@@ -671,8 +678,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             transportConnectedRef.current = true;
             logStartup('websocket-connected');
             if (selectedTextOnly) {
-              voicePhaseRef.current = 'listening';
-              setStatus('listening');
+              // The socket is open, but the assistant is not sendText-ready
+              // until the RTVI bot-ready handshake completes.
+              voicePhaseRef.current = 'connecting';
+              setStatus('connecting');
               console.info('[CounselDesk voice devices]', { event: 'microphone-not-requested-text-mode', at: new Date().toISOString() });
               return;
             }
@@ -713,6 +722,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
             resumeAckTimerRef.current = null;
             clientRef.current = null;
+            serverReadyRef.current = false;
             setAudioClient(null);
             const wasIntentionalEnd = intentionalEnd;
             intentionalEnd = false;
@@ -1559,13 +1569,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               }
             }}
             placeholder="Type what a caller would say…"
-            disabled={sendingText || textSmokeRunning}
+            disabled={!serverReadyRef.current || sendingText || textSmokeRunning}
           />
           <div className="voice-controls">
-            <button className="button primary" onClick={() => void sendTextMessage()} disabled={!textDraft.trim() || sendingText || textSmokeRunning}>
+            <button className="button primary" onClick={() => void sendTextMessage()} disabled={!serverReadyRef.current || !textDraft.trim() || sendingText || textSmokeRunning}>
               {sendingText ? 'Sending…' : 'Send message'}
             </button>
-            <button className="button secondary" onClick={runTextSmokeTest} disabled={textSmokeRunning || sendingText}>
+            <button className="button secondary" onClick={runTextSmokeTest} disabled={!serverReadyRef.current || textSmokeRunning || sendingText}>
               {textSmokeRunning ? 'Running smoke test…' : 'Run 3-step text smoke test'}
             </button>
           </div>
