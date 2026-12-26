@@ -280,3 +280,22 @@ async def record_reschedule(payload: dict[str, Any]) -> bool:
         return True
     except Exception:
         return False
+
+
+async def record_voice_diagnostics(events: list[dict[str, Any]]) -> bool:
+    """Persist bounded, content-free diagnostic events in the active firm's database."""
+    if not isinstance(events, list) or not events:
+        return True
+    safe_events = [event for event in events[:80] if isinstance(event, dict)]
+    if not safe_events:
+        return True
+    try:
+        await _bridge_request("POST", "/api/agent/voice-diagnostics", {"events": safe_events})
+        return True
+    except Exception as exc:
+        logging.getLogger("voice.diagnostics").error(
+            "Voice diagnostic persistence failed (%s; event_count=%d)",
+            type(exc).__name__,
+            len(safe_events),
+        )
+        return False
