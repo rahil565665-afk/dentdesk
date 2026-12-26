@@ -226,6 +226,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('session_id = secrets.token_hex(8)', source)
         self.assertIn('"repair.session.diagnostics"', source)
         self.assertIn('"calendarConfigured": cal is not None', source)
+        self.assertIn('"calendarConfigurationError": cal_error_code', source)
         self.assertIn('"registeredTools"', source)
         self.assertIn('logging.getLogger("voice.calendar")', Path(__file__).with_name("calcom.py").read_text(encoding="utf-8"))
         self.assertIn('logging.getLogger("voice.tools")', source)
