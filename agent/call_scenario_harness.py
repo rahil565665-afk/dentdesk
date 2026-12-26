@@ -51,6 +51,7 @@ class ScriptedLegalIntakeCall:
 
     def __init__(self) -> None:
         self.firm = {
+            "tenant_id": "offline-call-rehearsal-tenant",
             "firm_name": "Northstar Legal Group",
             "timezone": "America/New_York",
             "greeting": "Thank you for calling Northstar Legal Group. How may I help you today?",
