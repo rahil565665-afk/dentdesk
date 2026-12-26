@@ -853,6 +853,19 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       setAudioClient(client);
       voicePhaseRef.current = 'connecting';
       setStatus('connecting');
+
+      // Prepare the bot audio player synchronously from the Start-button gesture.
+      // The PipecatClient options above keep mic/camera disabled during this
+      // initialization, so it does not wait on or request microphone permission.
+      // connect() shares this pending media/player initialization internally.
+      const playerWarmup = client.initDevices();
+      void playerWarmup.then(() => {
+        logStartup('browser-audio-player-ready');
+      }).catch((cause: unknown) => {
+        const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
+        console.error('[CounselDesk voice startup]', { stage: 'browser-audio-player-failed', errorName });
+      });
+
       // Do not await the health warm-up or microphone permission. With both
       // media options disabled at construction, client.connect() can establish
       // the WebSocket and remote audio player first. The microphone is enabled
