@@ -67,13 +67,8 @@ def extract_slot_ranges(raw_slots: Any) -> list[tuple[datetime, datetime]]:
     if not isinstance(raw_slots, dict):
         return []
     parsed: list[tuple[datetime, datetime]] = []
-    for day_key, day_slots in raw_slots.items():
-        try:
-            datetime.strptime(day_key, "%Y-%m-%d")
-        except (TypeError, ValueError):
-            metrics["invalid_date_bucket_count"] += 1
+    for day_slots in raw_slots.values():
         if not isinstance(day_slots, list):
-            metrics["non_array_bucket_count"] += 1
             continue
         for item in day_slots:
             if not isinstance(item, dict):
@@ -84,8 +79,6 @@ def extract_slot_ranges(raw_slots: Any) -> list[tuple[datetime, datetime]]:
                 continue
             parsed.append((start, end))
     return parsed
-
-
 
 def build_availability_window(
     start_value: Any,
@@ -168,8 +161,13 @@ def inspect_calcom_slot_response(raw_slots: Any) -> dict[str, int]:
         return metrics
 
     metrics["date_bucket_count"] = len(raw_slots)
-    for day_slots in raw_slots.values():
+    for day_key, day_slots in raw_slots.items():
+        try:
+            datetime.strptime(day_key, "%Y-%m-%d")
+        except (TypeError, ValueError):
+            metrics["invalid_date_bucket_count"] += 1
         if not isinstance(day_slots, list):
+            metrics["non_array_bucket_count"] += 1
             continue
         for item in day_slots:
             metrics["provider_slot_count"] += 1
@@ -191,7 +189,6 @@ def inspect_calcom_slot_response(raw_slots: Any) -> dict[str, int]:
                 continue
             metrics["parsed_slot_count"] += 1
     return metrics
-
 
 def filter_slots_to_working_hours_detailed(
     raw_slots: Any,
