@@ -171,7 +171,7 @@ export const api = {
   runIntegrationTests: async (id: string, includeBookingTest = false) => request<IntegrationTestRun>(
     `/api/tenants/${encodeURIComponent(id)}/integration-tests`,
     { method: 'POST', body: JSON.stringify({ includeBookingTest }) },
-    120_000,
+    180_000,
   ),
   deploymentStatus: async (id: string) => request<Record<string, unknown>>(`/api/tenants/${encodeURIComponent(id)}/deployment-status`),
   usage: async (id: string) => request<UsageSummary>(`/api/tenants/${encodeURIComponent(id)}/usage`),
