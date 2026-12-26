@@ -53,3 +53,11 @@ test('assistant output deduplication resets at each LLM response and suppresses 
   assert.match(source, /shouldRenderAssistantOutput\(assistantOutputSeenRef\.current, data\.text\)/);
   assert.match(source, /duplicate-assistant-output-suppressed/);
 });
+
+test('keeps the upstream Pipecat interruption-audio fix pinned', () => {
+  const packageJson = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
+    dependencies: Record<string, string>;
+  };
+  assert.equal(packageJson.dependencies['@pipecat-ai/client-js'], '1.17.0');
+  assert.equal(packageJson.dependencies['@pipecat-ai/websocket-transport'], '1.8.3');
+});
