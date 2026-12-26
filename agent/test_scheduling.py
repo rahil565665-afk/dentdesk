@@ -2,6 +2,7 @@ import unittest
 from datetime import datetime, timezone
 
 from scheduling import (
+    AvailabilityWindowError,
     build_availability_window,
     filter_slots_to_working_hours,
     find_exact_available_slot,
@@ -49,7 +50,6 @@ class SchedulingTests(unittest.TestCase):
         now = datetime(2026, 12, 26, 12, tzinfo=timezone.utc)
         for start_value, end_value in (
             ("2026-12-25T12:00:00Z", None),
-            ("2026-12-27T09:00:00", None),
             ("2026-12-29T12:00:00Z", "2026-12-28T12:00:00Z"),
             ("2026-12-27T12:00:00Z", "2027-01-12T12:00:00Z"),
         ):
@@ -61,6 +61,37 @@ class SchedulingTests(unittest.TestCase):
                         time_zone="America/New_York",
                         now=now,
                     )
+
+
+    def test_timezone_naive_repeat_lookup_datetimes_use_the_firms_configured_timezone(self):
+        now = datetime(2026, 12, 26, 12, tzinfo=timezone.utc)
+        start, end = build_availability_window(
+            "2026-12-28T12:00:00",
+            "2026-12-28T17:00:00",
+            time_zone="America/New_York",
+            now=now,
+        )
+        self.assertEqual(start, datetime(2026, 12, 28, 17, tzinfo=timezone.utc))
+        self.assertEqual(end, datetime(2026, 12, 28, 22, tzinfo=timezone.utc))
+
+    def test_invalid_availability_ranges_expose_stable_non_sensitive_reason_codes(self):
+        now = datetime(2026, 12, 26, 12, tzinfo=timezone.utc)
+        cases = (
+            ("2026-13-40", None, "start_date_invalid"),
+            ("not-a-date", None, "start_format_invalid"),
+            ("2026-12-29T12:00:00Z", "2026-12-28T12:00:00Z", "availability_range_invalid"),
+            ("2026-12-25T12:00:00Z", None, "availability_start_in_past"),
+        )
+        for start_value, end_value, expected_code in cases:
+            with self.subTest(expected_code=expected_code):
+                with self.assertRaises(AvailabilityWindowError) as raised:
+                    build_availability_window(
+                        start_value,
+                        end_value,
+                        time_zone="America/New_York",
+                        now=now,
+                    )
+                self.assertEqual(raised.exception.code, expected_code)
 
     def test_availability_rejects_an_unknown_business_timezone(self):
         with self.assertRaisesRegex(ValueError, "IANA timezone"):
