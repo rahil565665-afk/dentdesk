@@ -584,6 +584,7 @@ async function runCalcomBookingRoundTrip(
   }
 
   let bookingUid = '';
+  let bookingRequestStarted = false;
   let providerCancelled = false;
   let dashboardSaved = false;
   let cancelError = false;
@@ -600,6 +601,7 @@ async function runCalcomBookingRoundTrip(
     lengthInMinutes: durationMinutes,
   };
   try {
+    bookingRequestStarted = true;
     const create = await requestJson(
       dependencies.fetchImpl,
       `${CALCOM_BASE_URL}/bookings`,
@@ -629,7 +631,8 @@ async function runCalcomBookingRoundTrip(
     if (!bookingUid) {
       return {
         result: asTestResult('booking', 'Cal.com booking round-trip', 'failed',
-          'Cal.com accepted the request but did not return a booking identifier.', elapsed(started)),
+          `Cal.com accepted the test request but did not return a booking identifier. Search Cal.com for synthetic attendee ${syntheticEmail} and cancel any matching test booking.`,
+          elapsed(started), { syntheticEmail }),
         cleanupRequired: true,
       };
     }
@@ -651,8 +654,11 @@ async function runCalcomBookingRoundTrip(
     if (!bookingUid) {
       return {
         result: asTestResult('booking', 'Cal.com booking round-trip', 'failed',
-          'The synthetic booking could not be created or saved to the firm database.', elapsed(started)),
-        cleanupRequired: false,
+          bookingRequestStarted
+            ? `The booking request's outcome is unknown because Cal.com did not return a booking ID. Immediately search Cal.com for synthetic attendee ${syntheticEmail} and cancel any matching test booking.`
+            : 'The synthetic booking could not be prepared; no provider request was sent.',
+          elapsed(started), bookingRequestStarted ? { syntheticEmail } : undefined),
+        cleanupRequired: bookingRequestStarted,
       };
     }
   } finally {
@@ -813,6 +819,9 @@ export async function runTenantIntegrationTests(
         cleanupBookingUids: results
           .filter((item) => item.id === 'booking' && item.details?.bookingUid)
           .map((item) => item.details!.bookingUid),
+        cleanupSyntheticEmails: results
+          .filter((item) => item.id === 'booking' && item.details?.syntheticEmail)
+          .map((item) => item.details!.syntheticEmail),
       },
     });
     if (marker.error) {
