@@ -204,6 +204,34 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("len(gate.pending)", handler)
         self.assertIn("gate.deny_pending()", handler)
 
+    def test_open_slots_tool_is_registered_without_required_dates_and_has_hard_deadlines(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        handler = source.split('@tool_options(timeout_secs=12.0)', 1)[1].split(
+            "async def create_booking", 1
+        )[0]
+        schemas = source.split("schemas = [", 1)[1].split("tools = ToolsSchema", 1)[0]
+        open_slots_schema = schemas.split('name="open_consultation_slots"', 1)[1].split(
+            'name="book_initial_consultation"', 1
+        )[0]
+        self.assertIn("asyncio.wait_for", handler)
+        self.assertIn("timeout=9.0", handler)
+        self.assertIn('error_code="calendar_timeout"', handler)
+        self.assertIn('error_code="calendar_internal_error"', handler)
+        self.assertIn('"repair.tool.diagnostic"', handler)
+        self.assertIn('"required=[]"', open_slots_schema)
+        self.assertNotIn("check_consultation_availability", schemas)
+
+    def test_voice_session_diagnostics_include_safe_session_and_calendar_tool_metadata(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        self.assertIn('session_id = secrets.token_hex(8)', source)
+        self.assertIn('"repair.session.diagnostics"', source)
+        self.assertIn('"calendarConfigured": cal is not None', source)
+        self.assertIn('"registeredTools"', source)
+        self.assertIn('logging.getLogger("voice.calendar")', Path(__file__).with_name("calcom.py").read_text(encoding="utf-8"))
+        self.assertIn('logging.getLogger("voice.tools")', source)
+        self.assertIn("error_code", source)
+        self.assertNotIn('logger.info("Calendar tool arguments', source)
+
     def test_voice_session_logs_first_and_periodic_heartbeats_without_caller_data(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
         handler = source.split('@rtvi.event_handler("on_client_message")', 1)[1].split(
