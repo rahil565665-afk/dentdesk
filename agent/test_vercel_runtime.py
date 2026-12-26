@@ -66,7 +66,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("Current firm-local date and time:", prompt)
         self.assertIn("Never use an assumed or model training date", prompt)
         self.assertIn("Repeat the exact weekday and calendar date", prompt)
-        self.assertIn("international country calling code", prompt)
+        self.assertIn("Callback phone numbers must be normalized to E.164 before booking", prompt)
+        self.assertIn("Do not ask for the country or code", prompt)
         self.assertIn("never infer", prompt)
 
     def test_smoke_step_two_uses_server_default_and_step_three_repeats_step_two_window(self):
@@ -215,8 +216,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         )
 
     def test_human_response_pacing_is_a_short_nonzero_pause(self):
-        self.assertGreaterEqual(HUMAN_RESPONSE_PAUSE_SECONDS, 0.4)
-        self.assertLessEqual(HUMAN_RESPONSE_PAUSE_SECONDS, 0.6)
+        self.assertGreaterEqual(HUMAN_RESPONSE_PAUSE_SECONDS, 0.1)
+        self.assertLessEqual(HUMAN_RESPONSE_PAUSE_SECONDS, 0.2)
 
     def test_client_ready_speaks_one_tts_greeting_without_a_persistent_prompt_message(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
