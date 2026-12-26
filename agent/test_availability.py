@@ -31,7 +31,7 @@ class FakeCalCom:
         if isinstance(self.payload, Exception):
             raise self.payload
         if callable(self.payload):
-            return self.payload(start, end, time_zone)
+            return await self.payload(start, end, time_zone)
         return self.payload
 
 
