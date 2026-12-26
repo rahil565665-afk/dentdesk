@@ -638,6 +638,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         });
       };
       let firstAssistantOutputLogged = false;
+      let firstAssistantTextLogged = false;
       let firstAssistantSpeechLogged = false;
 
       // Create and initialize the media manager directly from the Start gesture.
@@ -913,6 +914,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onBotLlmStarted: () => {
             lastVoiceActivityRef.current = Date.now();
+            logStartup('assistant-llm-started');
             if (selectedTextOnly) {
               if (textSmokeRef.current.running && textSmokeRef.current.toolSeen) {
                 textSmokeRef.current.postToolResponseStarted = true;
@@ -931,7 +933,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             });
           },
           onBotLlmText: (data) => {
-            if (!selectedTextOnly || !data.text?.trim()) return;
+            if (!data.text?.trim()) return;
+            if (!firstAssistantTextLogged) {
+              firstAssistantTextLogged = true;
+              logStartup('first-assistant-llm-text');
+            }
+            if (!selectedTextOnly) return;
             const text = data.text;
             setTranscript((rows) => {
               const last = rows[rows.length - 1];
