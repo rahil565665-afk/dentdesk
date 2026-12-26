@@ -81,6 +81,8 @@ The Cal.com request is bounded by a **9-second** provider deadline and the Pipec
 
 The diagnostic event `calendar_request_rejected` records only the stable error code, provider label, and elapsed time. It never records the actual date bounds, caller text, tool arguments, or provider response. This makes a malformed repeat request diagnosable without exposing appointment or caller data.
 
+For the explicit text-only smoke test's third step, the server retains only the last successful window's ISO date bounds. If the model supplies invalid bounds while requesting that exact repeat, the server retries those same bounds with a **new Cal.com request**. It never reuses cached slot results, and the fallback is disabled outside text-only smoke step 3. The runtime emits a warning event with code `repeat_bounds_reused` when this safeguard is used.
+
 The latest tool result is authoritative. If any availability check returns `ok=false`, all previously returned slots are considered stale and the assistant must say that it could not verify the latest request. It must not reuse an earlier successful result or claim that the live calendar was confirmed until a subsequent tool call returns `ok=true` and `verified=true`. An empty `availability` array with a verified result is a normal provider-confirmed empty range, not a provider error. Booking, rescheduling, and cancellation still require explicit browser approval and are not replayed during reconnect.
 
 
