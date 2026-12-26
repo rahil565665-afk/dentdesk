@@ -38,6 +38,7 @@ import {
   saveTenantIntegrationSecret,
 } from '../integrations/tenant-supabase.js';
 import { calcomIntegrationStatus, cartesiaIntegrationStatus, type ProviderIntegrationStatus } from '../integrations/provider-status.js';
+import { runTenantIntegrationTests } from '../integrations/integration-tests.js';
 
 export const apiRouter = Router();
 
@@ -634,6 +635,48 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
       ? 'Credentials were encrypted in this clinic’s own Supabase project. Phone transport remains disabled.'
       : 'Configuration saved securely. The shared Vercel voice runtime uses the updated credentials on the next call.',
   });
+}));
+
+const integrationTestRunsInFlight = new Set<string>();
+
+apiRouter.post('/tenants/:tenantId/integration-tests', asyncRoute(async (req, res) => {
+  const id = tenantId(req);
+  assertTrustedOrigin(req);
+  await requireTenantRole(req, id, ['owner', 'manager']);
+  const input = parseBody(z.object({
+    includeBookingTest: z.boolean().optional().default(false),
+  }).strict(), req.body);
+  if (integrationTestRunsInFlight.has(id)) {
+    throw new HttpError(409, 'An integration test is already running for this firm. Wait for it to finish before starting another.');
+  }
+
+  integrationTestRunsInFlight.add(id);
+  try {
+    const company = await getCompany(id);
+    const [gemini, cartesia, calcom, db] = await Promise.all([
+      getTenantIntegrationSecret(id, 'gemini'),
+      getTenantIntegrationSecret(id, 'cartesia'),
+      getTenantIntegrationSecret(id, 'calcom'),
+      getTenantSupabase(id),
+    ]);
+    const config = company.receptionist_config ?? {};
+    const cartesiaConfig = nestedRecord(config.cartesia);
+    const result = await runTenantIntegrationTests({
+      tenantId: id,
+      firmName: company.name,
+      timeZone: company.timezone || 'America/New_York',
+      receptionistConfig: config,
+      geminiApiKey: gemini?.apiKey || process.env.GEMINI_API_KEY || '',
+      cartesiaApiKey: cartesia?.apiKey || process.env.CARTESIA_API_KEY || '',
+      cartesiaVoiceId: safeString(cartesiaConfig.voice_id),
+      calcomApiKey: calcom?.apiKey || process.env.CALCOM_API_KEY || '',
+      includeBookingTest: input.includeBookingTest,
+    }, { db });
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json(result);
+  } finally {
+    integrationTestRunsInFlight.delete(id);
+  }
 }));
 
 apiRouter.get('/tenants/:tenantId/deployment-status', asyncRoute(async (req, res) => {
