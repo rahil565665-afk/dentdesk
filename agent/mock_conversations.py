@@ -56,7 +56,7 @@ class MockCalCom:
 
 def _render_calendar_reply(result: dict[str, Any], time_zone: str) -> str:
     if not result.get("ok"):
-        return "I couldn't verify the calendar, so I don't want to tell you that no appointments are available. I can have a staff member follow up to schedule a time."
+        return "I couldn't verify the calendar availability, so I don't want to tell you that no appointments are available. I can have a staff member follow up to schedule a time."
     slots = result.get("availability")
     if not isinstance(slots, list) or not slots:
         return "The calendar currently shows no openings in that date range. I can have a staff member follow up to help find a suitable time."
