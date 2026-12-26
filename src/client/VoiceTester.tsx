@@ -6,6 +6,7 @@ import { AudioLines, Check, CircleStop, Headphones, Mic, MicOff, Phone, ShieldAl
 import type { Company, VoiceStatus } from './types.js';
 import {
   buildVoiceResumeMessages,
+  createTransportReadyMessageQueue,
   getMicrophoneRecoveryDelayMs,
   getVoiceTokenRefreshDelayMs,
   VOICE_TOKEN_REFRESH_RETRY_MS,
@@ -702,24 +703,28 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     try {
       const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id, resumeSession, selectedTextOnly);
       const startupStartedAt = performance.now();
-      const pendingStartupMetrics: Array<{ stage: string; elapsedMs: number }> = [];
-      let startupMetricTransportReady = false;
       let clientForStartupMetrics: PipecatClient | null = null;
+      const startupMetricQueue = createTransportReadyMessageQueue((metric: { stage: string; elapsedMs: number }) => {
+        if (!clientForStartupMetrics) return;
+        try {
+          clientForStartupMetrics.sendClientMessage('repair.client.startup.metric', metric);
+        } catch (cause) {
+          // Telemetry is best-effort. A metric must never fail an otherwise healthy voice session.
+          const errorName = cause && typeof cause === 'object' && 'name' in cause
+            ? String(cause.name)
+            : 'UnknownError';
+          console.warn('[CounselDesk voice startup]', {
+            stage: 'startup-metric-send-failed',
+            metricStage: metric.stage,
+            errorName,
+            at: new Date().toISOString(),
+          });
+        }
+      });
       const recordStartupMetric = (stage: string) => {
         const metric = { stage, elapsedMs: Math.max(0, Math.round(performance.now() - startupStartedAt)) };
         console.info('[CounselDesk voice startup]', { ...metric, at: new Date().toISOString() });
-        if (startupMetricTransportReady && clientForStartupMetrics) {
-          clientForStartupMetrics.sendClientMessage('repair.client.startup.metric', metric);
-        } else {
-          pendingStartupMetrics.push(metric);
-        }
-      };
-      const flushStartupMetrics = () => {
-        if (!clientForStartupMetrics) return;
-        startupMetricTransportReady = true;
-        for (const metric of pendingStartupMetrics.splice(0)) {
-          clientForStartupMetrics.sendClientMessage('repair.client.startup.metric', metric);
-        }
+        startupMetricQueue.enqueue(metric);
       };
       console.info('[CounselDesk voice startup]', { stage: 'start-requested', mode: selectedTextOnly ? 'text-only' : 'voice', at: new Date().toISOString() });
       const logStartup = (stage: string) => {
@@ -767,8 +772,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           onConnected: () => {
             transportConnectedRef.current = true;
             logStartup('websocket-connected');
+            // The socket is open, but Pipecat may still be completing its ready handshake.
+            // Keep diagnostics queued until await client.connect() has resolved.
             recordStartupMetric('websocket_connected');
-            flushStartupMetrics();
             if (selectedTextOnly) {
               // The socket is open, but the assistant is not sendText-ready
               // until the RTVI bot-ready handshake completes.
@@ -1800,6 +1806,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       if (!selectedTextOnly) rolloverTimerRef.current = window.setTimeout(maybeRollover, VOICE_CONNECTION_ROLLOVER_MS);
       lastHeartbeatAckRef.current = Date.now();
       await client.connect({ wsUrl: websocketUrl, token: tokenData.token });
+      if (!runController.signal.aborted && clientRef.current === client && !sessionFailed) {
+        // Pipecat only permits sendClientMessage after connect() has resolved.
+        startupMetricQueue.markReady();
+      }
       logStartup('assistant-connection-ready');
       if (runController.signal.aborted || clientRef.current !== client || sessionFailed) {
         if (clientRef.current === client) clientRef.current = null;

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createTransportReadyMessageQueue } from './voice-session.js';
 import { test } from 'node:test';
 import {
   buildVoiceResumeMessages,
@@ -200,4 +201,33 @@ test('fatal errors without provider details get an explicit generic diagnostic c
   const result = getVoiceErrorDetails({ data: { fatal: true } });
   assert.equal(result.code, 'fatal_runtime_error');
   assert.equal(result.fatal, true);
+});
+
+
+test('startup messages stay queued until Pipecat connect resolves, then flush in order', () => {
+  const delivered: string[] = [];
+  const queue = createTransportReadyMessageQueue((message: string) => delivered.push(message));
+
+  // Token-ready and WebSocket-connected can both happen before Pipecat is send-ready.
+  queue.enqueue('token_ready');
+  queue.enqueue('websocket_connect_started');
+  queue.enqueue('websocket_connected');
+  assert.deepEqual(delivered, []);
+
+  queue.markReady();
+  assert.deepEqual(delivered, [
+    'token_ready',
+    'websocket_connect_started',
+    'websocket_connected',
+  ]);
+
+  // Later milestones are delivered immediately, and readiness is idempotent.
+  queue.enqueue('bot_ready');
+  queue.markReady();
+  assert.deepEqual(delivered, [
+    'token_ready',
+    'websocket_connect_started',
+    'websocket_connected',
+    'bot_ready',
+  ]);
 });

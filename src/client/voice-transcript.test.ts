@@ -217,3 +217,17 @@ test('text-only fatal errors report a safe code to the active backend session', 
   assert.ok(source.includes('pendingFunctionCalls: pendingFunctionCallIdsRef.current.size'));
   assert.ok(source.includes('code: failure.code,'));
 });
+
+
+test('startup metrics cannot send from onConnected before client.connect resolves', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  const connectedHandler = source.split('onConnected: () => {')[1]?.split('onDisconnected: () => {')[0] ?? '';
+  assert.ok(connectedHandler.length > 0);
+  assert.match(connectedHandler, /recordStartupMetric\('websocket_connected'\)/);
+  assert.doesNotMatch(connectedHandler, /flushStartupMetrics|startupMetricQueue\.markReady|sendClientMessage/);
+
+  const connectCall = source.indexOf('await client.connect({ wsUrl: websocketUrl, token: tokenData.token });');
+  const readyGate = source.indexOf('startupMetricQueue.markReady()', connectCall);
+  assert.ok(connectCall >= 0, 'the awaited connect call must exist');
+  assert.ok(readyGate > connectCall, 'startup metrics must be released only after connect resolves');
+});
