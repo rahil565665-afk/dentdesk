@@ -154,3 +154,17 @@ test('heartbeat timeout defers recovery while caller or assistant activity is re
   assert.equal(shouldRecoverFromHeartbeatTimeout(lastAck, now - VOICE_ACTIVITY_GRACE_MS - 1, now), true);
   assert.equal(shouldRecoverFromHeartbeatTimeout(now - 1_000, now - 90_000, now), false);
 });
+
+
+test('fatal provider errors expose a stable safe code without exposing raw provider content', () => {
+  const result = getVoiceErrorDetails({ data: { error: 'Gemini API returned a private account response', fatal: true } });
+  assert.equal(result.code, 'gemini_provider_error');
+  assert.equal(result.fatal, true);
+  assert.doesNotMatch(result.message, /private account response/);
+});
+
+test('fatal errors without provider details get an explicit generic diagnostic code', () => {
+  const result = getVoiceErrorDetails({ data: { fatal: true } });
+  assert.equal(result.code, 'fatal_runtime_error');
+  assert.equal(result.fatal, true);
+});
