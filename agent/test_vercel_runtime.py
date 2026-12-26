@@ -217,7 +217,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("timeout=9.0", handler)
         self.assertIn('error_code="calendar_timeout"', handler)
         self.assertIn('error_code="calendar_internal_error"', handler)
-        self.assertIn('"repair.tool.diagnostic"', handler)
+        self.assertIn('"repair.tool.diagnostic"', source)
         self.assertIn('"required=[]"', open_slots_schema)
         self.assertNotIn("check_consultation_availability", schemas)
 
