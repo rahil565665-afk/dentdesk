@@ -336,9 +336,23 @@ export async function getUsageSummary(tenantId: string, since = new Date(Date.no
 export interface VoiceDiagnosticEvent {
   sessionId: string;
   at: string;
-  stage: string;
+  stage:
+    | 'session_initialized' | 'pipeline_ready' | 'client_ready'
+    | 'text_input_received' | 'text_input_queued' | 'text_input_rejected'
+    | 'llm_context_dispatched' | 'llm_completion_timeout' | 'pipeline_error'
+    | 'assistant_response_started' | 'assistant_response_stopped'
+    | 'function_call_started' | 'function_call_stopped'
+    | 'websocket_disconnected' | 'session_finished';
   severity: 'info' | 'warning' | 'error';
-  [key: string]: unknown;
+  code?: string;
+  provider?: 'gemini' | 'cartesia' | 'calcom' | 'transport' | 'unknown';
+  processor?: string;
+  fatal?: boolean;
+  durationMs?: number;
+  count?: number;
+  charCount?: number;
+  mode?: 'native' | 'cartesia';
+  textOnly?: boolean;
 }
 
 /** Store content-free voice diagnostics in this firm's own Supabase audit table. */
