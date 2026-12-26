@@ -1,3 +1,15 @@
+/** Browser/server heartbeat policy for detecting half-open voice sockets quickly. */
+export const VOICE_HEARTBEAT_INTERVAL_MS = 5_000;
+export const VOICE_HEARTBEAT_TIMEOUT_MS = 15_000;
+export const MAX_AUTOMATIC_VOICE_RECOVERIES = 3;
+export const VOICE_RESPONSE_WARNING_MS = 30_000;
+
+export function hasVoiceHeartbeatExpired(lastAckAt: number, now: number): boolean {
+  return !Number.isFinite(lastAckAt)
+    || !Number.isFinite(now)
+    || now - lastAckAt >= VOICE_HEARTBEAT_TIMEOUT_MS;
+}
+
 /** Pure decision used by the voice transport's disconnect callback. */
 export function shouldReportUnexpectedDisconnect(intentionallyEnded: boolean, requestAborted: boolean, sessionFailed: boolean): boolean {
   return !intentionallyEnded && !requestAborted && !sessionFailed;
