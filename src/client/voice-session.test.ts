@@ -14,6 +14,7 @@ import {
   VOICE_HEARTBEAT_TIMEOUT_MS,
   VOICE_RESPONSE_WARNING_MS,
   shouldReportUnexpectedDisconnect,
+  shouldRecoverFromFatalVoiceError,
 } from './voice-session.js';
 
 test('voice heartbeat checks run every five seconds and use a thirty-second acknowledgement threshold', () => {
@@ -48,6 +49,16 @@ test('graceful assistant goodbye does not report a transport failure', () => ass
 test('user-requested stop does not report a transport failure', () => assert.equal(shouldReportUnexpectedDisconnect(false, true, false), false));
 test('real session errors are not overwritten by a disconnect callback', () => assert.equal(shouldReportUnexpectedDisconnect(false, false, true), false));
 test('unplanned network or server disconnect is reported', () => assert.equal(shouldReportUnexpectedDisconnect(false, false, false), true));
+
+test('fatal provider errors recover through a new session when no approval is pending', () => {
+  assert.equal(shouldRecoverFromFatalVoiceError(true, false, 'cartesia_provider_error'), true);
+  assert.equal(shouldRecoverFromFatalVoiceError(true, false, 'fatal_runtime_error'), true);
+});
+test('fatal errors never auto-recover while approval is pending or credentials are rejected', () => {
+  assert.equal(shouldRecoverFromFatalVoiceError(true, true, 'cartesia_provider_error'), false);
+  assert.equal(shouldRecoverFromFatalVoiceError(true, false, 'provider_auth_error'), false);
+  assert.equal(shouldRecoverFromFatalVoiceError(false, false, 'cartesia_provider_error'), false);
+});
 
 test('maps a non-fatal Gemini completion timeout to an actionable message', () => {
   const result = getVoiceErrorDetails({ data: { error: 'LLM completion timeout', fatal: false } });
