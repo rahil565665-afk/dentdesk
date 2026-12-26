@@ -34,6 +34,9 @@ class VoiceDiagnosticJournal:
         "assistant_response_started", "assistant_response_stopped",
         "function_call_started", "function_call_stopped",
         "calendar_request_rejected", "websocket_disconnected", "session_finished",
+        "client_runtime_error", "stt_provider_connected", "stt_provider_disconnected",
+        "stt_provider_error", "tts_provider_connected", "tts_provider_disconnected",
+        "tts_provider_error",
     }
 
     def __init__(self, session_id: str, *, max_events: int = 80) -> None:
@@ -88,9 +91,12 @@ class VoiceDiagnosticJournal:
             del self._events[: len(self._events) - self.max_events]
         return event
 
-    def snapshot(self) -> list[dict[str, Any]]:
-        """Return a detached snapshot for a single batched persistence request."""
-        return [dict(event) for event in self._events]
+    def snapshot(self, *, clear: bool = False) -> list[dict[str, Any]]:
+        """Return a detached snapshot; optionally drain it after an immediate durable flush."""
+        events = [dict(event) for event in self._events]
+        if clear:
+            self._events.clear()
+        return events
 
 
 class VoiceAudioIngressMetrics:
