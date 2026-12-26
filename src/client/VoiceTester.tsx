@@ -864,6 +864,17 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               durationMs?: unknown;
               errorCode?: unknown;
               slotCount?: unknown;
+              date_bucket_count?: unknown;
+              provider_slot_count?: unknown;
+              parsed_slot_count?: unknown;
+              missing_start_count?: unknown;
+              missing_end_count?: unknown;
+              invalid_datetime_count?: unknown;
+              non_object_slot_count?: unknown;
+              rejected_past_count?: unknown;
+              rejected_range_count?: unknown;
+              rejected_working_hours_count?: unknown;
+              enabled_working_days?: unknown;
             };
             if (message.type === 'repair.session.diagnostics') {
               voiceSessionIdRef.current = typeof message.sessionId === 'string' ? message.sessionId : null;
@@ -890,6 +901,14 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 durationMs: typeof message.durationMs === 'number' ? message.durationMs : null,
                 errorCode: typeof message.errorCode === 'string' ? message.errorCode : null,
                 slotCount: typeof message.slotCount === 'number' ? message.slotCount : null,
+                providerSlotCount: typeof message.provider_slot_count === 'number' ? message.provider_slot_count : null,
+                parsedSlotCount: typeof message.parsed_slot_count === 'number' ? message.parsed_slot_count : null,
+                missingEndCount: typeof message.missing_end_count === 'number' ? message.missing_end_count : null,
+                invalidDateTimeCount: typeof message.invalid_datetime_count === 'number' ? message.invalid_datetime_count : null,
+                rejectedPastCount: typeof message.rejected_past_count === 'number' ? message.rejected_past_count : null,
+                rejectedRangeCount: typeof message.rejected_range_count === 'number' ? message.rejected_range_count : null,
+                rejectedWorkingHoursCount: typeof message.rejected_working_hours_count === 'number' ? message.rejected_working_hours_count : null,
+                enabledWorkingDays: typeof message.enabled_working_days === 'number' ? message.enabled_working_days : null,
                 at: new Date().toISOString(),
               });
             }
