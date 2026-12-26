@@ -602,6 +602,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             const message = data as {
               type?: unknown;
               messageCount?: unknown;
+              callLogId?: unknown;
               approvalId?: unknown;
               operation?: unknown;
               summary?: unknown;
