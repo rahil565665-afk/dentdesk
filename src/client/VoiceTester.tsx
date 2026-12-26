@@ -9,6 +9,7 @@ import {
   getVoiceConnectError,
   getVoiceErrorDetails,
   hasVoiceHeartbeatExpired,
+  isFreshVoiceHeartbeatAck,
   MAX_AUTOMATIC_VOICE_RECOVERIES,
   VOICE_HEARTBEAT_INTERVAL_MS,
   VOICE_HEARTBEAT_TIMEOUT_MS,
@@ -239,6 +240,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const recoveryAttemptsRef = useRef(0);
   const lastHeartbeatAckRef = useRef(0);
   const heartbeatSequenceRef = useRef(0);
+  const lastHeartbeatAckSequenceRef = useRef(0);
   const pendingRef = useRef<Pending | null>(pending);
   const callLogIdRef = useRef<string | null>(null);
   const voicePhaseRef = useRef<VoiceStatus>('idle');
@@ -858,11 +860,21 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               });
             }
             if (message.type === 'repair.active.ack') {
-              lastHeartbeatAckRef.current = Date.now();
               const sequence = typeof message.sequence === 'number' ? message.sequence : null;
-              console.debug('[CounselDesk voice transport]', {
-                event: 'heartbeat-acknowledged',
+              const accepted = sequence !== null && isFreshVoiceHeartbeatAck(
+                lastHeartbeatAckSequenceRef.current,
                 sequence,
+                heartbeatSequenceRef.current,
+              );
+              if (accepted && sequence !== null) {
+                lastHeartbeatAckSequenceRef.current = sequence;
+                lastHeartbeatAckRef.current = Date.now();
+              }
+              console.debug('[CounselDesk voice transport]', {
+                event: accepted ? 'heartbeat-acknowledged' : 'heartbeat-ack-ignored',
+                sequence,
+                lastAcceptedSequence: lastHeartbeatAckSequenceRef.current,
+                lastSentSequence: heartbeatSequenceRef.current,
                 at: new Date().toISOString(),
               });
             }
