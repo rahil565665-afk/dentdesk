@@ -993,6 +993,17 @@ async def _run_session(
     ]
     tools = ToolsSchema(standard_tools=schemas)
     system_instruction = _legal_intake_prompt_context(clinic)
+    if resume_requested:
+        system_instruction += """
+
+RECOVERED SESSION SAFETY (highest priority):
+- The earlier conversation above was restored from a bounded text transcript after a connection interruption.
+- Previous tool calls, calendar-provider responses, pending browser approvals, and in-flight actions were NOT restored.
+- Never treat the transcript alone as proof that a booking, reschedule, cancellation, or human handoff succeeded.
+- Before reporting an external action as complete, verify its current state with the connected provider or firm records.
+- If an earlier action may have been interrupted, explain that its outcome needs verification and obtain fresh browser approval before retrying any calendar change.
+- Do not claim that a pending approval remains active; every approval must be requested again in the new browser session.
+"""
 
     if mode == "cartesia":
         # Cartesia Ink handles transcription and server-side turn detection.
