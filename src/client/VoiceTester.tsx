@@ -620,7 +620,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               void client?.disconnect().catch(() => {});
             } else {
               // A provider/LLM turn failure does not by itself end the WebSocket.
-              setStatus('listening');
+              const ready = microphoneReadyRef.current;
+              voicePhaseRef.current = ready ? 'listening' : 'connecting';
+              setStatus(ready ? 'listening' : 'connecting');
             }
           },
           // The server emits both modern user-input and the deprecated transcript event.
@@ -640,6 +642,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           onTrackStopped: (track, participant) => {
             if (!participant?.local || track.kind !== 'audio') return;
             microphoneReadyRef.current = false;
+            if (clientRef.current === client) {
+              setMicrophoneIssue('The microphone input stopped. Check the selected input device; the receptionist connection remains active.');
+              if (voicePhaseRef.current === 'listening') {
+                voicePhaseRef.current = 'connecting';
+                setStatus('connecting');
+              }
+            }
             console.warn('[CounselDesk voice devices]', { event: 'microphone-track-stopped', readyState: track.readyState, at: new Date().toISOString() });
           },
           onDeviceError: (deviceError) => {
@@ -774,8 +783,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               resumeAckTimerRef.current = null;
               recoveryAttemptsRef.current = 0;
               setError('');
-              voicePhaseRef.current = 'listening';
-              setStatus('listening');
+              const ready = microphoneReadyRef.current;
+              voicePhaseRef.current = ready ? 'listening' : 'connecting';
+              setStatus(ready ? 'listening' : 'connecting');
               appendTranscript({ role: 'system', text: 'Connection restored. The previous conversation has been resumed.' });
             }
             if (message.type === 'repair.session.resume.failed') {
@@ -795,8 +805,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
             if (message.type === 'repair.transcription.empty') {
               clearTurnResponseTimer();
-              voicePhaseRef.current = 'listening';
-              setStatus('listening');
+              const ready = microphoneReadyRef.current;
+              voicePhaseRef.current = ready ? 'listening' : 'connecting';
+              setStatus(ready ? 'listening' : 'connecting');
               const feedback = 'I couldn’t make out clear speech. Please repeat after the receptionist finishes speaking; headphones can help prevent speaker echo.';
               setError(feedback);
               appendTranscript({ role: 'system', text: feedback });
