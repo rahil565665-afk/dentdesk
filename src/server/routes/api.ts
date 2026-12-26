@@ -668,7 +668,7 @@ apiRouter.post('/tenants/:tenantId/integration-tests', asyncRoute(async (req, re
       receptionistConfig: config,
       geminiApiKey: gemini?.apiKey || process.env.GEMINI_API_KEY || '',
       cartesiaApiKey: cartesia?.apiKey || process.env.CARTESIA_API_KEY || '',
-      cartesiaVoiceId: safeString(cartesiaConfig.voice_id),
+      cartesiaVoiceId: typeof cartesiaConfig.voice_id === 'string' ? cartesiaConfig.voice_id.trim() : '',
       calcomApiKey: calcom?.apiKey || process.env.CALCOM_API_KEY || '',
       includeBookingTest: input.includeBookingTest,
     }, { db });
