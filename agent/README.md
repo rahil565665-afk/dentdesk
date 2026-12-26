@@ -88,8 +88,9 @@ Run the same availability orchestration used by the live `open_consultation_slot
 
     cd agent
     python mock_conversations.py
+    python mock_conversations.py --interactive
 
-The mock prints a text conversation covering a direct appointment request, a next-week date range, and a repeated calendar check. It uses no live provider credentials and does not call Gemini; the caller and model decisions are scripted, while the Cal.com response parser, time-window validation, business-hours filtering, and tool-result contract are real production code. CI also runs `test_availability.py` and `test_mock_conversations.py` to validate valid openings, empty results, malformed slot payloads, schedule mismatches, provider timeouts, and repeated next-week checks.
+The first command prints a text conversation covering a direct appointment request, a next-week date range, and a repeated calendar check. The interactive mode lets a developer type caller messages. It uses no live provider credentials and does not call Gemini or modify a real calendar; caller/model decisions are deterministic, while natural-language date-range mapping, Cal.com response parsing, time-window validation, business-hours filtering, and the tool-result contract are shared production code. CI also runs `test_availability.py` and `test_mock_conversations.py` to validate valid openings, empty results, malformed slot payloads, schedule mismatches, provider timeouts, and repeated next-week checks.
 
 ## Vercel duration limit
 
