@@ -1523,7 +1523,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               {textSmokeRunning ? 'Running smoke test…' : 'Run 3-step text smoke test'}
             </button>
           </div>
-          {sttStatus && <div className="inline-notice">Speech recognition service: {sttStatus.provider} · {sttStatus.state}{sttStatus.errorCode ? ' · ' + sttStatus.errorCode : ''}. Audio input is disabled for this test.</div>}
+        </div>
+      )}
+      {live && sttStatus && (
+        <div className="inline-notice">
+          Speech recognition: {sttStatus.provider} · {sttStatus.state}
+          {sttStatus.errorCode ? ' · ' + sttStatus.errorCode : ''}
+          {textOnly ? ' · Audio input disabled in this test' : ''}
         </div>
       )}
       <div className="transcript-footer"><Mic size={14} /> {live ? (textOnly ? 'Typed text · No microphone requested' : microphoneReadyRef.current ? 'Microphone connected · Browser audio' : 'Assistant connected · Microphone starting') : 'No active microphone'}<span className={live ? 'status-dot mint' : 'status-dot'} /></div>
