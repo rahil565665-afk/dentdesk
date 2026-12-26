@@ -75,7 +75,7 @@ class ScriptedLegalIntakeCall:
         return answer
 
     def _respond(self, text: str) -> str:
-        lowered = text.casefold()
+        lowered = text.casefold().strip(" .,!?:;")
         if self.state == "booking_intent":
             if any(word in lowered for word in ("book", "appointment", "consultation")):
                 self.state = "identity"
