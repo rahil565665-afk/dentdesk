@@ -15,6 +15,7 @@ import {
   VOICE_HEARTBEAT_TIMEOUT_MS,
   VOICE_RESPONSE_WARNING_MS,
   shouldReportUnexpectedDisconnect,
+  shouldRecoverFromHeartbeatTimeout,
 } from './voice-session.js';
 import { getAudioPlaybackFailure } from './voice-audio.js';
 import { shouldRenderAssistantOutput } from './voice-transcript.js';
@@ -239,6 +240,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const reconnectRequestedRef = useRef(false);
   const recoveryAttemptsRef = useRef(0);
   const lastHeartbeatAckRef = useRef(0);
+  const lastVoiceActivityRef = useRef(Date.now());
   const heartbeatSequenceRef = useRef(0);
   const lastHeartbeatAckSequenceRef = useRef(0);
   const voiceSessionIdRef = useRef<string | null>(null);
@@ -356,6 +358,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   function appendTranscript(item: Transcript) { setTranscript((rows) => [...rows, item]); }
 
   function handleUserTranscript(data: { text: string; final: boolean; timestamp?: string }, sessionClient: PipecatClient | null) {
+    lastVoiceActivityRef.current = Date.now();
     const text = data.text?.trim() ?? '';
     if (!text) return;
     const timestamp = data.timestamp ?? '';
@@ -509,9 +512,15 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (clientRef.current !== client) return;
             console.warn('[CounselDesk voice transport]', {
               event: 'transport-disconnected',
+              sessionId: voiceSessionIdRef.current ?? 'unavailable',
+              sessionAgeMs: Math.round(performance.now() - startupStartedAt),
               phase: voicePhaseRef.current,
               recoveryAttempt: recoveryAttemptsRef.current,
               approvalPending: Boolean(pendingRef.current),
+              lastHeartbeatAckAgeMs: Math.max(0, Date.now() - lastHeartbeatAckRef.current),
+              lastHeartbeatAckSequence: lastHeartbeatAckSequenceRef.current,
+              lastHeartbeatSentSequence: heartbeatSequenceRef.current,
+              lastVoiceActivityAgeMs: Math.max(0, Date.now() - lastVoiceActivityRef.current),
               at: new Date().toISOString(),
             });
             if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
@@ -722,6 +731,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
           },
           onBotLlmStarted: () => {
+            lastVoiceActivityRef.current = Date.now();
             assistantOutputSeenRef.current.clear();
             outputSegmentRef.current = null;
             console.debug('[CounselDesk voice transcript]', {
@@ -732,6 +742,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             });
           },
           onBotOutput: (data) => {
+            lastVoiceActivityRef.current = Date.now();
             if (!data.text?.trim()) return;
             const segmentId = data.segment_id ?? null;
             const outputType = data.output_type ?? 'unknown';
@@ -772,6 +783,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             });
           },
           onUserStartedSpeaking: () => {
+            lastVoiceActivityRef.current = Date.now();
             // A caller can change their mind during the goodbye. Cancel any pending close.
             if (intentionalEnd) {
               intentionalEnd = false;
@@ -792,6 +804,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             setStatus('processing');
           },
           onBotStartedSpeaking: () => {
+            lastVoiceActivityRef.current = Date.now();
             clearTurnResponseTimer();
             setError('');
             if (!firstAssistantSpeechLogged) {
@@ -804,6 +817,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             setStatus('speaking');
           },
           onBotStoppedSpeaking: () => {
+            lastVoiceActivityRef.current = Date.now();
             botSpeakingRef.current = false;
             if (callerInterruptingRef.current) {
               voicePhaseRef.current = 'processing';
@@ -823,6 +837,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onServerMessage: (data: unknown) => {
             if (!data || typeof data !== 'object') return;
+            const rawMessageType = (data as { type?: unknown }).type;
+            if (rawMessageType !== 'repair.active.ack') lastVoiceActivityRef.current = Date.now();
             const message = data as {
               type?: unknown;
               sequence?: unknown;
@@ -887,6 +903,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               if (accepted && sequence !== null) {
                 lastHeartbeatAckSequenceRef.current = sequence;
                 lastHeartbeatAckRef.current = Date.now();
+      lastVoiceActivityRef.current = Date.now();
               }
               console.debug('[CounselDesk voice transport]', {
                 event: accepted ? 'heartbeat-acknowledged' : 'heartbeat-ack-ignored',
@@ -1043,11 +1060,20 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       } else if (clientRef.current === client) {
         heartbeatRef.current = window.setInterval(() => {
           if (clientRef.current !== client) return;
-          if (hasVoiceHeartbeatExpired(lastHeartbeatAckRef.current, Date.now())) {
+          const heartbeatNow = Date.now();
+          const heartbeatExpired = hasVoiceHeartbeatExpired(lastHeartbeatAckRef.current, heartbeatNow);
+          if (shouldRecoverFromHeartbeatTimeout(
+            lastHeartbeatAckRef.current,
+            lastVoiceActivityRef.current,
+            heartbeatNow,
+          )) {
             reconnectRequestedRef.current = true;
             console.warn('[CounselDesk voice transport]', {
               event: 'heartbeat-ack-timeout',
-              lastAckAgeMs: Date.now() - lastHeartbeatAckRef.current,
+              sessionId: voiceSessionIdRef.current ?? 'unavailable',
+              lastAckAgeMs: heartbeatNow - lastHeartbeatAckRef.current,
+              lastVoiceActivityAgeMs: heartbeatNow - lastVoiceActivityRef.current,
+              lastAcceptedSequence: lastHeartbeatAckSequenceRef.current,
               lastSentSequence: heartbeatSequenceRef.current,
               timeoutMs: VOICE_HEARTBEAT_TIMEOUT_MS,
               at: new Date().toISOString(),
@@ -1058,6 +1084,16 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             heartbeatRef.current = null;
             void client.disconnect().catch(() => {});
             return;
+          }
+          if (heartbeatExpired) {
+            console.debug('[CounselDesk voice transport]', {
+              event: 'heartbeat-stale-but-voice-active',
+              sessionId: voiceSessionIdRef.current ?? 'unavailable',
+              lastAckAgeMs: heartbeatNow - lastHeartbeatAckRef.current,
+              lastVoiceActivityAgeMs: heartbeatNow - lastVoiceActivityRef.current,
+              lastAcceptedSequence: lastHeartbeatAckSequenceRef.current,
+              lastSentSequence: heartbeatSequenceRef.current,
+            });
           }
           try {
             const sequence = ++heartbeatSequenceRef.current;
