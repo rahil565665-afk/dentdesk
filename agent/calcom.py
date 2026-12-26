@@ -23,6 +23,39 @@ class CalComError(RuntimeError):
 class CalComClient:
     BASE_URL = "https://api.cal.com/v2"
 
+    @staticmethod
+    def _safe_validation_fields(payload: Any) -> list[str]:
+        """Extract only known field paths from a Cal.com 400 body; never expose values/messages."""
+        allowed = {
+            "attendee", "name", "email", "phoneNumber", "timeZone", "start",
+            "eventTypeId", "eventTypeSlug", "username", "teamSlug",
+            "lengthInMinutes", "bookingFieldsResponses", "responses",
+        }
+        found: set[str] = set()
+
+        def visit(value: Any) -> None:
+            if isinstance(value, list):
+                for item in value:
+                    visit(item)
+                return
+            if not isinstance(value, dict):
+                return
+            for key in ("path", "field", "property"):
+                raw = value.get(key)
+                parts = raw if isinstance(raw, list) else raw.split(".") if isinstance(raw, str) else []
+                safe_parts = [
+                    str(part) for part in parts
+                    if isinstance(part, str) and str(part) in allowed
+                ]
+                if safe_parts:
+                    found.add(".".join(safe_parts))
+            for key in ("issues", "errors", "details", "validationErrors"):
+                if key in value:
+                    visit(value[key])
+
+        visit(payload)
+        return sorted(found)[:8]
+
     def __init__(
         self,
         *,
@@ -145,6 +178,28 @@ class CalComClient:
             ) from None
         elapsed_ms = round((time.perf_counter() - started) * 1000)
         if response.status_code >= 400:
+            if response.status_code == 400:
+                try:
+                    error_payload = response.json()
+                except ValueError:
+                    error_payload = None
+                fields = self._safe_validation_fields(error_payload)
+                logger.warning(
+                    "Cal.com request validation rejected (operation=%s fields=%s elapsed_ms=%d)",
+                    operation,
+                    ",".join(fields) if fields else "unavailable",
+                    elapsed_ms,
+                )
+                message = (
+                    "Cal.com requires additional or corrected booking fields: "
+                    + ", ".join(fields)
+                    + ". Nothing was booked. Collect the missing details and try again."
+                    if fields and operation == "calendar_request"
+                    else "Cal.com rejected the request parameters. Recheck the event type and requested date range."
+                    if operation == "availability"
+                    else "Cal.com rejected the booking details. Check required event-type fields and try again."
+                )
+                raise CalComError(message, code="calendar_validation_error")
             logger.warning(
                 "Cal.com returned an HTTP error (operation=%s status=%d elapsed_ms=%d)",
                 operation,
@@ -258,7 +313,10 @@ class CalComClient:
         start: datetime,
         time_zone: str,
         length_in_minutes: int | None = None,
+        phone_number: str | None = None,
     ) -> dict[str, Any]:
+        if phone_number is not None and not re.fullmatch(r"\+[1-9]\d{7,14}", phone_number.strip()):
+            raise CalComError("Callback number must include a valid international country code", code="calendar_attendee_phone_invalid")
         if length_in_minutes is not None and (
             isinstance(length_in_minutes, bool)
             or not isinstance(length_in_minutes, int)
@@ -266,10 +324,13 @@ class CalComClient:
             or length_in_minutes > 1440
         ):
             raise CalComError("Consultation length must be between 1 and 1440 minutes")
+        attendee = {"name": name, "email": email, "timeZone": time_zone, "language": "en"}
+        if phone_number:
+            attendee["phoneNumber"] = phone_number.strip()
         body = {
             **self._booking_body_event(),
             "start": start.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
-            "attendee": {"name": name, "email": email, "timeZone": time_zone, "language": "en"},
+            "attendee": attendee,
             **({"lengthInMinutes": length_in_minutes} if length_in_minutes is not None else {}),
         }
         payload = await self._request("POST", "/bookings", version="2026-02-25", json_body=body)
