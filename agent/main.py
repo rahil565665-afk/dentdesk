@@ -1947,22 +1947,6 @@ RECOVERED SESSION SAFETY (highest priority):
             safe_phase = phase if isinstance(phase, str) and phase in {
                 "idle", "connecting", "listening", "processing", "speaking", "error", "disconnected"
             } else "unknown"
-            provider = (
-                "gemini" if safe_code in {"llm_completion_timeout", "gemini_provider_error"}
-                else "cartesia" if safe_code == "cartesia_provider_error"
-                else "transport" if safe_code == "transport_error"
-                else "unknown"
-            )
-            event = record_diagnostic(
-                "client_runtime_error",
-                severity="error" if fatal else "warning",
-                code=safe_code,
-                provider=provider,
-                processor="BrowserVoiceClient",
-                fatal=fatal,
-                duration_ms=safe_elapsed_ms,
-                count=safe_pending_calls,
-            )
             session_logger.log(
                 logging.ERROR if fatal else logging.WARNING,
                 "Browser reported voice runtime error (session=%s code=%s fatal=%s mode=%s phase=%s smoke_step=%d pending_function_calls=%d elapsed_ms=%s)",
@@ -1975,25 +1959,9 @@ RECOVERED SESSION SAFETY (highest priority):
                 safe_pending_calls,
                 safe_elapsed_ms if safe_elapsed_ms is not None else "unknown",
             )
-            if event:
-                pending_events = diagnostic_journal.snapshot(clear=True)
-                if pending_events:
-                    try:
-                        # Flush the bounded journal before the client closes a fatal
-                        # session, so the root diagnostic survives an abrupt socket end.
-                        saved = await record_voice_diagnostics(pending_events)
-                        if not saved:
-                            diagnostic_journal.restore(pending_events)
-                            diagnostics_logger.error(
-                                "Immediate voice diagnostic persistence was not confirmed (event_count=%d)",
-                                len(pending_events),
-                            )
-                    except Exception as exc:
-                        diagnostic_journal.restore(pending_events)
-                        diagnostics_logger.error(
-                            "Immediate voice diagnostic persistence failed (exception_type=%s)",
-                            type(exc).__name__,
-                        )
+            # Durable per-firm persistence is performed by the authenticated
+            # same-origin HTTPS fallback; this event remains in Python logs for
+            # correlation with the active worker and its lifecycle.
             return
         if message.type == "repair.tool.diagnostic.ack":
             if text_only:
