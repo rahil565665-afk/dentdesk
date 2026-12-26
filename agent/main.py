@@ -240,6 +240,16 @@ def _voice_user_aggregator_params(mode: str = "native", *, text_only: bool = Fal
 
 
 
+def should_reuse_previous_availability_window(
+    *,
+    text_only: bool,
+    smoke_step: int,
+    previous_window: tuple[str, str] | None,
+) -> bool:
+    """Permit exact-window retry only for the explicit third read-only smoke step."""
+    return text_only is True and smoke_step == 3 and previous_window is not None
+
+
 def unverified_calendar_result(error_code: str, detail: Any = None) -> dict[str, Any]:
     """Normalize every failed availability attempt and explicitly invalidate stale results."""
     safe_detail = detail.strip()[:240] if isinstance(detail, str) else ""
@@ -931,10 +941,10 @@ async def _run_session(
                 # Smoke step 3 explicitly asks to repeat step 2. If Gemini
                 # reconstructs malformed optional bounds, retry the exact
                 # previously verified window with a fresh Cal.com request.
-                if not (
-                    text_only
-                    and session_diagnostics.get("smoke_step") == 3
-                    and last_successful_availability_window is not None
+                if not should_reuse_previous_availability_window(
+                    text_only=text_only,
+                    smoke_step=session_diagnostics.get("smoke_step", 0),
+                    previous_window=last_successful_availability_window,
                 ):
                     raise
                 previous_start, previous_end = last_successful_availability_window
