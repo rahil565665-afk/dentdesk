@@ -75,6 +75,7 @@ else:
         record_reschedule,
         update_appointment,
         update_browser_call_log,
+        record_voice_diagnostics,
     )
 
 DEFAULT_GEMINI_TEXT_MODEL = "gemini-3.5-flash-lite"
