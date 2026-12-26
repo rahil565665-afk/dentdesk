@@ -67,7 +67,10 @@ test('text-only receptionist mode authenticates the same session but requests no
   const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
   assert.match(source, /text_only/);
   assert.match(source, /start\(\{ textOnly: true \}\)/);
-  assert.match(source, /client\.sendText\(content,\s*\{\s*run_immediately:\s*true,\s*audio_response:\s*false/s);
+  assert.match(source, /client\.sendClientMessage\("repair\.text\.input",\s*\{\s*inputId:\s*crypto\.randomUUID\(\),\s*text:\s*content/s);
+  assert.match(source, /const inputId = crypto\.randomUUID\(\)/);
+  assert.match(source, /repair\.text\.input\.accepted/);
+  assert.doesNotMatch(source, /client\.sendText\(/);
   assert.match(source, /mediaManager:\s*selectedTextOnly\s*\?\s*createTextOnlyMediaManager\(\)\s*as never/);
   assert.match(source, /if \(selectedTextOnly\) \{\s*\/\/ The socket is open,[\s\S]*?voicePhaseRef\.current = 'connecting';\s*setStatus\('connecting'\);[\s\S]*?return;/);
   assert.match(source, /serverReadyRef\.current = true/);
