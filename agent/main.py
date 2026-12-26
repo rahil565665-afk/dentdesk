@@ -24,6 +24,7 @@ from pipecat.adapters.llm.schemas.direct_function import tool_options
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.frames.frames import ErrorFrame, InputAudioRawFrame, LLMContextFrame, LLMMessagesAppendFrame, LLMRunFrame, TTSSpeakFrame
+from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -101,44 +102,39 @@ class HumanResponsePacingProcessor(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
-class VoiceAudioIngressDiagnosticsProcessor(FrameProcessor):
-    """Observe audio counts and STT error frames without logging transcripts or PCM."""
+class VoiceAudioIngressObserver(BaseObserver):
+    """Count microphone frames out-of-band so instrumentation never enters the media chain."""
 
-    def __init__(self, metrics: VoiceAudioIngressMetrics, session_id: str):
-        super().__init__()
+    def __init__(self, metrics: VoiceAudioIngressMetrics):
+        super().__init__(observe_every_push=False)
         self._metrics = metrics
-        self._session_id = session_id
         self._logger = logging.getLogger("voice.stt")
 
-    async def process_frame(self, frame: Any, direction: FrameDirection):
-        await super().process_frame(frame, direction)
-        if direction == FrameDirection.DOWNSTREAM and isinstance(frame, InputAudioRawFrame):
-            self._metrics.record(frame)
-        elif isinstance(frame, ErrorFrame):
-            code = classify_voice_provider_error(getattr(frame, "error", ""))
-            fatal = getattr(frame, "fatal", False) is True
+    async def on_push_frame(self, data: FramePushed) -> None:
+        try:
+            if data.direction == FrameDirection.DOWNSTREAM and isinstance(data.frame, InputAudioRawFrame):
+                self._metrics.record(data.frame)
+        except Exception as exc:
+            # An observer failure must never turn a metrics issue into a pipeline error.
             self._logger.warning(
-                "Speech pipeline error (session=%s error_code=%s fatal=%s; %s)",
-                self._session_id,
-                code,
-                fatal,
-                self._metrics.snapshot(),
+                "Audio ingress observer failed (exception_type=%s)",
+                type(exc).__name__,
             )
-        await self.push_frame(frame, direction)
 
 
-
-class VoicePipelineDiagnosticsProcessor(FrameProcessor):
-    """Observe LLM-context dispatch without retaining or logging caller content."""
+class VoicePipelineDiagnosticsObserver(BaseObserver):
+    """Record LLM-context dispatch metadata without inserting a processor into the pipeline."""
 
     def __init__(self, record_event: Any):
-        super().__init__()
+        super().__init__(observe_every_push=False)
         self._record_event = record_event
+        self._logger = logging.getLogger("voice.diagnostics")
 
-    async def process_frame(self, frame: Any, direction: FrameDirection):
-        await super().process_frame(frame, direction)
-        if isinstance(frame, LLMContextFrame) and direction == FrameDirection.DOWNSTREAM:
-            context = getattr(frame, "context", None)
+    async def on_push_frame(self, data: FramePushed) -> None:
+        if data.direction != FrameDirection.DOWNSTREAM or not isinstance(data.frame, LLMContextFrame):
+            return
+        try:
+            context = getattr(data.frame, "context", None)
             messages = context.get_messages() if context and callable(getattr(context, "get_messages", None)) else []
             last_user = next(
                 (
@@ -156,7 +152,11 @@ class VoicePipelineDiagnosticsProcessor(FrameProcessor):
                 count=len(messages),
                 char_count=len(_message_text(user_content)),
             )
-        await self.push_frame(frame, direction)
+        except Exception as exc:
+            self._logger.warning(
+                "LLM dispatch observer failed (exception_type=%s)",
+                type(exc).__name__,
+            )
 
 
 def _opening_greeting(config: dict[str, Any]) -> str:
@@ -1523,16 +1523,16 @@ RECOVERED SESSION SAFETY (highest priority):
     )
     response_pacing = HumanResponsePacingProcessor()
     audio_ingress_metrics = VoiceAudioIngressMetrics()
-    audio_ingress = VoiceAudioIngressDiagnosticsProcessor(audio_ingress_metrics, session_id)
-    pipeline_diagnostics = VoicePipelineDiagnosticsProcessor(record_diagnostic)
-    # The text-only browser test sends RTVI send-text messages directly into
-    # the LLM context. It has no audio input/output, so do not start STT or TTS
-    # providers (which otherwise create unnecessary Cartesia connections and
-    # can time out despite there being no audio to process).
-    pipeline_processors = [transport.input(), audio_ingress]
+    audio_ingress_observer = VoiceAudioIngressObserver(audio_ingress_metrics)
+    pipeline_diagnostics_observer = VoicePipelineDiagnosticsObserver(record_diagnostic)
+    # Observability is attached to the worker as non-invasive observers. Do not
+    # insert diagnostics processors into the speech path: a monitoring failure
+    # must never make STT, TTS, or Gemini unusable.
+    # Text-only sessions have no audio input/output, so do not start STT or TTS.
+    pipeline_processors = [transport.input()]
     if not text_only:
         pipeline_processors.append(stt)
-    pipeline_processors.extend([user_aggregator, pipeline_diagnostics, response_pacing, llm])
+    pipeline_processors.extend([user_aggregator, response_pacing, llm])
     if not text_only:
         pipeline_processors.append(tts)
     pipeline_processors.extend([transport.output(), assistant_aggregator])
@@ -1541,7 +1541,11 @@ RECOVERED SESSION SAFETY (highest priority):
         session_logger.info(
             "Text-only pipeline excludes speech recognition and speech synthesis services"
         )
-    worker = PipelineWorker(pipeline, params=PipelineParams(enable_metrics=False, enable_usage_metrics=False))
+    worker = PipelineWorker(
+        pipeline,
+        observers=[audio_ingress_observer, pipeline_diagnostics_observer],
+        params=PipelineParams(enable_metrics=False, enable_usage_metrics=False),
+    )
     rtvi = worker.rtvi
     record_diagnostic("pipeline_ready", code="worker_pipeline_built", provider="gemini")
 
