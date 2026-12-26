@@ -525,6 +525,9 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('"type": "repair.text.mode.ready"', session)
         self.assertIn("get_open_consultation_slots", source)
         self.assertIn("repair.approval.response", session)
+        self.assertIn("schemas = schemas[:1]", session)
+        self.assertIn('if text_only', session)
+        self.assertIn('"registeredTools": (', session)
         self.assertIn('on_client_ready"', session)
         self.assertIn("repair.text.mode.ready", session)
 
