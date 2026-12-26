@@ -223,6 +223,34 @@ MAX_RESUMED_CONTEXT_MESSAGE_CHARS = 3_000
 MAX_RESUMED_CONTEXT_CHARS = 24_000
 
 
+def _safe_interrupted_assistant_question(raw_messages: Any) -> str | None:
+    """Return only a recent, non-transactional assistant question safe to repeat after audio loss."""
+    if not isinstance(raw_messages, list):
+        return None
+    for item in reversed(raw_messages[-MAX_RESUMED_CONTEXT_MESSAGES:]):
+        if not isinstance(item, dict) or item.get("role") != "assistant":
+            continue
+        content = item.get("content")
+        if not isinstance(content, str):
+            return None
+        question = re.sub(r"\\s+", " ", content).strip()
+        if not question or len(question) > 1_200 or not question.endswith("?"):
+            return None
+        # Never repeat text that claims an external operation has succeeded or
+        # asks the user to accept a pending approval that was not restored.
+        unsafe_claim = re.search(
+            r"\\b(?:successfully\\s+(?:booked|cancelled|canceled|rescheduled|submitted)|"
+            r"(?:appointment|consultation|booking|request)\\s+(?:has\\s+been|was|is)\\s+"
+            r"(?:booked|confirmed|cancelled|canceled|rescheduled|submitted|saved)|"
+            r"(?:i|we)\\s+(?:have|\\'ve|just)\\s+"
+            r"(?:booked|confirmed|cancelled|canceled|rescheduled|submitted|transferred))\\b",
+            question,
+            flags=re.IGNORECASE,
+        )
+        return None if unsafe_claim else question
+    return None
+
+
 def _restore_voice_context(context: LLMContext, raw_messages: Any) -> int:
     """Restore bounded caller/assistant text only; never accept client system prompts."""
     if not isinstance(raw_messages, list):
@@ -2366,6 +2394,19 @@ RECOVERED SESSION SAFETY (highest priority):
                 "type": "repair.session.resumed" if restored else "repair.session.resume.failed",
                 "messageCount": restored,
             })
+            replay_question = (
+                _safe_interrupted_assistant_question(data.get("messages"))
+                if restored and not text_only and data.get("repeatInterruptedAssistantSpeech") is True
+                else None
+            )
+            if replay_question:
+                session_logger.info(
+                    "Repeating interrupted assistant question after transport recovery (session=%s)",
+                    session_id,
+                )
+                await worker.queue_frames([
+                    TTSSpeakFrame("The connection briefly interrupted. I'll repeat my last question. " + replay_question)
+                ])
             session_logger.info(
                 "Browser conversation resume %s (%d messages; attempt=%d; elapsed_ms=%d)",
                 "accepted" if restored else "rejected",
