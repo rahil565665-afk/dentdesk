@@ -10,6 +10,14 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 _DAY_KEYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
+class AvailabilityWindowError(ValueError):
+    """Safe, stable classification for invalid caller-supplied calendar ranges."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 def _parse_clock(value: Any) -> time | None:
     if not isinstance(value, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", value):
         return None
@@ -95,13 +103,13 @@ def build_availability_window(
     end is inclusive of that local day; a date-only start on today begins now.
     """
     if now.tzinfo is None or now.utcoffset() is None:
-        raise ValueError("The availability reference time must include a timezone")
+        raise AvailabilityWindowError("availability_reference_time_invalid", "The availability reference time must include a timezone")
     if default_days < 1 or max_days < default_days:
-        raise ValueError("The availability window configuration is invalid")
+        raise AvailabilityWindowError("availability_configuration_invalid", "The availability window configuration is invalid")
     try:
         zone = ZoneInfo(time_zone)
     except (ZoneInfoNotFoundError, ValueError):
-        raise ValueError("Configured business timezone is not a valid IANA timezone") from None
+        raise AvailabilityWindowError("calendar_timezone_invalid", "Configured business timezone is not a valid IANA timezone") from None
 
     now_utc = now.astimezone(timezone.utc)
     local_now = now.astimezone(zone)
@@ -110,13 +118,13 @@ def build_availability_window(
         if value is None or (isinstance(value, str) and not value.strip()):
             return None
         if not isinstance(value, str):
-            raise ValueError(f"{label} must be an ISO-8601 date or datetime")
+            raise AvailabilityWindowError(f"{label}_type_invalid", f"{label} must be an ISO-8601 date or datetime")
         raw = value.strip()
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
             try:
                 parsed_date = datetime.fromisoformat(raw).date()
             except ValueError:
-                raise ValueError(f"{label} must be a valid calendar date") from None
+                raise AvailabilityWindowError(f"{label}_date_invalid", f"{label} must be a valid calendar date") from None
             parsed = datetime.combine(parsed_date, time.min, tzinfo=zone)
             if inclusive_date_end:
                 parsed += timedelta(days=1)
@@ -126,9 +134,11 @@ def build_availability_window(
         try:
             parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
         except ValueError:
-            raise ValueError(f"{label} must be an ISO-8601 date or datetime") from None
+            raise AvailabilityWindowError(f"{label}_format_invalid", f"{label} must be an ISO-8601 date or datetime") from None
+        # Gemini may repeat a firm-local time without an explicit UTC offset.
+        # The tenant's configured IANA timezone is authoritative in that case.
         if parsed.tzinfo is None or parsed.utcoffset() is None:
-            raise ValueError(f"{label} must include a timezone")
+            parsed = parsed.replace(tzinfo=zone)
         return parsed.astimezone(timezone.utc)
 
     start = parse_bound(start_value, "start") or now_utc
@@ -138,9 +148,9 @@ def build_availability_window(
         end = end.astimezone(timezone.utc)
 
     if start < now_utc:
-        raise ValueError("Requested availability range must start now or in the future")
+        raise AvailabilityWindowError("availability_start_in_past", "Requested availability range must start now or in the future")
     if end <= start or end - start > timedelta(days=max_days):
-        raise ValueError(f"Requested availability range must be positive and no longer than {max_days} days")
+        raise AvailabilityWindowError("availability_range_invalid", f"Requested availability range must be positive and no longer than {max_days} days")
     return start, end
 
 
