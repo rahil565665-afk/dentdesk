@@ -774,6 +774,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (!data || typeof data !== 'object') return;
             const message = data as {
               type?: unknown;
+              sequence?: unknown;
               messageCount?: unknown;
               callLogId?: unknown;
               approvalId?: unknown;
