@@ -250,7 +250,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("services=[cartesia_tts_service, cartesia_tts_fallback]", source)
         self.assertIn("on_tts_service_switched", source)
         self.assertIn("repair.tts.failover", source)
-        self.assertIn("Could you please repeat your last answer", source)
+        self.assertIn("Could you please repeat", source)
+        self.assertIn("your last answer so I can continue safely?", source)
         self.assertIn("Never replay the", source)
 
     def test_audio_ingress_watchdog_notifies_browser_when_microphone_frames_stop(self):
@@ -506,9 +507,9 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("await requireTenantRole(req, id)", api_source)
         self.assertIn("insertVoiceDiagnosticEvents(id, input.events)", api_source)
         self.assertIn("/api/tenants/\u0024{encodeURIComponent(tenant.id)}/voice-diagnostics", client_source)
-        self.assertIn('@tts.event_handler("on_connected")', source)
-        self.assertIn('@tts.event_handler("on_disconnected")', source)
-        self.assertIn('@tts.event_handler("on_connection_error")', source)
+        self.assertIn('@cartesia_tts_service.event_handler("on_connected")', source)
+        self.assertIn('@cartesia_tts_service.event_handler("on_disconnected")', source)
+        self.assertIn('@cartesia_tts_service.event_handler("on_connection_error")', source)
         self.assertIn('"stt_provider_error"', source)
         self.assertIn('"tts_provider_error"', source)
 
