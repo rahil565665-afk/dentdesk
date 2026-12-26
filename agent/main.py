@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import secrets
+import traceback
 from datetime import datetime, time, timedelta, timezone
 from email.utils import parseaddr
 from typing import Any
@@ -121,6 +122,37 @@ def _opening_greeting(config: dict[str, Any]) -> str:
             + greeting[first_sentence.end():].lstrip()
         )
     return f"{greeting} {identity}"
+
+
+
+MAX_RESUMED_CONTEXT_MESSAGES = 24
+MAX_RESUMED_CONTEXT_MESSAGE_CHARS = 3_000
+MAX_RESUMED_CONTEXT_CHARS = 24_000
+
+
+def _restore_voice_context(context: LLMContext, raw_messages: Any) -> int:
+    """Restore bounded caller/assistant text only; never accept client system prompts."""
+    if not isinstance(raw_messages, list):
+        return 0
+    restored = 0
+    remaining = MAX_RESUMED_CONTEXT_CHARS
+    for item in raw_messages[-MAX_RESUMED_CONTEXT_MESSAGES:]:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        if role not in {"user", "assistant"}:
+            continue
+        content = item.get("content")
+        if not isinstance(content, str):
+            continue
+        text = content.strip()
+        if not text or remaining <= 0:
+            continue
+        text = text[: min(MAX_RESUMED_CONTEXT_MESSAGE_CHARS, remaining)]
+        context.add_message({"role": role, "content": text})
+        restored += 1
+        remaining -= len(text)
+    return restored
 
 
 def _voice_user_aggregator_params() -> LLMUserAggregatorParams:
@@ -551,6 +583,7 @@ async def _run_session(
     mode: str,
     tenant_id: str,
     clinic: dict[str, Any],
+    resume_requested: bool = False,
 ) -> bool:
     """Run one tenant-scoped Pipecat pipeline with preloaded firm configuration."""
     credentials = clinic.get("provider_credentials", {})
@@ -1049,16 +1082,40 @@ async def _run_session(
     async def on_user_turn_stopped(_aggregator: Any, _strategy: Any, message: Any) -> None:
         # Empty turns are usually noise, speaker echo, or speech the STT could not decode.
         # Never run the LLM for an empty turn: it can replay the original greeting.
-        content = getattr(message, "content", None)
-        if isinstance(content, str) and content.strip():
+        content = message.get("content") if isinstance(message, dict) else getattr(message, "content", None)
+        if _message_text(content).strip():
             return
         logging.getLogger("voice.turns").warning(
             "User turn ended without a final transcript; waiting for another caller turn"
         )
-        await rtvi.send_server_message({"type": "repair.transcription.empty"})
+        try:
+            await rtvi.send_server_message({"type": "repair.transcription.empty"})
+        except (RuntimeError, OSError):
+            logging.getLogger("voice.turns").debug(
+                "Could not send empty-transcription notice because the browser disconnected"
+            )
 
     @rtvi.event_handler("on_client_message")
     async def on_client_message(processor: Any, message: Any) -> None:
+        data = message.data if isinstance(message.data, dict) else {}
+        if message.type == "repair.active.heartbeat":
+            await worker.rtvi.send_server_message({
+                "type": "repair.active.ack",
+                "at": data.get("at"),
+            })
+            return
+        if message.type == "repair.session.resume":
+            restored = _restore_voice_context(context, data.get("messages"))
+            await worker.rtvi.send_server_message({
+                "type": "repair.session.resumed" if restored else "repair.session.resume.failed",
+                "messageCount": restored,
+            })
+            logging.getLogger("voice.session").info(
+                "Browser conversation resume %s (%d messages)",
+                "accepted" if restored else "rejected",
+                restored,
+            )
+            return
         if message.type != "repair.approval.response" or not isinstance(message.data, dict):
             return
         accepted = gate.answer(message.data.get("approvalId"), message.data.get("approved"))
@@ -1072,6 +1129,11 @@ async def _run_session(
 
     @rtvi.event_handler("on_client_ready")
     async def on_client_ready(_rtvi: Any) -> None:
+        if resume_requested:
+            logging.getLogger("voice.session").info(
+                "RTVI client-ready received for resumed conversation; skipping opening greeting"
+            )
+            return
         # Do not ask Gemini to generate an opening turn. The previous persistent
         # developer message was serialized as a user message in every Google
         # request, repeatedly instructing the model to greet on every turn.
@@ -1128,6 +1190,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         return
     _active_voice_sessions += 1
     voice_mode, encrypted_connection = voice_claims
+    resume_requested = websocket.query_params.get("resume") == "1"
     tenant_cookie = f"counseldesk_tenant_{tenant_id}={encrypted_connection}"
     context_token = set_bridge_context(tenant_id, signing_secret, dashboard_origin, tenant_cookie)
     try:
@@ -1173,9 +1236,19 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 voice_mode,
                 tenant_id,
                 clinic_result,
+                resume_requested=resume_requested,
             )
-        except Exception:
-            # Never serialize provider exception text; it can contain request or account data.
+        except Exception as exc:
+            # Record enough to correlate a failed session without logging provider
+            # exception text, which can contain request/account data or credentials.
+            frames = traceback.extract_tb(exc.__traceback__)
+            location = frames[-1] if frames else None
+            logging.getLogger("voice.session").error(
+                "Voice session failed (%s) at %s:%s",
+                type(exc).__name__,
+                os.path.basename(location.filename) if location else "unknown",
+                location.lineno if location else 0,
+            )
             if voice_mode == "cartesia":
                 reason = "Cartesia speech services could not be started; verify the Cartesia key, voice ID, and account access"
             else:
