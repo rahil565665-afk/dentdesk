@@ -59,7 +59,7 @@ Run:
 
 ## Voice session and scheduling diagnostics
 
-The browser sends an application heartbeat every **5 seconds**. If no valid, in-order heartbeat acknowledgement arrives for **15 seconds**, the client treats the socket as half-open and starts bounded recovery. Up to **three** automatic resume attempts are allowed. A **30-second** assistant-response watchdog displays a waiting warning; it does not close the socket or mark the call complete. Stale or out-of-order heartbeat acknowledgements cannot reset the watchdog.
+The browser sends an application heartbeat every **5 seconds**. A missing acknowledgement must persist for **30 seconds**, and the caller/assistant activity stream must also be quiet for **20 seconds**, before the client initiates bounded recovery. This prevents a delayed control-message acknowledgement from interrupting a call while real speech or assistant output is still flowing. A genuine WebSocket disconnect is still recovered immediately. Up to **three** automatic resume attempts are allowed. A **30-second** assistant-response watchdog displays a waiting warning; it does not close the socket or mark the call complete. Stale or out-of-order heartbeat acknowledgements cannot reset the watchdog.
 
 Every accepted voice session receives a short random diagnostic session ID. Browser console events use these prefixes:
 
@@ -68,7 +68,7 @@ Every accepted voice session receives a short random diagnostic session ID. Brow
 - `[CounselDesk voice turns]`: caller speech lifecycle.
 - `[CounselDesk voice startup]`, `[CounselDesk voice devices]`, and `[CounselDesk voice audio]`: startup stages and browser media lifecycle.
 
-The server writes structured, privacy-safe events under `voice.session`, `voice.tools`, and `voice.calendar`. Use the session ID to correlate a browser diagnostic with server logs. The logs include stage, elapsed milliseconds, heartbeat/turn counters, tool name, tool-call ID, calendar HTTP status, error code, and slot count. They must not include caller transcripts, phone numbers, email addresses, tool arguments, provider response bodies, API keys, or connection cookies.
+The server writes structured, privacy-safe events under `voice.session`, `voice.tools`, and `voice.calendar`. Use the session ID to correlate a browser diagnostic with server logs. The logs include stage, elapsed milliseconds, heartbeat/turn counters, WebSocket peer/server close direction and close code, tool name, tool-call ID, calendar HTTP status, error code, provider slot count, parsed slot count, and counts rejected by past-time, requested-range, or firm-hours filters. The availability metrics report schema shape only and never log caller details, exact appointment contents, or provider response bodies. They must not include caller transcripts, phone numbers, email addresses, tool arguments, provider response bodies, API keys, or connection cookies.
 
 ### Open consultation slots
 
@@ -76,10 +76,20 @@ The LLM tool is named `open_consultation_slots`. It is the only source of live a
 
 The Cal.com request is bounded by a **9-second** provider deadline and the Pipecat tool handler has a **12-second** deadline as a final guard. The tool returns structured outcomes:
 
-- `ok=true`: real slots found (or an empty list) after checking Cal.com and firm working hours.
-- `ok=false`: availability could not be verified; a stable `errorCode` distinguishes not-configured, authentication, network, timeout, rate-limit, invalid-response, and internal failures.
+- `ok=true`: the connected provider returned no records for the requested range, or real slots were parsed and matched against firm working hours.
+- `ok=false`: availability could not be verified. This includes malformed slot records and cases where Cal.com reports openings but none can be reconciled with the firm's configured hours. A stable `errorCode` distinguishes not-configured, authentication, network, timeout, rate-limit, invalid-response, slot-schema mismatch, working-hours mismatch, and internal failures.
 
 An empty `availability` array is not a provider error. A failed check must never be described as proof that no appointments are available, and the assistant must offer staff follow-up rather than inventing times. Booking, rescheduling, and cancellation still require explicit browser approval and are not replayed during reconnect.
+
+
+## Offline text mock conversations
+
+Run the same availability orchestration used by the live `open_consultation_slots` tool against a deterministic fake Cal.com calendar:
+
+    cd agent
+    python mock_conversations.py
+
+The mock prints a text conversation covering a direct appointment request, a next-week date range, and a repeated calendar check. It uses no live provider credentials and does not call Gemini; the caller and model decisions are scripted, while the Cal.com response parser, time-window validation, business-hours filtering, and tool-result contract are real production code. CI also runs `test_availability.py` and `test_mock_conversations.py` to validate valid openings, empty results, malformed slot payloads, schedule mismatches, provider timeouts, and repeated next-week checks.
 
 ## Vercel duration limit
 
