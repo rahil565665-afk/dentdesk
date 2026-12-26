@@ -60,7 +60,7 @@ class VoiceRuntimeConfigTests(unittest.TestCase):
 
     def test_timeout_retry_budget_is_explicit(self):
         self.assertEqual(VOICE_LLM_RETRY_TIMEOUT_SECONDS, 5.0)
-        self.assertEqual(VOICE_LLM_STREAM_IDLE_TIMEOUT_SECONDS, 20.0)
+        self.assertEqual(VOICE_LLM_STREAM_IDLE_TIMEOUT_SECONDS, 8.0)
 
 
 if __name__ == "__main__":
