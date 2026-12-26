@@ -6,6 +6,7 @@ import {
   getVoiceConnectError,
   getVoiceErrorDetails,
   hasVoiceHeartbeatExpired,
+  isFreshVoiceHeartbeatAck,
   MAX_AUTOMATIC_VOICE_RECOVERIES,
   VOICE_HEARTBEAT_INTERVAL_MS,
   VOICE_HEARTBEAT_TIMEOUT_MS,
@@ -23,6 +24,14 @@ test('voice heartbeat checks run every five seconds and recover after fifteen se
 test('voice heartbeat rejects invalid timestamps as expired instead of waiting indefinitely', () => {
   assert.equal(hasVoiceHeartbeatExpired(Number.NaN, 10_000), true);
   assert.equal(hasVoiceHeartbeatExpired(10_000, Number.NaN), true);
+});
+
+test('heartbeat acknowledgements must be new and must match a sequence sent by this client', () => {
+  assert.equal(isFreshVoiceHeartbeatAck(4, 5, 5), true);
+  assert.equal(isFreshVoiceHeartbeatAck(4, 4, 5), false);
+  assert.equal(isFreshVoiceHeartbeatAck(4, 3, 5), false);
+  assert.equal(isFreshVoiceHeartbeatAck(4, 6, 5), false);
+  assert.equal(isFreshVoiceHeartbeatAck(4, Number.NaN, 5), false);
 });
 
 test('voice recovery is bounded but allows three automatic reconnect attempts', () => {
