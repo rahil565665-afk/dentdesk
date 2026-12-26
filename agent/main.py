@@ -759,8 +759,9 @@ async def _run_session(
             diagnostic["slotCount"] = slot_count
         if slot_metrics:
             for key in (
-                "date_bucket_count", "provider_slot_count", "parsed_slot_count",
-                "missing_start_count", "missing_end_count", "invalid_datetime_count",
+                "date_bucket_count", "invalid_date_bucket_count", "non_array_bucket_count",
+                "provider_slot_count", "parsed_slot_count",
+                "missing_start_count", "missing_end_count", "invalid_datetime_count", "non_object_slot_count",
                 "non_object_slot_count", "rejected_past_count", "rejected_range_count",
                 "rejected_working_hours_count", "enabled_working_days",
             ):
