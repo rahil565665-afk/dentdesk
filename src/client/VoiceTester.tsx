@@ -879,6 +879,18 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               transportLikeMessage: failure.retryable,
               at: new Date().toISOString(),
             });
+            if (selectedTextOnly && clientRef.current === client) {
+              try {
+                client.sendClientMessage("repair.client.runtime.error", {
+                  code: failure.code,
+                  fatal: failure.fatal,
+                  smokeStep: textSmokeRef.current.running ? textSmokeRef.current.step + 1 : 0,
+                  pendingFunctionCalls: pendingFunctionCallIdsRef.current.size,
+                });
+              } catch {
+                // The transport may already be closed. Never block safe error handling.
+              }
+            }
             setError(failure.message);
             if (failure.fatal && selectedTextOnly && textSmokeRef.current.running) {
               const smoke = textSmokeRef.current;
@@ -1070,7 +1082,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               } else {
                 advanceTextSmoke();
               }
-            } else {
+            } else if (!sessionFailed && voicePhaseRef.current !== 'error') {
               voicePhaseRef.current = 'listening';
               setStatus('listening');
             }
