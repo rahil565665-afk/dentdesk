@@ -96,7 +96,7 @@ class TextOnlyMockReceptionist:
         self.transcript.append(("caller", text))
         lowered = text.casefold()
         is_scheduling = bool(re.search(
-            r"\\b(?:book|booking|schedule|appointment|consultation|slots?|availability|calendar|re-?check)\\b",
+            r"\b(?:book|booking|schedule|appointment|consultation|slots?|availability|calendar|re-?check)\b",
             lowered,
         ))
         if not is_scheduling:
