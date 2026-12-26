@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import traceback
+from functools import wraps
 from datetime import datetime, time, timedelta, timezone
 from email.utils import parseaddr
 from typing import Any
@@ -23,7 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pipecat.adapters.llm.schemas.direct_function import tool_options
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
-from pipecat.frames.frames import ErrorFrame, InputAudioRawFrame, LLMContextFrame, LLMMessagesAppendFrame, LLMRunFrame, TTSSpeakFrame
+from pipecat.frames.frames import ErrorFrame, InputAudioRawFrame, LLMContextFrame, LLMTextFrame, LLMMessagesAppendFrame, LLMRunFrame, TTSSpeakFrame
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
@@ -82,14 +83,17 @@ else:
 DEFAULT_GEMINI_TEXT_MODEL = "gemini-3.5-flash-lite"
 VOICE_LLM_MAX_TOKENS = 512
 VOICE_LLM_RETRY_TIMEOUT_SECONDS = 5.0
-VOICE_LLM_STREAM_IDLE_TIMEOUT_SECONDS = 20.0
+# Fail a stalled streamed reply quickly; the session-level handler then performs
+# one guarded retry or speaks a deterministic fallback instead of leaving dead air.
+VOICE_LLM_STREAM_IDLE_TIMEOUT_SECONDS = 8.0
 VOICE_USER_TURN_STOP_TIMEOUT_SECONDS = 5.0
 CARTESIA_WATCHDOG_MIN_TIMEOUT_SECONDS = 3.5
 CARTESIA_TURN_END_TIMEOUT_MS = 2800
 CARTESIA_ENABLE_EAGER_END_OF_TURN = False
-# Cartesia commits a turn after its silence threshold; this adds a short,
-# consistent pause before Gemini answers so turns feel less abrupt.
-HUMAN_RESPONSE_PAUSE_SECONDS = 0.45
+# Keep only a tiny conversational cadence; longer fixed pauses compound model and
+# provider latency on every caller turn.
+HUMAN_RESPONSE_PAUSE_SECONDS = 0.15
+VOICE_LLM_RECOVERY_DELAY_SECONDS = 0.2
 
 
 class HumanResponsePacingProcessor(FrameProcessor):
@@ -125,13 +129,26 @@ class VoiceAudioIngressObserver(BaseObserver):
 class VoicePipelineDiagnosticsObserver(BaseObserver):
     """Record LLM-context dispatch metadata without inserting a processor into the pipeline."""
 
-    def __init__(self, record_event: Any):
+    def __init__(self, record_event: Any, on_llm_text: Any = None):
         super().__init__(observe_every_push=False)
         self._record_event = record_event
+        self._on_llm_text = on_llm_text
         self._logger = logging.getLogger("voice.diagnostics")
 
     async def on_push_frame(self, data: FramePushed) -> None:
-        if data.direction != FrameDirection.DOWNSTREAM or not isinstance(data.frame, LLMContextFrame):
+        if data.direction != FrameDirection.DOWNSTREAM:
+            return
+        if isinstance(data.frame, LLMTextFrame):
+            try:
+                if data.frame.text.strip() and callable(self._on_llm_text):
+                    self._on_llm_text()
+            except Exception as exc:
+                self._logger.warning(
+                    "LLM output observer failed (exception_type=%s)",
+                    type(exc).__name__,
+                )
+            return
+        if not isinstance(data.frame, LLMContextFrame):
             return
         try:
             context = getattr(data.frame, "context", None)
@@ -448,17 +465,62 @@ def _clean_email(value: Any) -> str:
     return email.lower()
 
 
-def _clean_phone(value: Any) -> str | None:
-    """Accept only E.164 callback numbers; never guess a country calling code."""
+def _clean_phone(value: Any, country: Any = None) -> str | None:
+    """Normalize E.164 or an explicitly identified US national number."""
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
     raw = _clean_text(value, "prospective_client_phone", max_len=40)
     normalized = re.sub(r"[\s().-]", "", raw)
-    if not re.fullmatch(r"\+[1-9]\d{7,14}", normalized):
-        raise ValueError(
-            "Please provide the callback number with its international country code (for example, +1 415 555 0123)."
-        )
-    return normalized
+    if re.fullmatch(r"\+[1-9]\d{7,14}", normalized):
+        return normalized
+
+    digits = re.sub(r"\D", "", raw)
+    country_name = country.strip().casefold() if isinstance(country, str) else ""
+    us_aliases = {
+        "america", "u.s.", "u.s.a.", "us", "usa",
+        "united states", "united states of america",
+    }
+    if country_name in us_aliases:
+        if len(digits) == 10 and re.fullmatch(r"[2-9]\d{2}[2-9]\d{6}", digits):
+            return f"+1{digits}"
+        if len(digits) == 11 and digits.startswith("1") and re.fullmatch(r"1[2-9]\d{2}[2-9]\d{6}", digits):
+            return f"+{digits}"
+
+    raise ValueError(
+        "Please confirm the full international callback number (for example, +1 415 555 0123)."
+    )
+
+
+def should_retry_voice_llm_error(
+    *,
+    provider: str,
+    error_code: str,
+    fatal: bool,
+    processor_usable: bool,
+    retry_count: int,
+    active_tools: int,
+    pending_approvals: int,
+    mutating_tool_used: bool,
+    assistant_response_started: bool,
+    session_closing: bool,
+) -> bool:
+    """Permit one bounded Gemini retry only before any write/action can be repeated."""
+    retryable_codes = {
+        "provider_error", "provider_network_error", "provider_timeout",
+        "provider_temporarily_unavailable", "llm_completion_timeout",
+    }
+    return (
+        provider == "gemini"
+        and error_code in retryable_codes
+        and not fatal
+        and processor_usable
+        and retry_count < 1
+        and active_tools == 0
+        and pending_approvals == 0
+        and not mutating_tool_used
+        and not assistant_response_started
+        and not session_closing
+    )
 
 
 def _clean_booking_uid(value: Any) -> str:
@@ -643,10 +705,15 @@ PRELIMINARY INTAKE FLOW:
    Do not call a consultation an "event".
 3. For a new enquiry, collect only the information needed for the immediate task, one item per
    assistant turn: caller's full name, safe callback number, email address, and requested time.
-   Callback phone numbers must include an explicitly confirmed international country calling code.
-   If the caller gives an unprefixed local number, ask which country issued the number; never infer
-   a country code from timezone, IP address, accent, or the law firm's location. Repeat the complete
-   international number for confirmation before using it in a booking.
+   Callback phone numbers must be normalized to E.164 before booking. If the caller gives an
+   unprefixed local number and has not identified the country, ask which country issued the number;
+   never infer a country code from timezone, IP address, accent, or the law firm's location.
+   Once the caller identifies the country, use only a calling code that is unambiguous from that
+   explicit answer. In particular, "America", "USA", "US", or "United States" plus a valid
+   ten-digit US number means +1 followed by those ten digits. Do not ask for the country or code
+   again after it has been answered. Read the full normalized number back and ask the caller to
+   confirm it before using it in a booking. If the country or number is ambiguous, ask one
+   clarification instead of guessing.
    Gather broad practice area, jurisdiction, prospective client and opposing-party names for
    conflict screening before inviting any narrative or representing that the firm can take the matter.
    If the caller is only booking an administrative consultation, do not derail the booking with a
@@ -810,6 +877,16 @@ async def _run_session(
     session_started_at = asyncio.get_running_loop().time()
     session_id = secrets.token_hex(8)
     session_diagnostics = {"heartbeats": 0, "resume_messages": 0, "disconnects": 0, "text_only": text_only, "smoke_step": 0}
+    llm_recovery_state = {
+        "turn": 0,
+        "retry_count": 0,
+        "retry_pending": False,
+        "active_tools": 0,
+        "mutating_tool_used": False,
+        "assistant_response_started": False,
+        "fallback_sent": False,
+        "closing": False,
+    }
     # Keep only the last verified date bounds (not returned slots) so the
     # explicit third smoke step can make a fresh provider request for the same range.
     last_successful_availability_window: tuple[str, str] | None = None
@@ -1176,7 +1253,7 @@ async def _run_session(
         try:
             name = _clean_text(params.arguments.get("prospective_client_name"), "prospective_client_name", max_len=120)
             email = _clean_email(params.arguments.get("prospective_client_email"))
-            phone = _clean_phone(params.arguments.get("prospective_client_phone"))
+            phone = _clean_phone(params.arguments.get("prospective_client_phone"), params.arguments.get("prospective_client_phone_country"))
             start = _aware_iso(params.arguments.get("start"), "start")
             zone_name = clinic.get("timezone") or "America/New_York"
             try:
@@ -1425,6 +1502,19 @@ async def _run_session(
             "message": "The caller confirmed they were finished; the browser will close after the goodbye audio completes.",
         })
 
+    def track_tool(handler: Any, *, mutating: bool = False) -> Any:
+        """Track in-flight and write-capable tools so a failed LLM turn is never replayed unsafely."""
+        @wraps(handler)
+        async def tracked(params: FunctionCallParams) -> None:
+            llm_recovery_state["active_tools"] += 1
+            if mutating:
+                llm_recovery_state["mutating_tool_used"] = True
+            try:
+                await handler(params)
+            finally:
+                llm_recovery_state["active_tools"] = max(0, llm_recovery_state["active_tools"] - 1)
+        return tracked
+
     schemas = [
         FunctionSchema(
             name="open_consultation_slots",
@@ -1445,7 +1535,7 @@ async def _run_session(
                 "end": {"type": "string", "description": "Optional ISO-8601 date or datetime for the end of a caller-specified range. A datetime without an offset is interpreted in the firm's configured timezone; date-only end dates are inclusive."},
             },
             required=[],
-            handler=open_consultation_slots,
+            handler=track_tool(open_consultation_slots),
         ),
         FunctionSchema(
             name="book_initial_consultation",
@@ -1453,34 +1543,35 @@ async def _run_session(
             properties={
                 "prospective_client_name": {"type": "string"},
                 "prospective_client_email": {"type": "string"},
-                "prospective_client_phone": {"type": "string", "description": "Optional E.164 callback number beginning with + and including its country code. Never guess a country code."},
+                "prospective_client_phone": {"type": "string", "description": "Optional callback number. Send E.164 with +; if caller explicitly stated United States/America and gave a valid 10-digit number, send the national digits and the country field so the server can normalize to +1."},
+                "prospective_client_phone_country": {"type": "string", "description": "Country explicitly stated by the caller for the callback number; include only when they have answered the country question."},
                 "start": {"type": "string", "description": "ISO-8601 consultation datetime with timezone."},
                 "time_zone": {"type": "string", "description": "IANA timezone."},
-            }, required=["prospective_client_name", "prospective_client_email", "start", "time_zone"], handler=create_booking,
+            }, required=["prospective_client_name", "prospective_client_email", "start", "time_zone"], handler=track_tool(create_booking, mutating=True),
         ),
         FunctionSchema(
             name="reschedule_consultation",
             description="Reschedule an existing consultation only after attendee identity matches and the browser user approves the exact change.",
             properties={"booking_uid": {"type": "string"}, "prospective_client_email": {"type": "string"}, "new_start": {"type": "string", "description": "ISO-8601 datetime with timezone."}},
-            required=["booking_uid", "prospective_client_email", "new_start"], handler=reschedule_booking,
+            required=["booking_uid", "prospective_client_email", "new_start"], handler=track_tool(reschedule_booking, mutating=True),
         ),
         FunctionSchema(
             name="cancel_consultation",
             description="Cancel an existing consultation only after attendee identity matches and the browser user approves the exact change.",
             properties={"booking_uid": {"type": "string"}, "prospective_client_email": {"type": "string"}, "reason": {"type": "string"}},
-            required=["booking_uid", "prospective_client_email", "reason"], handler=cancel_booking,
+            required=["booking_uid", "prospective_client_email", "reason"], handler=track_tool(cancel_booking, mutating=True),
         ),
         FunctionSchema(
             name="request_human_transfer",
             description="Ask a human law-firm intake coordinator to take over. This sends only a browser-test escalation event; it does not place a call.",
-            properties={"reason": {"type": "string"}}, required=["reason"], handler=request_human_transfer,
+            properties={"reason": {"type": "string"}}, required=["reason"], handler=track_tool(request_human_transfer, mutating=True),
         ),
         FunctionSchema(
             name="finish_call",
             description="End the browser test only after the caller has clearly said they need no further help and the assistant has already delivered a brief polite goodbye. Never use this immediately after booking or while the caller may still need assistance.",
             properties={},
             required=[],
-            handler=finish_call,
+            handler=track_tool(finish_call, mutating=True),
         ),
     ]
     if text_only:
@@ -1598,7 +1689,10 @@ RECOVERED SESSION SAFETY (highest priority):
     response_pacing = HumanResponsePacingProcessor()
     audio_ingress_metrics = VoiceAudioIngressMetrics()
     audio_ingress_observer = VoiceAudioIngressObserver(audio_ingress_metrics)
-    pipeline_diagnostics_observer = VoicePipelineDiagnosticsObserver(record_diagnostic)
+    pipeline_diagnostics_observer = VoicePipelineDiagnosticsObserver(
+        record_diagnostic,
+        on_llm_text=lambda: llm_recovery_state.__setitem__("assistant_response_started", True),
+    )
     # Observability is attached to the worker as non-invasive observers. Do not
     # insert diagnostics processors into the speech path: a monitoring failure
     # must never make STT, TTS, or Gemini unusable.
@@ -1621,7 +1715,135 @@ RECOVERED SESSION SAFETY (highest priority):
         params=PipelineParams(enable_metrics=False, enable_usage_metrics=False),
     )
     rtvi = worker.rtvi
+    turn_diagnostics = {"turn": 0, "inferences": 0, "assistant_responses": 0, "stt_updates": 0}
+    turn_logger = logging.getLogger("voice.turns")
     record_diagnostic("pipeline_ready", code="worker_pipeline_built", provider="gemini")
+
+    async def send_llm_fallback(error_code: str) -> None:
+        if llm_recovery_state["fallback_sent"] or llm_recovery_state["closing"] or gate.pending:
+            return
+        llm_recovery_state["fallback_sent"] = True
+        message = (
+            "I'm sorry, I had a brief technical issue. Please check the consultation status "
+            "shown on this screen before we take any further action."
+            if llm_recovery_state["mutating_tool_used"]
+            else "I'm sorry, I had a brief technical issue. I'm still here; could you please repeat your last answer?"
+        )
+        context.add_message({"role": "assistant", "content": message})
+        try:
+            await rtvi.send_server_message({
+                "type": "repair.llm.recovery",
+                "action": "fallback",
+                "code": error_code,
+                "message": message,
+            })
+        except (RuntimeError, OSError):
+            pass
+        if not text_only:
+            try:
+                await worker.queue_frames([TTSSpeakFrame(message)])
+            except Exception as exc:
+                session_logger.error(
+                    "Could not queue safe LLM recovery speech (session=%s exception_type=%s)",
+                    session_id,
+                    type(exc).__name__,
+                )
+        session_logger.warning(
+            "Gemini turn recovery fallback sent (session=%s caller_turn=%d code=%s action_was_mutating=%s)",
+            session_id,
+            llm_recovery_state["turn"],
+            error_code,
+            llm_recovery_state["mutating_tool_used"],
+        )
+
+    async def recover_gemini_turn(error_code: str, *, processor_usable: bool) -> None:
+        if (
+            llm_recovery_state["closing"]
+            or llm_recovery_state["retry_pending"]
+            or gate.pending
+            or llm_recovery_state["active_tools"] > 0
+        ):
+            return
+        can_retry = should_retry_voice_llm_error(
+            provider="gemini",
+            error_code=error_code,
+            fatal=False,
+            processor_usable=processor_usable,
+            retry_count=llm_recovery_state["retry_count"],
+            active_tools=llm_recovery_state["active_tools"],
+            pending_approvals=len(gate.pending),
+            mutating_tool_used=llm_recovery_state["mutating_tool_used"],
+            assistant_response_started=llm_recovery_state["assistant_response_started"],
+            session_closing=llm_recovery_state["closing"],
+        )
+        if can_retry and not llm_recovery_state["retry_pending"]:
+            retry_turn = llm_recovery_state["turn"]
+            llm_recovery_state["retry_count"] += 1
+            llm_recovery_state["retry_pending"] = True
+            try:
+                await rtvi.send_server_message({
+                    "type": "repair.llm.recovery",
+                    "action": "retry",
+                    "code": error_code,
+                    "message": "The assistant hit a temporary generation error and is retrying the current turn once.",
+                })
+            except (RuntimeError, OSError):
+                pass
+
+            async def retry_current_turn() -> None:
+                await asyncio.sleep(VOICE_LLM_RECOVERY_DELAY_SECONDS)
+                if (
+                    llm_recovery_state["closing"]
+                    or llm_recovery_state["turn"] != retry_turn
+                    or gate.pending
+                    or llm_recovery_state["active_tools"] > 0
+                    or llm_recovery_state["mutating_tool_used"]
+                ):
+                    llm_recovery_state["retry_pending"] = False
+                    if not llm_recovery_state["closing"] and not gate.pending:
+                        await send_llm_fallback(error_code)
+                    return
+                try:
+                    await worker.queue_frames([LLMContextFrame(context), LLMRunFrame()])
+                    session_logger.warning(
+                        "Retrying Gemini for caller turn (session=%s caller_turn=%d attempt=1 code=%s)",
+                        session_id,
+                        retry_turn,
+                        error_code,
+                    )
+                    # Keep retry_pending true until the second generation actually starts.
+                    # If neither a start event nor a result appears, fail closed with a
+                    # spoken fallback rather than allowing a duplicate retry.
+                    async def expire_unstarted_retry() -> None:
+                        await asyncio.sleep(5.0)
+                        if (
+                            llm_recovery_state["retry_pending"]
+                            and llm_recovery_state["turn"] == retry_turn
+                            and not llm_recovery_state["closing"]
+                        ):
+                            llm_recovery_state["retry_pending"] = False
+                            await send_llm_fallback(error_code)
+
+                    asyncio.create_task(expire_unstarted_retry())
+                except Exception as exc:
+                    llm_recovery_state["retry_pending"] = False
+                    session_logger.error(
+                        "Could not queue Gemini turn retry (session=%s exception_type=%s)",
+                        session_id,
+                        type(exc).__name__,
+                    )
+                    await send_llm_fallback(error_code)
+
+            asyncio.create_task(retry_current_turn())
+            return
+
+        if (
+            llm_recovery_state["turn"] > 0
+            and not llm_recovery_state["fallback_sent"]
+            and not gate.pending
+            and llm_recovery_state["active_tools"] == 0
+        ):
+            await send_llm_fallback(error_code)
 
     @worker.event_handler("on_pipeline_error")
     async def on_pipeline_error(_worker: Any, frame: ErrorFrame) -> None:
@@ -1663,6 +1885,8 @@ RECOVERED SESSION SAFETY (highest priority):
             })
         except (RuntimeError, OSError):
             pass
+        if provider == "gemini" and not fatal:
+            await recover_gemini_turn(error_code, processor_usable=processor_usable)
 
     @llm.event_handler("on_completion_timeout")
     async def on_llm_completion_timeout(_service: Any) -> None:
@@ -1683,9 +1907,8 @@ RECOVERED SESSION SAFETY (highest priority):
             })
         except (RuntimeError, OSError):
             pass
+        await recover_gemini_turn("llm_completion_timeout", processor_usable=True)
 
-    turn_diagnostics = {"turn": 0, "inferences": 0, "assistant_responses": 0, "stt_updates": 0}
-    turn_logger = logging.getLogger("voice.turns")
     stt_diagnostics: dict[str, Any] = {
         "provider": "disabled" if text_only else ("cartesia_ink" if mode == "cartesia" else "gemini"),
         "state": "not_required" if text_only else "connecting",
@@ -1851,6 +2074,12 @@ RECOVERED SESSION SAFETY (highest priority):
     async def on_user_turn_started(_aggregator: Any, _strategy: Any) -> None:
         turn_diagnostics["turn"] += 1
         turn_diagnostics["inferences"] = 0
+        llm_recovery_state["turn"] = turn_diagnostics["turn"]
+        llm_recovery_state["retry_count"] = 0
+        llm_recovery_state["retry_pending"] = False
+        llm_recovery_state["mutating_tool_used"] = False
+        llm_recovery_state["assistant_response_started"] = False
+        llm_recovery_state["fallback_sent"] = False
         turn_logger.info(
             "Caller turn %d started (session=%s stt_state=%s; %s)",
             turn_diagnostics["turn"],
@@ -1911,6 +2140,7 @@ RECOVERED SESSION SAFETY (highest priority):
     @assistant_aggregator.event_handler("on_assistant_turn_started")
     async def on_assistant_turn_started(_aggregator: Any) -> None:
         turn_diagnostics["assistant_responses"] += 1
+        llm_recovery_state["retry_pending"] = False
         record_diagnostic("assistant_response_started", code="assistant_turn_started", provider="gemini", count=turn_diagnostics["assistant_responses"])
         turn_logger.info(
             "Assistant response %d started after caller turn %d",
@@ -2001,6 +2231,27 @@ RECOVERED SESSION SAFETY (highest priority):
                         step,
                         safe_label,
                     )
+            return
+        if message.type == "repair.client.startup.metric":
+            stage = data.get("stage")
+            elapsed_ms = data.get("elapsedMs")
+            allowed_stages = {
+                "token_ready", "websocket_connect_started", "websocket_connected",
+                "bot_ready", "microphone_track_started", "first_assistant_speech",
+            }
+            if (
+                isinstance(stage, str)
+                and stage in allowed_stages
+                and isinstance(elapsed_ms, int)
+                and not isinstance(elapsed_ms, bool)
+                and 0 <= elapsed_ms <= 60_000
+            ):
+                session_logger.info(
+                    "Browser startup milestone (session=%s stage=%s elapsed_ms=%d)",
+                    session_id,
+                    stage,
+                    elapsed_ms,
+                )
             return
         if message.type == "repair.client.runtime.error":
             raw_code = data.get("code")
@@ -2190,6 +2441,7 @@ RECOVERED SESSION SAFETY (highest priority):
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(_transport: Any, _client: Any) -> None:
+        llm_recovery_state["closing"] = True
         session_diagnostics["disconnects"] += 1
         record_diagnostic(
             "websocket_disconnected",
@@ -2226,6 +2478,7 @@ RECOVERED SESSION SAFETY (highest priority):
         await runner.run()
         return True
     finally:
+        llm_recovery_state["closing"] = True
         record_diagnostic(
             "session_finished",
             code="runner_stopped",

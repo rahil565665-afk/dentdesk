@@ -19,7 +19,7 @@ from main import (
     resolve_text_smoke_availability_arguments,
     unverified_calendar_result, should_reuse_previous_availability_window,
 )
-from pipecat.frames.frames import InputAudioRawFrame
+from pipecat.frames.frames import InputAudioRawFrame, LLMTextFrame
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
@@ -66,7 +66,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("Current firm-local date and time:", prompt)
         self.assertIn("Never use an assumed or model training date", prompt)
         self.assertIn("Repeat the exact weekday and calendar date", prompt)
-        self.assertIn("international country calling code", prompt)
+        self.assertIn("Callback phone numbers must be normalized to E.164 before booking", prompt)
+        self.assertIn("Do not ask for the country or code", prompt)
         self.assertIn("never infer", prompt)
 
     def test_smoke_step_two_uses_server_default_and_step_three_repeats_step_two_window(self):
@@ -215,8 +216,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         )
 
     def test_human_response_pacing_is_a_short_nonzero_pause(self):
-        self.assertGreaterEqual(HUMAN_RESPONSE_PAUSE_SECONDS, 0.4)
-        self.assertLessEqual(HUMAN_RESPONSE_PAUSE_SECONDS, 0.6)
+        self.assertGreaterEqual(HUMAN_RESPONSE_PAUSE_SECONDS, 0.1)
+        self.assertLessEqual(HUMAN_RESPONSE_PAUSE_SECONDS, 0.2)
 
     def test_client_ready_speaks_one_tts_greeting_without_a_persistent_prompt_message(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
@@ -807,7 +808,56 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('"VOICE_DIAGNOSTIC %s"', source)
         self.assertIn('"llm_context_dispatched"', source)
         self.assertIn("self._record_event(", source)
+        self.assertIn("isinstance(data.frame, LLMTextFrame)", source)
+        self.assertIn('on_llm_text=lambda: llm_recovery_state.__setitem__("assistant_response_started", True)', session)
+        self.assertNotIn('llm_recovery_state["assistant_response_started"] = True', source.split('@assistant_aggregator.event_handler("on_assistant_turn_started")', 1)[1].split('@assistant_aggregator.event_handler("on_assistant_turn_stopped")', 1)[0])
         self.assertNotIn('diagnostics_logger.info("Caller transcript:', source)
+
+    def test_llm_text_observer_marks_real_generated_text_not_generation_start(self):
+        output_started = {"value": False}
+
+        def mark_output_started():
+            output_started["value"] = True
+
+        observer = VoicePipelineDiagnosticsObserver(lambda *_args, **_kwargs: None, mark_output_started)
+        self.assertIsInstance(observer, BaseObserver)
+        self.assertNotIsInstance(observer, FrameProcessor)
+
+        empty = LLMTextFrame(text="   ")
+        empty_pushed = FramePushed(
+            source=None,
+            destination=None,
+            frame=empty,
+            direction=FrameDirection.DOWNSTREAM,
+            timestamp=1,
+        )
+        asyncio.run(observer.on_push_frame(empty_pushed))
+        self.assertFalse(output_started["value"])
+
+        generated = LLMTextFrame(text="Hello, how can I help?")
+        generated_pushed = FramePushed(
+            source=None,
+            destination=None,
+            frame=generated,
+            direction=FrameDirection.DOWNSTREAM,
+            timestamp=2,
+        )
+        asyncio.run(observer.on_push_frame(generated_pushed))
+        self.assertTrue(output_started["value"])
+
+    def test_llm_text_observer_ignores_upstream_and_contains_callback_errors(self):
+        observer = VoicePipelineDiagnosticsObserver(
+            lambda *_args, **_kwargs: None,
+            lambda: (_ for _ in ()).throw(RuntimeError("synthetic observer failure")),
+        )
+        pushed = FramePushed(
+            source=None,
+            destination=None,
+            frame=LLMTextFrame(text="hello"),
+            direction=FrameDirection.UPSTREAM,
+            timestamp=1,
+        )
+        asyncio.run(observer.on_push_frame(pushed))
 
     def test_booking_tool_accepts_e164_callback_and_passes_verified_slot_to_calcom(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
@@ -818,7 +868,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
             'name="reschedule_consultation"', 1
         )[0]
         self.assertIn('"prospective_client_phone"', schemas)
-        self.assertIn('_clean_phone(params.arguments.get("prospective_client_phone"))', booking)
+        self.assertIn('_clean_phone(params.arguments.get("prospective_client_phone"), params.arguments.get("prospective_client_phone_country"))', booking)
+        self.assertIn('"prospective_client_phone_country"', schemas)
         self.assertIn('start=slot[0]', booking)
         self.assertIn('phone_number=phone', booking)
         self.assertIn('"attendeePhone": phone', booking)

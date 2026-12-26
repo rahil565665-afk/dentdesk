@@ -6,6 +6,9 @@ import { AudioLines, Check, CircleStop, Headphones, Mic, MicOff, Phone, ShieldAl
 import type { Company, VoiceStatus } from './types.js';
 import {
   buildVoiceResumeMessages,
+  getMicrophoneRecoveryDelayMs,
+  getVoiceTokenRefreshDelayMs,
+  VOICE_TOKEN_REFRESH_RETRY_MS,
   getVoiceAuthorizationError,
   getVoiceConnectError,
   getVoiceErrorDetails,
@@ -299,6 +302,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const voiceTokenRef = useRef<{ token: string; expiresAt: number } | null>(null);
   const voiceTokenPromiseRef = useRef<Promise<VoiceTokenResponse> | null>(null);
   const voiceWarmupPromiseRef = useRef<Promise<void> | null>(null);
+  const llmRetryInProgressRef = useRef(false);
 
   async function fetchVoiceToken(signal: AbortSignal): Promise<VoiceTokenResponse> {
     const startedAt = performance.now();
@@ -378,11 +382,11 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   useEffect(() => {
     const healthController = new AbortController();
     const tokenController = new AbortController();
+    let cancelled = false;
+    let refreshTimer: number | null = null;
     const timeout = window.setTimeout(() => healthController.abort(), 10_000);
-    // Warm both the Python WebSocket function and tenant-scoped authorization
-    // while the operator is viewing the voice test screen. Keep the warm-up
-    // promise so Start can avoid racing a cold health request against a second
-    // cold WebSocket invocation.
+    // Warm the Python worker while this screen is open; authorization is also
+    // refreshed before expiry so Start never waits on a stale three-minute token.
     const healthStartedAt = performance.now();
     const warmup = fetch('/api/voice', {
       method: 'GET',
@@ -399,9 +403,31 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       if (!response.ok) throw new Error(`Voice runtime warm-up failed (HTTP ${response.status})`);
     }).catch(() => {}).finally(() => window.clearTimeout(timeout));
     voiceWarmupPromiseRef.current = warmup;
-    // The short-lived token stays only in component memory and is reused only while valid.
-    void getVoiceToken(tokenController.signal).catch(() => {});
+
+    const scheduleRefresh = (delayMs: number) => {
+      if (cancelled) return;
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        void fetchVoiceToken(tokenController.signal)
+          .then(() => {
+            const expiresAt = voiceTokenRef.current?.expiresAt ?? Date.now() + 60_000;
+            scheduleRefresh(getVoiceTokenRefreshDelayMs(expiresAt));
+          })
+          .catch(() => scheduleRefresh(VOICE_TOKEN_REFRESH_RETRY_MS));
+      }, Math.max(1_000, delayMs));
+    };
+
+    // The short-lived token remains in memory only. Keep renewing it while the
+    // dashboard is open, 30 seconds before expiry, with a slow retry on errors.
+    void getVoiceToken(tokenController.signal).then(() => {
+      const expiresAt = voiceTokenRef.current?.expiresAt ?? Date.now() + 60_000;
+      scheduleRefresh(getVoiceTokenRefreshDelayMs(expiresAt));
+    }).catch(() => scheduleRefresh(VOICE_TOKEN_REFRESH_RETRY_MS));
+
     return () => {
+      cancelled = true;
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
       window.clearTimeout(timeout);
       healthController.abort();
       tokenController.abort();
@@ -667,6 +693,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     }
     startingRef.current = true;
     const runController = new AbortController();
+    let microphoneRecoveryAttempts = 0;
+    let microphoneRecoveryTimer: number | null = null;
     let intentionalEnd = false;
     let sessionFailed = false;
     let websocketConnectAttempted = false;
@@ -674,6 +702,25 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     try {
       const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id, resumeSession, selectedTextOnly);
       const startupStartedAt = performance.now();
+      const pendingStartupMetrics: Array<{ stage: string; elapsedMs: number }> = [];
+      let startupMetricTransportReady = false;
+      let clientForStartupMetrics: PipecatClient | null = null;
+      const recordStartupMetric = (stage: string) => {
+        const metric = { stage, elapsedMs: Math.max(0, Math.round(performance.now() - startupStartedAt)) };
+        console.info('[CounselDesk voice startup]', { ...metric, at: new Date().toISOString() });
+        if (startupMetricTransportReady && clientForStartupMetrics) {
+          clientForStartupMetrics.sendClientMessage('repair.client.startup.metric', metric);
+        } else {
+          pendingStartupMetrics.push(metric);
+        }
+      };
+      const flushStartupMetrics = () => {
+        if (!clientForStartupMetrics) return;
+        startupMetricTransportReady = true;
+        for (const metric of pendingStartupMetrics.splice(0)) {
+          clientForStartupMetrics.sendClientMessage('repair.client.startup.metric', metric);
+        }
+      };
       console.info('[CounselDesk voice startup]', { stage: 'start-requested', mode: selectedTextOnly ? 'text-only' : 'voice', at: new Date().toISOString() });
       const logStartup = (stage: string) => {
         console.info('[CounselDesk voice startup]', {
@@ -689,6 +736,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       // Create and initialize the media manager directly from the Start gesture.
       // This opens/resumes the browser AudioContext before network awaits, avoiding
       // autoplay policies that can otherwise leave incoming TTS silent.
+      let requestMicrophoneStart: (() => void) | null = null;
+      let scheduleMicrophoneRecovery: (() => void) | null = null;
       const client = new PipecatClient({
         transport: new WebSocketTransport({
           serializer: new ProtobufFrameSerializer(),
@@ -718,6 +767,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           onConnected: () => {
             transportConnectedRef.current = true;
             logStartup('websocket-connected');
+            recordStartupMetric('websocket_connected');
+            flushStartupMetrics();
             if (selectedTextOnly) {
               // The socket is open, but the assistant is not sendText-ready
               // until the RTVI bot-ready handshake completes.
@@ -730,14 +781,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             // WebSocket readiness and microphone readiness are distinct stages.
             if (!microphoneStartRequestedRef.current) {
               microphoneStartRequestedRef.current = true;
-              try {
-                client.enableMic(true);
-                console.info('[CounselDesk voice devices]', { event: 'microphone-enable-requested', elapsedMs: Math.round(performance.now() - startupStartedAt), at: new Date().toISOString() });
-              } catch (cause) {
-                const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
-                console.warn('[CounselDesk voice devices]', { event: 'microphone-enable-threw', errorName });
-                setMicrophoneIssue('The microphone could not be started. Check browser microphone permission and restart the test call.');
-              }
+              requestMicrophoneStart?.();
             }
           },
           onDisconnected: () => {
@@ -756,6 +800,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               lastVoiceActivityAgeMs: Math.max(0, Date.now() - lastVoiceActivityRef.current),
               at: new Date().toISOString(),
             });
+            if (microphoneRecoveryTimer !== null) window.clearTimeout(microphoneRecoveryTimer);
+            microphoneRecoveryTimer = null;
             if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
             heartbeatRef.current = null;
             if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
@@ -866,6 +912,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             recoveryAttemptsRef.current = 0;
             serverReadyRef.current = true;
             logStartup('bot-ready');
+            recordStartupMetric('bot_ready');
             const ready = selectedTextOnly || microphoneReadyRef.current;
             voicePhaseRef.current = ready ? 'listening' : 'connecting';
             setError('');
@@ -1037,7 +1084,11 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           onTrackStarted: (track, participant) => {
             if (!participant?.local || track.kind !== 'audio') return;
             microphoneReadyRef.current = true;
+            microphoneRecoveryAttempts = 0;
+            if (microphoneRecoveryTimer !== null) window.clearTimeout(microphoneRecoveryTimer);
+            microphoneRecoveryTimer = null;
             setMicrophoneIssue('');
+            recordStartupMetric('microphone_track_started');
             console.info('[CounselDesk voice devices]', { event: 'microphone-track-started', readyState: track.readyState, elapsedMs: Math.round(performance.now() - startupStartedAt), at: new Date().toISOString() });
             if (clientRef.current === client && voicePhaseRef.current === 'connecting' && !botSpeakingRef.current) {
               voicePhaseRef.current = 'listening';
@@ -1047,8 +1098,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           onTrackStopped: (track, participant) => {
             if (!participant?.local || track.kind !== 'audio') return;
             microphoneReadyRef.current = false;
-            if (clientRef.current === client) {
-              setMicrophoneIssue('The microphone input stopped. Check the selected input device; the receptionist connection remains active.');
+            if (clientRef.current === client && !runController.signal.aborted) {
+              setMicrophoneIssue('The microphone input stopped. Reconnecting the microphone input…');
+              scheduleMicrophoneRecovery?.();
               if (voicePhaseRef.current === 'listening') {
                 voicePhaseRef.current = 'connecting';
                 setStatus('connecting');
@@ -1072,6 +1124,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onBotLlmStarted: () => {
             lastVoiceActivityRef.current = Date.now();
+            // Generation-start is not a successful reply. Keep the retry flag
+            // until the first actual text/output frame arrives.
             logStartup('assistant-llm-started');
             if (selectedTextOnly) {
               appendTranscript({ role: 'assistant', text: '' });
@@ -1089,6 +1143,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onBotLlmText: (data) => {
             if (!data.text?.trim()) return;
+            llmRetryInProgressRef.current = false;
             if (!firstAssistantTextLogged) {
               firstAssistantTextLogged = true;
               logStartup('first-assistant-llm-text');
@@ -1125,6 +1180,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onBotLlmStopped: () => {
             if (!selectedTextOnly) return;
+            if (llmRetryInProgressRef.current) {
+              setTranscript((rows) => {
+                const last = rows[rows.length - 1];
+                return last?.role === 'assistant' && !last.text.trim() ? rows.slice(0, -1) : rows;
+              });
+              return;
+            }
             setTranscript((rows) => {
               const last = rows[rows.length - 1];
               return last?.role === 'assistant' && !last.text.trim() ? rows.slice(0, -1) : rows;
@@ -1165,6 +1227,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           onBotOutput: (data) => {
             lastVoiceActivityRef.current = Date.now();
             if (selectedTextOnly) return;
+            llmRetryInProgressRef.current = false;
             if (!data.text?.trim()) return;
             const segmentId = data.segment_id ?? null;
             const outputType = data.output_type ?? 'unknown';
@@ -1232,6 +1295,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (!firstAssistantSpeechLogged) {
               firstAssistantSpeechLogged = true;
               logStartup('first-assistant-speech');
+              recordStartupMetric('first_assistant_speech');
             }
             botSpeakingRef.current = true;
             callerInterruptingRef.current = false;
@@ -1263,6 +1327,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (rawMessageType !== 'repair.active.ack') lastVoiceActivityRef.current = Date.now();
             const message = data as {
               type?: unknown;
+              action?: unknown;
+              message?: unknown;
               sequence?: unknown;
               messageCount?: unknown;
               callLogId?: unknown;
@@ -1314,6 +1380,29 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               enabled_working_days?: unknown;
             };
 
+            if (message.type === 'repair.llm.recovery') {
+              const recoveryMessage = typeof message.message === 'string' ? message.message : '';
+              if (message.action === 'retry') {
+                llmRetryInProgressRef.current = true;
+                setError('The assistant encountered a temporary generation issue and is retrying this response.');
+                appendTranscript({ role: 'system', text: 'The assistant is retrying the current response.' });
+                if (textSmokeRef.current.running) {
+                  textSmokeRef.current.awaitingAssistantResponse = true;
+                }
+              } else if (message.action === 'fallback') {
+                llmRetryInProgressRef.current = false;
+                clearTurnResponseTimer();
+                if (recoveryMessage) {
+                  // In audio mode the spoken fallback will arrive through
+                  // onBotOutput; append directly only in text-only mode.
+                  if (selectedTextOnly) appendTranscript({ role: 'assistant', text: recoveryMessage });
+                  setError(recoveryMessage);
+                }
+                if (textSmokeRef.current.running) {
+                  stopTextSmoke('The assistant could not complete this call turn after a guarded retry. Review the transcript and run the scenario again.', true);
+                }
+              }
+            }
             if (message.type === 'repair.text.input.accepted') {
               console.info('[CounselDesk voice diagnostics]', {
                 event: 'text-input-accepted',
@@ -1611,10 +1700,52 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
         },
       });
+      clientForStartupMetrics = client;
       clientRef.current = client;
       setAudioClient(client);
       voicePhaseRef.current = 'connecting';
       setStatus('connecting');
+      llmRetryInProgressRef.current = false;
+
+      requestMicrophoneStart = () => {
+        if (runController.signal.aborted || clientRef.current !== client) return;
+        try {
+          const operation = client.enableMic(true);
+          console.info('[CounselDesk voice devices]', {
+            event: 'microphone-enable-requested',
+            attempt: microphoneRecoveryAttempts + 1,
+            elapsedMs: Math.round(performance.now() - startupStartedAt),
+            at: new Date().toISOString(),
+          });
+          void Promise.resolve(operation).catch((cause: unknown) => {
+            const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
+            console.warn('[CounselDesk voice devices]', { event: 'microphone-enable-rejected', errorName, attempt: microphoneRecoveryAttempts + 1 });
+            scheduleMicrophoneRecovery?.();
+          });
+        } catch (cause) {
+          const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
+          console.warn('[CounselDesk voice devices]', { event: 'microphone-enable-threw', errorName, attempt: microphoneRecoveryAttempts + 1 });
+          scheduleMicrophoneRecovery?.();
+        }
+      };
+      scheduleMicrophoneRecovery = () => {
+        if (microphoneRecoveryTimer !== null || runController.signal.aborted || clientRef.current !== client) return;
+        if (microphoneRecoveryAttempts >= 3) {
+          setMicrophoneIssue('The microphone could not be reconnected after three attempts. Check browser permission and the selected input device, then restart the call.');
+          return;
+        }
+        const delayMs = getMicrophoneRecoveryDelayMs(microphoneRecoveryAttempts);
+        if (delayMs === null) {
+          setMicrophoneIssue('The microphone could not be reconnected after three attempts. Check browser permission and the selected input device, then restart the call.');
+          return;
+        }
+        microphoneRecoveryAttempts += 1;
+        console.warn('[CounselDesk voice devices]', { event: 'microphone-recovery-scheduled', attempt: microphoneRecoveryAttempts, delayMs, at: new Date().toISOString() });
+        microphoneRecoveryTimer = window.setTimeout(() => {
+          microphoneRecoveryTimer = null;
+          requestMicrophoneStart?.();
+        }, delayMs);
+      };
 
       if (!selectedTextOnly) {
         // Unlock the browser player during the trusted click; text-only mode
@@ -1636,6 +1767,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       // asynchronously from onConnected after the transport is ready.
       const tokenData = await getVoiceToken(runController.signal);
       logStartup('voice-token-ready');
+      recordStartupMetric('token_ready');
       if (runController.signal.aborted || clientRef.current !== client || sessionFailed) {
         if (clientRef.current === client) clientRef.current = null;
         await client.disconnect().catch(() => {});
@@ -1643,6 +1775,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       }
       websocketConnectAttempted = true;
       logStartup('websocket-connect-started');
+      recordStartupMetric('websocket_connect_started');
       if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
       const maybeRollover = () => {
         rolloverTimerRef.current = null;

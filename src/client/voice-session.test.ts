@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   buildVoiceResumeMessages,
+  getMicrophoneRecoveryDelayMs,
+  getVoiceTokenRefreshDelayMs,
+  VOICE_TOKEN_REFRESH_BEFORE_EXPIRY_MS,
+  VOICE_TOKEN_REFRESH_RETRY_MS,
+  MICROPHONE_RECOVERY_DELAYS_MS,
   getVoiceAuthorizationError,
   getVoiceConnectError,
   getVoiceErrorDetails,
@@ -41,8 +46,25 @@ test('voice recovery is bounded but allows three automatic reconnect attempts', 
   assert.equal(MAX_AUTOMATIC_VOICE_RECOVERIES, 3);
 });
 
-test('a slow assistant response warns the caller without closing the voice session', () => {
-  assert.equal(VOICE_RESPONSE_WARNING_MS, 30_000);
+test('a slow assistant response warns before the old thirty-second dead-air window without closing the call', () => {
+  assert.equal(VOICE_RESPONSE_WARNING_MS, 12_000);
+});
+
+test('voice token refresh is scheduled thirty seconds before expiry with a minimum five-second delay', () => {
+  const now = 100_000;
+  assert.equal(VOICE_TOKEN_REFRESH_BEFORE_EXPIRY_MS, 30_000);
+  assert.equal(getVoiceTokenRefreshDelayMs(now + 180_000, now), 150_000);
+  assert.equal(getVoiceTokenRefreshDelayMs(now + 20_000, now), 5_000);
+  assert.equal(getVoiceTokenRefreshDelayMs(Number.NaN, now), VOICE_TOKEN_REFRESH_RETRY_MS);
+});
+
+test('microphone recovery uses bounded backoff and stops after three attempts', () => {
+  assert.deepEqual(MICROPHONE_RECOVERY_DELAYS_MS, [350, 800, 1_500]);
+  assert.equal(getMicrophoneRecoveryDelayMs(0), 350);
+  assert.equal(getMicrophoneRecoveryDelayMs(1), 800);
+  assert.equal(getMicrophoneRecoveryDelayMs(2), 1_500);
+  assert.equal(getMicrophoneRecoveryDelayMs(3), null);
+  assert.equal(getMicrophoneRecoveryDelayMs(-1), null);
 });
 
 test('graceful assistant goodbye does not report a transport failure', () => assert.equal(shouldReportUnexpectedDisconnect(true, false, false), false));

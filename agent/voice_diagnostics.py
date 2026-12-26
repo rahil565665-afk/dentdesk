@@ -14,6 +14,8 @@ def classify_voice_provider_error(error: Any) -> str:
         return "provider_auth_rejected"
     if any(marker in value for marker in ("429", "rate limit", "too many requests", "quota")):
         return "provider_rate_limited"
+    if any(marker in value for marker in ("503", "502", "504", "service unavailable", "overloaded", "temporarily unavailable")):
+        return "provider_temporarily_unavailable"
     if any(marker in value for marker in ("timeout", "timed out", "deadline exceeded")):
         return "provider_timeout"
     if any(marker in value for marker in ("handshake", "websocket", "connection reset", "connection closed", "econn", "network")):
