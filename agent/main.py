@@ -239,6 +239,26 @@ def _voice_user_aggregator_params(mode: str = "native", *, text_only: bool = Fal
     )
 
 
+
+def unverified_calendar_result(error_code: str, detail: Any = None) -> dict[str, Any]:
+    """Normalize every failed availability attempt and explicitly invalidate stale results."""
+    safe_detail = detail.strip()[:240] if isinstance(detail, str) else ""
+    message = (
+        "The most recent live calendar lookup was not verified. Treat every earlier availability "
+        "result in this conversation as stale. Do not repeat or claim any previously listed time "
+        "is currently available. Tell the caller that availability could not be rechecked and "
+        "offer to retry or have firm staff confirm it."
+    )
+    if safe_detail:
+        message += f" Diagnostic: {safe_detail}"
+    return {
+        "ok": False,
+        "verified": False,
+        "errorCode": error_code if re.fullmatch(r"[a-z0-9_]{1,64}", error_code) else "calendar_unverified",
+        "message": message,
+    }
+
+
 def _google_llm_settings(system_instruction: str) -> tuple[str, GoogleLLMService.Settings]:
     """Build low-latency Gemini settings while preserving explicit model overrides."""
     model = os.getenv("GEMINI_TEXT_MODEL", "").strip() or DEFAULT_GEMINI_TEXT_MODEL
@@ -923,7 +943,17 @@ async def _run_session(
                     error_code=error_code,
                     slot_metrics=slot_metrics,
                 )
-                await params.result_callback(availability_result)
+                record_diagnostic(
+                    "calendar_request_rejected",
+                    severity="error",
+                    code=error_code,
+                    provider="calcom",
+                    duration_ms=duration_ms,
+                )
+                await params.result_callback(unverified_calendar_result(
+                    error_code,
+                    availability_result.get("message"),
+                ))
                 return
             tool_logger.info(
                 "Calendar tool completed (session=%s tool_call_id=%s status=ok elapsed_ms=%d provider_slots=%d parsed_slots=%d rejected_by_hours=%d rejected_by_range=%d slot_count=%d)",
@@ -958,12 +988,17 @@ async def _run_session(
                 duration_ms=duration_ms,
                 error_code="calendar_timeout",
             )
-            await params.result_callback({
-                "ok": False,
-                "verified": False,
-                "errorCode": "calendar_timeout",
-                "message": "The connected calendar did not respond within nine seconds. Availability could not be verified. Offer a staff callback or ask to check another time; never guess or claim an appointment is available.",
-            })
+            record_diagnostic(
+                "calendar_request_rejected",
+                severity="error",
+                code="calendar_timeout",
+                provider="calcom",
+                duration_ms=duration_ms,
+            )
+            await params.result_callback(unverified_calendar_result(
+                "calendar_timeout",
+                "The connected calendar did not respond within nine seconds.",
+            ))
         except (ValueError, CalComError) as exc:
             duration_ms = round((asyncio.get_running_loop().time() - started) * 1000)
             error_code = (
@@ -993,18 +1028,10 @@ async def _run_session(
                 duration_ms=duration_ms,
                 error_code=error_code,
             )
-            await params.result_callback({
-                "ok": False,
-                "verified": False,
-                "errorCode": error_code,
-                "message": (
-                    "The most recent live calendar lookup failed and availability is NOT verified. "
-                    "Treat every earlier availability result in this conversation as stale. "
-                    "Do not repeat or claim any previously listed time is currently available. "
-                    "Tell the caller that the calendar could not be rechecked and offer to retry "
-                    "with a valid date range or have firm staff confirm availability."
-                ),
-            })
+            await params.result_callback(unverified_calendar_result(
+                error_code,
+                "The requested availability range could not be validated.",
+            ))
         except Exception as exc:
             # Never log tool arguments, caller details, or provider response bodies.
             duration_ms = round((asyncio.get_running_loop().time() - started) * 1000)
@@ -1021,11 +1048,10 @@ async def _run_session(
                 duration_ms=duration_ms,
                 error_code="calendar_internal_error",
             )
-            await params.result_callback({
-                "ok": False,
-                "errorCode": "calendar_internal_error",
-                "message": "The calendar check failed unexpectedly. Availability could not be verified; offer a staff callback rather than guessing.",
-            })
+            await params.result_callback(unverified_calendar_result(
+                "calendar_internal_error",
+                "The calendar check failed unexpectedly.",
+            ))
 
     async def create_booking(params: FunctionCallParams) -> None:
         try:
@@ -1284,7 +1310,11 @@ async def _run_session(
                 "Cal.com calendar, filtered by the firm's configured working hours. Call this "
                 "whenever the caller asks to see open appointment slots. If they did not specify "
                 "a date range, omit start and end to check the next seven calendar days in the "
-                "firm's timezone. Never invent or infer availability."
+                "firm's timezone. For a repeat request, repeat the exact previous date range; if "
+                "the previous lookup used the default window, omit both bounds again. A local "
+                "datetime without an offset is interpreted in the firm's configured timezone. "
+                "The newest tool result is authoritative: if ok is false, earlier results are stale. "
+                "Never invent or infer availability."
             ),
             properties={
                 "start": {"type": "string", "description": "Optional ISO-8601 date or datetime for the beginning of a caller-specified range. A datetime without an offset is interpreted in the firm's configured timezone."},
