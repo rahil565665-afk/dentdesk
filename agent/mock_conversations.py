@@ -8,6 +8,7 @@ the same functions used by the live Pipecat tool. No real provider credentials a
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -94,7 +95,10 @@ class TextOnlyMockReceptionist:
     ) -> str:
         self.transcript.append(("caller", text))
         lowered = text.casefold()
-        is_scheduling = any(term in lowered for term in ("appointment", "consultation", "open slot", "available time", "recheck", "re-check"))
+        is_scheduling = bool(re.search(
+            r"\\b(?:book|booking|schedule|appointment|consultation|slots?|availability|calendar|re-?check)\\b",
+            lowered,
+        ))
         if not is_scheduling:
             answer = "I can help with that. Are you looking to schedule a consultation?"
             self.transcript.append(("assistant", answer))
