@@ -1124,7 +1124,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onBotLlmStarted: () => {
             lastVoiceActivityRef.current = Date.now();
-            llmRetryInProgressRef.current = false;
+            // Generation-start is not a successful reply. Keep the retry flag
+            // until the first actual text/output frame arrives.
             logStartup('assistant-llm-started');
             if (selectedTextOnly) {
               appendTranscript({ role: 'assistant', text: '' });
@@ -1392,7 +1393,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 llmRetryInProgressRef.current = false;
                 clearTurnResponseTimer();
                 if (recoveryMessage) {
-                  appendTranscript({ role: 'assistant', text: recoveryMessage });
+                  // In audio mode the spoken fallback will arrive through
+                  // onBotOutput; append directly only in text-only mode.
+                  if (selectedTextOnly) appendTranscript({ role: 'assistant', text: recoveryMessage });
                   setError(recoveryMessage);
                 }
                 if (textSmokeRef.current.running) {
