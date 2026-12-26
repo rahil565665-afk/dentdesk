@@ -83,7 +83,9 @@ else:
 DEFAULT_GEMINI_TEXT_MODEL = "gemini-3.5-flash-lite"
 VOICE_LLM_MAX_TOKENS = 512
 VOICE_LLM_RETRY_TIMEOUT_SECONDS = 5.0
-VOICE_LLM_STREAM_IDLE_TIMEOUT_SECONDS = 20.0
+# Fail a stalled streamed reply quickly; the session-level handler then performs
+# one guarded retry or speaks a deterministic fallback instead of leaving dead air.
+VOICE_LLM_STREAM_IDLE_TIMEOUT_SECONDS = 8.0
 VOICE_USER_TURN_STOP_TIMEOUT_SECONDS = 5.0
 CARTESIA_WATCHDOG_MIN_TIMEOUT_SECONDS = 3.5
 CARTESIA_TURN_END_TIMEOUT_MS = 2800
@@ -1739,7 +1741,12 @@ RECOVERED SESSION SAFETY (highest priority):
         )
 
     async def recover_gemini_turn(error_code: str, *, processor_usable: bool) -> None:
-        if llm_recovery_state["closing"] or gate.pending or llm_recovery_state["active_tools"] > 0:
+        if (
+            llm_recovery_state["closing"]
+            or llm_recovery_state["retry_pending"]
+            or gate.pending
+            or llm_recovery_state["active_tools"] > 0
+        ):
             return
         can_retry = should_retry_voice_llm_error(
             provider="gemini",
