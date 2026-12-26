@@ -874,6 +874,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             console.warn('[CounselDesk voice transport]', {
               event: 'rtvi-error',
               kind: failure.kind,
+              code: failure.code,
               fatal: failure.fatal,
               transportLikeMessage: failure.retryable,
               at: new Date().toISOString(),
