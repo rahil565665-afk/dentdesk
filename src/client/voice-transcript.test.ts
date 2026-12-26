@@ -99,7 +99,7 @@ test('text-only smoke sequence checks direct booking intent and calendar availab
   assert.equal((smoke.match(/do not book anything/gi) ?? []).length, 2);
   assert.match(source, /toolRequired/);
   assert.match(source, /awaitingAssistantResponse/);
-  assert.match(source, /onLLMFunctionCallStarted/);
+  assert.match(source, /onLLMFunctionCallInProgress/);
   assert.match(source, /onLLMFunctionCallStopped/);
   assert.match(source, /Text-only smoke test passed/);
 });
