@@ -12,7 +12,7 @@ from loguru import logger as pipecat_logger
 
 from main import (
     APP, ApprovalGate, HUMAN_RESPONSE_PAUSE_SECONDS, _booking_status, _finish_call_is_authorized,
-    _opening_greeting, _legal_intake_prompt_context, _restore_voice_context, _tenant_signing_secret, _voice_claims_from_token,
+    _opening_greeting, _claim_client_ready, _legal_intake_prompt_context, _restore_voice_context, _tenant_signing_secret, _voice_claims_from_token,
     _voice_user_aggregator_params,
     _instrument_websocket_lifecycle,
     VoiceAudioIngressObserver, VoiceAudioIngressMetrics, VoicePipelineDiagnosticsObserver,
@@ -208,6 +208,12 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         )
         self.assertEqual(greeting.lower().count("thank you for calling"), 1)
 
+    def test_client_ready_initialization_is_idempotent(self):
+        state = {}
+        self.assertTrue(_claim_client_ready(state))
+        self.assertFalse(_claim_client_ready(state))
+        self.assertTrue(state["client_ready"])
+
     def test_opening_greeting_has_a_safe_default_when_firm_greeting_is_missing(self):
         greeting = _opening_greeting({"firm_name": "Northstar Legal Group", "greeting": ""})
         self.assertEqual(
@@ -224,12 +230,22 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         session = source.split('@rtvi.event_handler("on_client_ready")', 1)[1].split(
             '@transport.event_handler("on_client_connected")', 1
         )[0]
+        self.assertIn("if not _claim_client_ready(session_diagnostics):", session)
+        self.assertIn("Duplicate RTVI client-ready ignored", session)
         self.assertIn("greeting = _opening_greeting(clinic)", session)
         self.assertIn("if text_only:", session)
         self.assertIn('context.add_message({"role": "assistant", "content": greeting})', session)
         self.assertIn("TTSSpeakFrame(greeting)", session)
         self.assertEqual(session.count("TTSSpeakFrame("), 1)
         self.assertNotIn("LLMRunFrame()", session)
+
+    def test_audio_ingress_watchdog_notifies_browser_when_microphone_frames_stop(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        self.assertIn("AudioIngressWatchdog()", source)
+        self.assertIn('"type": "repair.audio.ingress.stalled"', source)
+        self.assertIn('"type": "repair.audio.ingress.restored"', source)
+        self.assertIn('stage == "microphone_track_started"', source)
+        self.assertIn("audio_ingress_watchdog_task = asyncio.create_task(watch_audio_ingress())", source)
 
     def test_websocket_is_accepted_only_after_rtvi_ready_handler_is_registered(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
