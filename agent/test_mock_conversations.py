@@ -29,7 +29,7 @@ class MockConversationTests(unittest.TestCase):
     def test_live_prompt_recognizes_direct_booking_intent_without_restarting_intake(self):
         prompt = _legal_intake_prompt_context(self.config)
         self.assertIn("A direct request to book an appointment", prompt)
-        self.assertIn("never ask whether it is a new or existing matter", prompt)
+        self.assertIn("Do not first ask whether it is a new or existing matter", prompt)
 
     def test_text_mock_direct_booking_then_next_week_and_recheck_returns_real_slots(self):
         receptionist = TextOnlyMockReceptionist(now=self.now)
