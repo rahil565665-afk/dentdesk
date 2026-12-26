@@ -46,6 +46,11 @@ function makeDb() {
           markers.delete(selectedId);
           return Promise.resolve({ error: null }).then(resolve, reject);
         }
+        if (inserted) {
+          const id = `marker-${++nextId}`;
+          markers.set(id, { id, ...inserted });
+          inserted = null;
+        }
         return Promise.resolve({ error: null }).then(resolve, reject);
       },
     };
@@ -109,7 +114,7 @@ test('safe suite checks Supabase, Gemini, Cartesia and Cal.com without creating 
   assert.equal(result.ok, true);
   assert.deepEqual(result.results.map((row) => row.status), ['passed', 'passed', 'passed', 'passed']);
   assert.equal(requested.some((url) => url.endsWith('/bookings')), false);
-  assert.equal(db.markers.size, 0);
+  assert.equal([...db.markers.values()].filter((row) => row.event_type === 'integration_test_run').length, 1);
 });
 
 test('booking round-trip records synthetic attendee then cancels Cal.com and marks the firm row cancelled', async () => {
@@ -157,7 +162,7 @@ test('booking round-trip records synthetic attendee then cancels Cal.com and mar
   assert.equal(createCall?.body?.eventTypeId, 123);
   const attendee = createCall?.body?.attendee as Record<string, unknown>;
   assert.equal(attendee?.phoneNumber, '+14155550123');
-  assert.equal(attendee?.email, 'counseldesk-integration-synthetic-test-booking-123@example.com' === attendee.email ? attendee.email : attendee.email);
+  assert.match(String(attendee?.email), /^counseldesk-integration-[0-9a-f-]+@example\\.com$/);
   assert.ok(cancelCall);
   assert.equal(persisted.length, 1);
   assert.equal(persisted[0]?.bookingUid, 'synthetic-test-booking-123');
