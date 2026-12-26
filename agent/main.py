@@ -24,7 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pipecat.adapters.llm.schemas.direct_function import tool_options
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
-from pipecat.frames.frames import ErrorFrame, InputAudioRawFrame, LLMContextFrame, LLMMessagesAppendFrame, LLMRunFrame, TTSSpeakFrame
+from pipecat.frames.frames import ErrorFrame, InputAudioRawFrame, LLMContextFrame, LLMTextFrame, LLMMessagesAppendFrame, LLMRunFrame, TTSSpeakFrame
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
@@ -129,13 +129,26 @@ class VoiceAudioIngressObserver(BaseObserver):
 class VoicePipelineDiagnosticsObserver(BaseObserver):
     """Record LLM-context dispatch metadata without inserting a processor into the pipeline."""
 
-    def __init__(self, record_event: Any):
+    def __init__(self, record_event: Any, on_llm_text: Any = None):
         super().__init__(observe_every_push=False)
         self._record_event = record_event
+        self._on_llm_text = on_llm_text
         self._logger = logging.getLogger("voice.diagnostics")
 
     async def on_push_frame(self, data: FramePushed) -> None:
-        if data.direction != FrameDirection.DOWNSTREAM or not isinstance(data.frame, LLMContextFrame):
+        if data.direction != FrameDirection.DOWNSTREAM:
+            return
+        if isinstance(data.frame, LLMTextFrame):
+            try:
+                if data.frame.text.strip() and callable(self._on_llm_text):
+                    self._on_llm_text()
+            except Exception as exc:
+                self._logger.warning(
+                    "LLM output observer failed (exception_type=%s)",
+                    type(exc).__name__,
+                )
+            return
+        if not isinstance(data.frame, LLMContextFrame):
             return
         try:
             context = getattr(data.frame, "context", None)
@@ -1676,7 +1689,10 @@ RECOVERED SESSION SAFETY (highest priority):
     response_pacing = HumanResponsePacingProcessor()
     audio_ingress_metrics = VoiceAudioIngressMetrics()
     audio_ingress_observer = VoiceAudioIngressObserver(audio_ingress_metrics)
-    pipeline_diagnostics_observer = VoicePipelineDiagnosticsObserver(record_diagnostic)
+    pipeline_diagnostics_observer = VoicePipelineDiagnosticsObserver(
+        record_diagnostic,
+        on_llm_text=lambda: llm_recovery_state.__setitem__("assistant_response_started", True),
+    )
     # Observability is attached to the worker as non-invasive observers. Do not
     # insert diagnostics processors into the speech path: a monitoring failure
     # must never make STT, TTS, or Gemini unusable.
@@ -2111,7 +2127,6 @@ RECOVERED SESSION SAFETY (highest priority):
     @assistant_aggregator.event_handler("on_assistant_turn_started")
     async def on_assistant_turn_started(_aggregator: Any) -> None:
         turn_diagnostics["assistant_responses"] += 1
-        llm_recovery_state["assistant_response_started"] = True
         record_diagnostic("assistant_response_started", code="assistant_turn_started", provider="gemini", count=turn_diagnostics["assistant_responses"])
         turn_logger.info(
             "Assistant response %d started after caller turn %d",
