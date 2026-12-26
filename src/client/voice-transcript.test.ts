@@ -174,3 +174,20 @@ test('a fatal runtime error cancels the active text smoke timeout immediately', 
   assert.ok(source.includes('if (smoke.timeout !== null) window.clearTimeout(smoke.timeout)'));
   assert.ok(source.includes('Smoke test stopped because the voice runtime reported a fatal session error.'));
 });
+
+
+test('manual messages and smoke restarts are blocked while a Pipecat function call is still running', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.ok(source.includes('pendingFunctionCallIdsRef.current.size > 0 || !content'));
+  assert.ok(source.includes('textSmokeRef.current.running || pendingFunctionCallIdsRef.current.size > 0'));
+  assert.ok(source.includes('disabled={!serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0'));
+  assert.ok(source.includes('if (pendingFunctionCallIdsRef.current.size > 0 || !smoke.awaitingAssistantResponse)'));
+});
+
+test('text-only fatal errors report a safe code to the active backend session', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.ok(source.includes('client.sendClientMessage("repair.client.runtime.error"'));
+  assert.ok(source.includes('code: failure.code'));
+  assert.ok(source.includes('pendingFunctionCalls: pendingFunctionCallIdsRef.current.size'));
+  assert.ok(source.includes('code: failure.code,'));
+});
