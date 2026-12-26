@@ -213,8 +213,13 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         open_slots_schema = schemas.split('name="open_consultation_slots"', 1)[1].split(
             'name="book_initial_consultation"', 1
         )[0]
-        self.assertIn("asyncio.wait_for", handler)
-        self.assertIn("timeout=9.0", handler)
+        self.assertIn("get_open_consultation_slots", handler)
+        self.assertIn("timeout_seconds=9.0", handler)
+        availability = Path(__file__).with_name("availability.py").read_text(encoding="utf-8")
+        self.assertIn("asyncio.wait_for", availability)
+        self.assertIn("timeout=timeout_seconds", availability)
+        self.assertIn("calendar_slot_schema_mismatch", availability)
+        self.assertIn("calendar_working_hours_mismatch", availability)
         self.assertIn('error_code="calendar_timeout"', handler)
         self.assertIn('error_code="calendar_internal_error"', handler)
         self.assertIn('"repair.tool.diagnostic"', source)
