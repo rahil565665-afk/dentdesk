@@ -192,6 +192,46 @@ def _google_llm_settings(system_instruction: str) -> tuple[str, GoogleLLMService
 
 
 APP = FastAPI(title="CounselDesk Legal Intake Assistant", docs_url=None, redoc_url=None)
+
+
+def _instrument_websocket_lifecycle(websocket: WebSocket) -> None:
+    """Log ASGI WebSocket close direction/code without exposing payloads or close reasons."""
+    started_at = asyncio.get_running_loop().time()
+    lifecycle_logger = logging.getLogger("voice.transport")
+    original_receive = websocket._receive
+    original_send = websocket._send
+
+    async def observed_receive() -> dict[str, Any]:
+        try:
+            message = await original_receive()
+        except Exception as exc:
+            lifecycle_logger.warning(
+                "WebSocket receive raised (exception_type=%s elapsed_ms=%d)",
+                type(exc).__name__,
+                round((asyncio.get_running_loop().time() - started_at) * 1000),
+            )
+            raise
+        if message.get("type") == "websocket.disconnect":
+            lifecycle_logger.warning(
+                "WebSocket peer disconnected (close_code=%s elapsed_ms=%d)",
+                message.get("code", "unavailable"),
+                round((asyncio.get_running_loop().time() - started_at) * 1000),
+            )
+        return message
+
+    async def observed_send(message: dict[str, Any]) -> None:
+        if message.get("type") == "websocket.close":
+            lifecycle_logger.warning(
+                "WebSocket server sent close (close_code=%s elapsed_ms=%d)",
+                message.get("code", "unavailable"),
+                round((asyncio.get_running_loop().time() - started_at) * 1000),
+            )
+        await original_send(message)
+
+    websocket._receive = observed_receive
+    websocket._send = observed_send
+
+
 logging.getLogger("uvicorn.access").disabled = True
 # Pipecat/Loguru DEBUG records include LLM history, synthesized text and serialized
 # RTVI frames. Those records can contain caller names, phone numbers, email addresses,
@@ -1459,6 +1499,7 @@ RECOVERED SESSION SAFETY (highest priority):
 @APP.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
     global _active_voice_sessions
+    _instrument_websocket_lifecycle(websocket)
     tenant_id = websocket.query_params.get("tenant_id", "").strip()
     token = websocket.query_params.get("token")
     if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", tenant_id, re.I):
