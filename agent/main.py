@@ -2514,8 +2514,11 @@ RECOVERED SESSION SAFETY (highest priority):
                         "ageMs": int(last_audio_age_ms),
                         "attempt": session_diagnostics["audio_ingress_stall_events"],
                     })
-                except (RuntimeError, OSError):
-                    session_logger.warning("Could not notify browser about stalled microphone audio ingress")
+                except Exception as exc:
+                    session_logger.warning(
+                        "Could not notify browser about stalled microphone audio ingress (exception_type=%s)",
+                        type(exc).__name__,
+                    )
             else:
                 record_diagnostic(
                     "audio_ingress_restored",
@@ -2525,8 +2528,11 @@ RECOVERED SESSION SAFETY (highest priority):
                 )
                 try:
                     await rtvi.send_server_message({"type": "repair.audio.ingress.restored"})
-                except (RuntimeError, OSError):
-                    session_logger.warning("Could not notify browser that microphone audio ingress recovered")
+                except Exception as exc:
+                    session_logger.warning(
+                        "Could not notify browser that microphone audio ingress recovered (exception_type=%s)",
+                        type(exc).__name__,
+                    )
 
     # At this point the WebSocket transport, pipeline, worker, and RTVI
     # handlers all exist. The browser cannot race its one-shot client-ready
