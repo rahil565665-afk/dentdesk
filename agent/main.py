@@ -157,7 +157,7 @@ def _restore_voice_context(context: LLMContext, raw_messages: Any) -> int:
     return len(newest_first)
 
 
-def _voice_user_aggregator_params(mode: str) -> LLMUserAggregatorParams:
+def _voice_user_aggregator_params(mode: str = "native") -> LLMUserAggregatorParams:
     """Use exactly one authoritative source for speech-turn boundaries.
 
     Cartesia Ink already detects and emits proposed caller start/end frames.
