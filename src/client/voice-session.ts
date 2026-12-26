@@ -165,3 +165,31 @@ export function getVoiceConnectError(value: unknown): string | null {
   if (!/\b1006\b|WEBSOCKET_ERROR/i.test(raw)) return null;
   return 'The voice server closed the WebSocket during connection setup. First confirm this firm’s Supabase schema is v3 in Provider connections, then reload the firm and retry. If it is already v3, verify the firm’s Supabase connection and the Vercel voice-runtime configuration.';
 }
+
+
+/**
+ * Queue client messages until the transport's connect() promise has resolved.
+ * A WebSocket's onConnected callback is earlier than Pipecat's send-ready state.
+ */
+export function createTransportReadyMessageQueue<T>(send: (message: T) => void): {
+  enqueue: (message: T) => void;
+  markReady: () => void;
+} {
+  let ready = false;
+  const pending: T[] = [];
+
+  return {
+    enqueue(message) {
+      if (!ready) {
+        pending.push(message);
+        return;
+      }
+      send(message);
+    },
+    markReady() {
+      if (ready) return;
+      ready = true;
+      for (const message of pending.splice(0)) send(message);
+    },
+  };
+}
