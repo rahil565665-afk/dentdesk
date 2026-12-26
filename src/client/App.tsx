@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Activity, CalendarDays, ChevronDown, ChevronRight, CircleHelp, Headphones, LayoutDashboard, LogOut, Mic2, Plus, Settings2, ShieldCheck, SlidersHorizontal, Scale, X } from 'lucide-react';
-import { api } from './api.js';
+import { api, type IntegrationTestRun } from './api.js';
 import * as React from 'react';
 import type { Company, IntegrationStatus, SessionUser } from './types.js';
 
@@ -320,6 +320,35 @@ function Integrations({ tenant }: { tenant: Company }) {
   const [saving, setSaving] = useState(false);
   const [upgradeToken, setUpgradeToken] = useState('');
   const [upgrading, setUpgrading] = useState(false);
+  const [integrationTestRun, setIntegrationTestRun] = useState<IntegrationTestRun | null>(null);
+  const [integrationTestRunning, setIntegrationTestRunning] = useState(false);
+
+  async function runIntegrationSuite(includeBookingTest: boolean) {
+    if (integrationTestRunning) return;
+    if (includeBookingTest && !window.confirm(
+      'Run a real Cal.com booking round-trip in this firm’s TEST calendar? This creates one synthetic consultation using example.com contact details, then cancels it immediately. Cal.com may still send provider notifications or trigger webhooks. Continue only when this firm is connected to a test calendar.',
+    )) return;
+    setIntegrationTestRunning(true);
+    setIntegrationTestRun(null);
+    setNotice('');
+    try {
+      const result = await api.runIntegrationTests(tenant.id, includeBookingTest);
+      setIntegrationTestRun(result);
+      if (result.cleanupRequired) {
+        setNotice('A test booking could not be confirmed as cancelled. Review its booking UID in the results and remove it from Cal.com.');
+      } else if (!result.ok) {
+        setNotice('One or more integration checks failed. Review the individual results below.');
+      } else {
+        setNotice(includeBookingTest
+          ? 'All requested checks passed, including the synthetic booking cancellation.'
+          : 'Safe provider checks completed. No calendar booking was created.');
+      }
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : 'The integration test run could not be completed.');
+    } finally {
+      setIntegrationTestRunning(false);
+    }
+  }
 
   async function refresh() {
     const nextSupabase = await api.supabaseStatus(tenant.id);
@@ -515,6 +544,38 @@ function Integrations({ tenant }: { tenant: Company }) {
         ? 'Upgrade the connected database or rotate its URL and secret key. You do not need to recreate the law firm or receptionist. Existing records stay in the firm’s Supabase project.'
         : providerInfo[provider].description}</p>
       {notice && <div className="integration-notice" role="status" aria-live="polite">{notice}</div>}
+
+      <section className="connection-rotation-section integration-test-lab">
+        <div className="eyebrow">AUTOMATED DIAGNOSTICS</div>
+        <h3>Integration test lab</h3>
+        <p>Run checks against this firm’s own saved connections. The safe suite verifies Supabase read/write, Gemini generation, Cartesia TTS plus Ink-2 speech recognition, and Cal.com availability. Provider keys stay on the server and are never returned to the browser.</p>
+        <div className="modal-actions integration-test-actions">
+          <button type="button" className="button primary" disabled={integrationTestRunning || saving || upgrading || tenant.connectionStatus === 'disconnected'} onClick={() => void runIntegrationSuite(false)}>
+            {integrationTestRunning ? 'Running provider checks…' : 'Run safe integration checks'}
+          </button>
+          <button type="button" className="button secondary" disabled={integrationTestRunning || saving || upgrading || tenant.connectionStatus === 'disconnected'} onClick={() => void runIntegrationSuite(true)}>
+            Run booking round-trip
+          </button>
+        </div>
+        <small>Provider checks use a few Gemini tokens and short Cartesia TTS/STT samples, which may consume provider credits. The booking round-trip uses synthetic test contact details; Cal.com may still send email or webhook notifications. The runner cancels the booking immediately and reports any cleanup failure.</small>
+        {integrationTestRun && <div className="readiness-list integration-test-results" aria-live="polite">
+          <div className="readiness-row">
+            <span className="provider-name">Test run {integrationTestRun.runId.slice(0, 8)}</span>
+            <span className={`readiness-state ${integrationTestRun.ok ? 'ok' : ''}`}>
+              <i />{integrationTestRun.ok ? 'Passed' : 'Needs attention'}
+            </span>
+          </div>
+          {integrationTestRun.results.map((result) => <div className="readiness-row" key={`${integrationTestRun.runId}-${result.id}`}>
+            <span className="provider-name">{result.label}<small>{result.message}</small></span>
+            <span className={`readiness-state ${result.status === 'passed' ? 'ok' : result.status === 'failed' ? 'failed' : ''}`}>
+              <i />{result.status === 'passed' ? 'Passed' : result.status === 'failed' ? 'Failed' : 'Skipped'}
+              <small>{result.durationMs} ms</small>
+            </span>
+          </div>)}
+          {integrationTestRun.cleanupRequired && <div className="alert error">A synthetic Cal.com booking may still be active. Use the booking UID or synthetic attendee email shown in the failed booking result to find and cancel it manually.</div>}
+        </div>}
+        {integrationTestRunning && <div className="login-progress" role="status" aria-live="polite">Checking the firm database and provider APIs. No real caller information is used.</div>}
+      </section>
 
       {provider === 'supabase' ? <>
         <div className="readiness-row">

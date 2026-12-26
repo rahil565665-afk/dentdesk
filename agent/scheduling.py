@@ -142,6 +142,11 @@ def build_availability_window(
         return parsed.astimezone(timezone.utc)
 
     start = parse_bound(start_value, "start") or now_utc
+    # A model may express today's broad availability window as local midnight
+    # instead of the date-only form. Clamp only same-local-day starts to now;
+    # never silently turn an explicitly earlier date into a future search.
+    if start < now_utc and start.astimezone(zone).date() == local_now.date():
+        start = now_utc
     end = parse_bound(end_value, "end", inclusive_date_end=True)
     if end is None:
         end = start.astimezone(zone) + timedelta(days=default_days)

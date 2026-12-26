@@ -152,6 +152,79 @@ class CalComAvailabilityTests(unittest.TestCase):
         self.assertEqual(captured["body"]["lengthInMinutes"], 45)
         self.assertEqual(result["uid"], "booking-123")
 
+    def test_create_booking_includes_optional_e164_callback_number(self):
+        captured = {}
+
+        async def fake_request(method, path, *, version, params=None, json_body=None):
+            captured.update(method=method, path=path, version=version, body=json_body)
+            return {"data": {
+                "uid": "booking-phone-123",
+                "status": "accepted",
+                "start": "2026-06-01T13:00:00Z",
+                "end": "2026-06-01T13:30:00Z",
+            }}
+
+        self.client._request = fake_request
+        asyncio.run(self.client.create_booking(
+            name="Client",
+            email="client@example.com",
+            phone_number="+14155550123",
+            start=datetime(2026, 6, 1, 13, tzinfo=timezone.utc),
+            time_zone="America/New_York",
+            length_in_minutes=30,
+        ))
+        self.assertEqual(captured["body"]["attendee"]["phoneNumber"], "+14155550123")
+
+    def test_create_booking_rejects_non_international_phone_without_calling_calcom(self):
+        async def fail_if_called(*args, **kwargs):
+            raise AssertionError("Invalid phone number must be rejected before calling Cal.com")
+
+        self.client._request = fail_if_called
+        with self.assertRaises(CalComError) as caught:
+            asyncio.run(self.client.create_booking(
+                name="Client",
+                email="client@example.com",
+                phone_number="4155550123",
+                start=datetime(2026, 6, 1, 13, tzinfo=timezone.utc),
+                time_zone="America/New_York",
+            ))
+        self.assertEqual(caught.exception.code, "calendar_attendee_phone_invalid")
+        self.assertNotIn("4155550123", str(caught.exception))
+
+    def test_http_400_exposes_only_safe_calcom_validation_field_paths(self):
+        class FakeResponse:
+            status_code = 400
+
+            def json(self):
+                return {
+                    "message": "private attendee phone +14155550123 failed validation",
+                    "issues": [{
+                        "path": ["attendee", "phoneNumber"],
+                        "message": "private value +14155550123 is invalid",
+                    }],
+                }
+
+        class FakeAsyncClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return False
+
+            async def request(self, *_args, **_kwargs):
+                return FakeResponse()
+
+        with patch("calcom.httpx.AsyncClient", lambda **_kwargs: FakeAsyncClient()):
+            with self.assertRaises(CalComError) as caught:
+                asyncio.run(self.client._request(
+                    "POST", "/bookings", version="2026-02-25",
+                    json_body={"attendee": {"phoneNumber": "+14155550123"}},
+                ))
+        self.assertEqual(caught.exception.code, "calendar_validation_error")
+        self.assertIn("attendee.phoneNumber", str(caught.exception))
+        self.assertNotIn("+14155550123", str(caught.exception))
+        self.assertNotIn("private attendee", str(caught.exception))
+
     def test_create_booking_rejects_invalid_duration_before_provider_request(self):
         async def fail_if_called(*args, **kwargs):
             raise AssertionError("Invalid duration must be rejected before calling Cal.com")

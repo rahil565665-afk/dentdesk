@@ -106,6 +106,24 @@ export interface UsageSummary {
   periodStart: string;
 }
 
+export interface IntegrationTestResult {
+  id: 'supabase' | 'gemini' | 'cartesia' | 'cartesia_stt' | 'calcom' | 'booking';
+  label: string;
+  status: 'passed' | 'failed' | 'skipped';
+  message: string;
+  durationMs: number;
+  details?: Record<string, string | number | boolean>;
+}
+
+export interface IntegrationTestRun {
+  runId: string;
+  startedAt: string;
+  finishedAt: string;
+  ok: boolean;
+  results: IntegrationTestResult[];
+  cleanupRequired: boolean;
+}
+
 export const api = {
   getSession: async () => request<{ authenticated: boolean; user: SessionUser | null }>('/api/session', {}, 20_000),
   login: async (passcode: string) => request<{ ok: boolean }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ passcode }) }, 20_000),
@@ -150,6 +168,11 @@ export const api = {
   disconnectSupabase: async (id: string) => request<{ ok: boolean; message: string }>(`/api/tenants/${encodeURIComponent(id)}/supabase`, { method: 'DELETE' }),
   integrations: async (id: string) => (await request<{ integrations: Record<string, IntegrationStatus> }>(`/api/tenants/${encodeURIComponent(id)}/integrations`)).integrations,
   updateIntegration: async (id: string, provider: string, values: Record<string, unknown>) => request<{ ok: boolean; provider: string; message: string }>(`/api/tenants/${encodeURIComponent(id)}/integrations`, { method: 'PUT', body: JSON.stringify({ provider, ...values }) }),
+  runIntegrationTests: async (id: string, includeBookingTest = false) => request<IntegrationTestRun>(
+    `/api/tenants/${encodeURIComponent(id)}/integration-tests`,
+    { method: 'POST', body: JSON.stringify({ includeBookingTest }) },
+    180_000,
+  ),
   deploymentStatus: async (id: string) => request<Record<string, unknown>>(`/api/tenants/${encodeURIComponent(id)}/deployment-status`),
   usage: async (id: string) => request<UsageSummary>(`/api/tenants/${encodeURIComponent(id)}/usage`),
   voiceDiagnostics: async (id: string, limit = 100) => request<{ events: Array<{ id: string; event_type: string; details: Record<string, unknown>; created_at: string }> }>(`/api/tenants/${encodeURIComponent(id)}/voice-diagnostics?limit=${Math.max(1, Math.min(200, Math.trunc(limit)))}`),

@@ -12,11 +12,16 @@ from loguru import logger as pipecat_logger
 
 from main import (
     APP, ApprovalGate, HUMAN_RESPONSE_PAUSE_SECONDS, _booking_status, _finish_call_is_authorized,
-    _opening_greeting, _restore_voice_context, _tenant_signing_secret, _voice_claims_from_token,
+    _opening_greeting, _legal_intake_prompt_context, _restore_voice_context, _tenant_signing_secret, _voice_claims_from_token,
     _voice_user_aggregator_params,
     _instrument_websocket_lifecycle,
+    VoiceAudioIngressObserver, VoiceAudioIngressMetrics, VoicePipelineDiagnosticsObserver,
+    resolve_text_smoke_availability_arguments,
     unverified_calendar_result, should_reuse_previous_availability_window,
 )
+from pipecat.frames.frames import InputAudioRawFrame
+from pipecat.observers.base_observer import BaseObserver, FramePushed
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 from supabase_config import (
     TenantConfigError,
@@ -34,6 +39,98 @@ TENANT_B = "00000000-0000-4000-8000-000000000002"
 
 class SharedVercelVoiceRuntimeTests(unittest.TestCase):
 
+
+    def test_receptionist_prompt_uses_current_firm_local_date_and_explicit_phone_country_code(self):
+        prompt = _legal_intake_prompt_context({
+            "tenant_id": TENANT_A,
+            "firm_name": "Northstar Legal Group",
+            "timezone": "America/New_York",
+        })
+        self.assertIn("Current firm-local date and time:", prompt)
+        self.assertIn("Never use an assumed or model training date", prompt)
+        self.assertIn("Repeat the exact weekday and calendar date", prompt)
+        self.assertIn("international country calling code", prompt)
+        self.assertIn("never infer", prompt)
+
+    def test_smoke_step_two_uses_server_default_and_step_three_repeats_step_two_window(self):
+        supplied = {"start": "2026-12-20T09:00:00-05:00", "end": "2026-12-22T17:00:00-05:00"}
+        self.assertEqual(
+            resolve_text_smoke_availability_arguments(
+                supplied,
+                text_only=True,
+                smoke_step=2,
+                previous_window=None,
+            ),
+            {},
+        )
+        self.assertEqual(
+            resolve_text_smoke_availability_arguments(
+                supplied,
+                text_only=True,
+                smoke_step=1,
+                previous_window=None,
+            ),
+            supplied,
+        )
+        self.assertEqual(
+            resolve_text_smoke_availability_arguments(
+                supplied,
+                text_only=False,
+                smoke_step=2,
+                previous_window=None,
+            ),
+            supplied,
+        )
+        previous = ("2026-12-28T14:00:00+00:00", "2027-01-04T14:00:00+00:00")
+        self.assertEqual(
+            resolve_text_smoke_availability_arguments(
+                supplied,
+                text_only=True,
+                smoke_step=3,
+                previous_window=previous,
+            ),
+            {"start": previous[0], "end": previous[1]},
+        )
+        with self.assertRaises(ValueError):
+            resolve_text_smoke_availability_arguments(
+                supplied,
+                text_only=True,
+                smoke_step=3,
+                previous_window=None,
+            )
+
+    def test_audio_ingress_metrics_are_observers_not_pipeline_processors(self):
+        metrics = VoiceAudioIngressMetrics()
+        observer = VoiceAudioIngressObserver(metrics)
+        self.assertIsInstance(observer, BaseObserver)
+        self.assertNotIsInstance(observer, FrameProcessor)
+        frame = InputAudioRawFrame(audio=b"\\x00\\x01\\x02\\x03", sample_rate=16000, num_channels=1)
+        pushed = FramePushed(
+            source=None,
+            destination=None,
+            frame=frame,
+            direction=FrameDirection.DOWNSTREAM,
+            timestamp=1,
+        )
+        asyncio.run(observer.on_push_frame(pushed))
+        self.assertEqual(metrics.frame_count, 1)
+        self.assertEqual(metrics.nonempty_frame_count, 1)
+
+    def test_audio_metrics_observer_failure_is_contained_and_never_propagated(self):
+        class BrokenMetrics:
+            def record(self, _frame):
+                raise RuntimeError("synthetic observer failure")
+
+        observer = VoiceAudioIngressObserver(BrokenMetrics())
+        frame = InputAudioRawFrame(audio=b"\\x00", sample_rate=16000, num_channels=1)
+        pushed = FramePushed(
+            source=None,
+            destination=None,
+            frame=frame,
+            direction=FrameDirection.DOWNSTREAM,
+            timestamp=1,
+        )
+        asyncio.run(observer.on_push_frame(pushed))
 
     def test_previous_window_retry_is_limited_to_the_explicit_third_text_only_smoke_step(self):
         previous = ("2026-12-28T05:00:00+00:00", "2027-01-04T05:00:00+00:00")
@@ -612,7 +709,10 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("voice_claims = _voice_claims_from_token(token, tenant_id)", endpoint)
         self.assertIn("audio_in_enabled=not text_only", session)
         self.assertIn("audio_out_enabled=not text_only", session)
-        self.assertIn("pipeline_processors = [transport.input(), audio_ingress]", session)
+        self.assertIn("pipeline_processors = [transport.input()]", session)
+        self.assertIn("observers=[audio_ingress_observer, pipeline_diagnostics_observer]", session)
+        self.assertNotIn("VoiceAudioIngressDiagnosticsProcessor", source)
+        self.assertNotIn("VoicePipelineDiagnosticsProcessor", source)
         self.assertIn("if not text_only:", session)
         self.assertIn("pipeline_processors.append(stt)", session)
         self.assertIn("pipeline_processors.append(tts)", session)
@@ -641,14 +741,16 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('@stt.event_handler("on_turn_update")', session)
         self.assertIn('@stt.event_handler("on_turn_end")', session)
         self.assertIn("audio_ingress_metrics.snapshot()", session)
-        self.assertIn("class VoiceAudioIngressDiagnosticsProcessor", source)
-        processor = source.split("class VoiceAudioIngressDiagnosticsProcessor", 1)[1].split(
-            "\n\ndef _opening_greeting",
-            1,
+        self.assertIn("class VoiceAudioIngressObserver(BaseObserver)", source)
+        observer = source.split("class VoiceAudioIngressObserver", 1)[1].split(
+            "class VoicePipelineDiagnosticsObserver", 1
         )[0]
-        self.assertIn("classify_voice_provider_error", processor)
-        self.assertNotIn("frame.audio.decode", processor)
-        self.assertNotIn("transcript,", processor)
+        self.assertIn("async def on_push_frame", observer)
+        self.assertIn("isinstance(data.frame, InputAudioRawFrame)", observer)
+        self.assertIn("except Exception as exc", observer)
+        self.assertNotIn("frame.audio.decode", observer)
+        self.assertNotIn("transcript,", observer)
+        self.assertNotIn("VoiceAudioIngressDiagnosticsProcessor", source)
 
 
     def test_text_only_caller_input_is_queued_as_a_real_user_context_frame(self):
@@ -677,7 +779,11 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         )[0]
         self.assertIn('@worker.event_handler("on_pipeline_error")', session)
         self.assertIn('@llm.event_handler("on_completion_timeout")', session)
-        self.assertIn("VoicePipelineDiagnosticsProcessor", source)
+        self.assertIn("VoicePipelineDiagnosticsObserver(BaseObserver)", source)
+        self.assertIn("VoiceAudioIngressObserver(BaseObserver)", source)
+        self.assertIn("observers=[audio_ingress_observer, pipeline_diagnostics_observer]", session)
+        self.assertNotIn("VoicePipelineDiagnosticsProcessor", source)
+        self.assertNotIn("VoiceAudioIngressDiagnosticsProcessor", source)
         self.assertIn("remaining_events = diagnostic_journal.snapshot(clear=True)", session)
         self.assertIn("await record_voice_diagnostics(remaining_events)", session)
         self.assertIn("if remaining_events:", session)
@@ -685,6 +791,21 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('"llm_context_dispatched"', source)
         self.assertIn("self._record_event(", source)
         self.assertNotIn('diagnostics_logger.info("Caller transcript:', source)
+
+    def test_booking_tool_accepts_e164_callback_and_passes_verified_slot_to_calcom(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        booking = source.split("async def create_booking(params: FunctionCallParams)", 1)[1].split(
+            "async def reschedule_booking", 1
+        )[0]
+        schemas = source.split('name="book_initial_consultation"', 1)[1].split(
+            'name="reschedule_consultation"', 1
+        )[0]
+        self.assertIn('"prospective_client_phone"', schemas)
+        self.assertIn('_clean_phone(params.arguments.get("prospective_client_phone"))', booking)
+        self.assertIn('start=slot[0]', booking)
+        self.assertIn('phone_number=phone', booking)
+        self.assertIn('"attendeePhone": phone', booking)
+        self.assertIn('re.fullmatch(r"\\+[1-9]\\d{7,14}"', source)
 
     def test_empty_speech_recognition_turn_prompts_the_caller_to_repeat_without_closing_session(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
