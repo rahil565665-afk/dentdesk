@@ -83,7 +83,8 @@ test('resume history is limited to the latest 24 messages and 3000 chars per mes
     Array.from({ length: 30 }, (_, index) => ({ role: 'user', text: `turn-${index}-${'x'.repeat(4_000)}` })),
   );
   assert.equal(result.length, 24);
-  assert.match(result[0].content, /^turn-6-/);
+  assert.match(result[0].content, /^turn-22-/);
+  assert.match(result[result.length - 1].content, /^turn-29-/);
   assert.equal(result[0].content.length, 3_000);
   assert.equal(result.reduce((sum, item) => sum + item.content.length, 0) <= 24_000, true);
 });
