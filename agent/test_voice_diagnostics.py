@@ -113,6 +113,38 @@ class VoiceDiagnosticsTests(unittest.TestCase):
         self.assertNotIn("end", event)
         self.assertNotIn("arguments", event)
 
+    def test_client_and_provider_lifecycle_diagnostics_are_allowlisted_and_drainable(self):
+        journal = VoiceDiagnosticJournal("0123456789abcdef")
+        client = journal.record(
+            "client_runtime_error",
+            severity="error",
+            code="cartesia_provider_error",
+            provider="cartesia",
+            processor="BrowserVoiceClient",
+            fatal=True,
+            duration_ms=61_000,
+            count=2,
+            mode="cartesia",
+            text_only=False,
+        )
+        tts = journal.record(
+            "tts_provider_disconnected",
+            severity="warning",
+            code="tts_disconnected",
+            provider="cartesia",
+            mode="cartesia",
+            text_only=False,
+        )
+        self.assertIsNotNone(client)
+        self.assertIsNotNone(tts)
+        self.assertEqual(client["stage"], "client_runtime_error")
+        self.assertEqual(client["durationMs"], 61_000)
+        self.assertEqual(client["count"], 2)
+        self.assertNotIn("transcript", client)
+        drained = journal.snapshot(clear=True)
+        self.assertEqual(len(drained), 2)
+        self.assertEqual(journal.snapshot(), [])
+
     def test_diagnostic_journal_clamps_metadata_and_rejects_unknown_fields(self):
         journal = VoiceDiagnosticJournal("abcdef0123456789")
         event = journal.record(
