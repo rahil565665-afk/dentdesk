@@ -572,7 +572,7 @@ function Integrations({ tenant }: { tenant: Company }) {
               <small>{result.durationMs} ms</small>
             </span>
           </div>)}
-          {integrationTestRun.cleanupRequired && <div className="alert error">A synthetic Cal.com booking may still be active. Use the booking UID in the failed booking result to cancel it manually.</div>}
+          {integrationTestRun.cleanupRequired && <div className="alert error">A synthetic Cal.com booking may still be active. Use the booking UID or synthetic attendee email shown in the failed booking result to find and cancel it manually.</div>}
         </div>}
         {integrationTestRunning && <div className="login-progress" role="status" aria-live="polite">Checking the firm database and provider APIs. No real caller information is used.</div>}
       </section>
