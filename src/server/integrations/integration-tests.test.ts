@@ -128,7 +128,7 @@ function slotPayload() {
 test('safe suite checks Supabase, Gemini, Cartesia and Cal.com without creating a booking', async () => {
   const db = makeDb();
   const requested: string[] = [];
-  let sttProtocol: { url: string; headers: Record<string, string>; stats: { audioBytes: number; chunks: number } } | null = null;
+  const sttProtocol: { value?: { url: string; headers: Record<string, string>; stats: { audioBytes: number; chunks: number } } } = {};
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = String(input);
     requested.push(url);
@@ -153,7 +153,7 @@ test('safe suite checks Supabase, Gemini, Cartesia and Cal.com without creating 
     fetchImpl,
     now: () => new Date('2026-12-26T12:00:00.000Z'),
     sttWebSocketFactory: fakeCartesiaSttSocketFactory((url, options, stats) => {
-      sttProtocol = { url, headers: options.headers, stats };
+      sttProtocol.value = { url, headers: options.headers, stats };
     }),
   });
 
@@ -162,14 +162,15 @@ test('safe suite checks Supabase, Gemini, Cartesia and Cal.com without creating 
   assert.equal(result.results.find((row) => row.id === 'cartesia_stt')?.status, 'passed');
   assert.equal(requested.some((url) => url.endsWith('/bookings')), false);
   assert.equal([...db.markers.values()].filter((row) => row.event_type === 'integration_test_run').length, 1);
-  assert.ok(sttProtocol);
-  assert.match(sttProtocol.url, /\/stt\/turns\/websocket\?/);
-  assert.match(sttProtocol.url, /model=ink-2/);
-  assert.match(sttProtocol.url, /sample_rate=16000/);
-  assert.equal(sttProtocol.headers['X-API-Key'], 'cartesia-secret');
-  assert.equal(sttProtocol.headers['Cartesia-Version'], '2026-03-01');
-  assert.ok(sttProtocol.stats.audioBytes > 0);
-  assert.ok(sttProtocol.stats.chunks > 0);
+  assert.ok(sttProtocol.value);
+  const capturedSttProtocol = sttProtocol.value as NonNullable<typeof sttProtocol.value>;
+  assert.match(capturedSttProtocol.url, /\/stt\/turns\/websocket\?/);
+  assert.match(capturedSttProtocol.url, /model=ink-2/);
+  assert.match(capturedSttProtocol.url, /sample_rate=16000/);
+  assert.equal(capturedSttProtocol.headers['X-API-Key'], 'cartesia-secret');
+  assert.equal(capturedSttProtocol.headers['Cartesia-Version'], '2026-03-01');
+  assert.ok(capturedSttProtocol.stats.audioBytes > 0);
+  assert.ok(capturedSttProtocol.stats.chunks > 0);
 });
 
 test('booking round-trip records synthetic attendee then cancels Cal.com and marks the firm row cancelled', async () => {
