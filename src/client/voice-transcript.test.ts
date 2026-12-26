@@ -31,6 +31,8 @@ test('voice connection is not gated by microphone permission or the health warm-
   assert.match(source, /enableMic:\s*false/);
   assert.match(source, /onConnected:\s*\(\)\s*=>\s*\{/);
   assert.match(source, /client\.enableMic\(true\)/);
+  assert.match(source, /const playerWarmup = client\.initDevices\(\)/);
+  assert.match(source, /logStartup\('browser-audio-player-ready'\)/);
   assert.match(source, /await client\.connect\(/);
   assert.doesNotMatch(source, /await client\.initDevices\(/);
   assert.doesNotMatch(source, /warmupReady/);
