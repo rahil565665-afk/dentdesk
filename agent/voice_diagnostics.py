@@ -33,7 +33,7 @@ class VoiceDiagnosticJournal:
         "llm_context_dispatched", "llm_completion_timeout", "pipeline_error",
         "assistant_response_started", "assistant_response_stopped",
         "function_call_started", "function_call_stopped",
-        "websocket_disconnected", "session_finished",
+        "calendar_request_rejected", "websocket_disconnected", "session_finished",
     }
 
     def __init__(self, session_id: str, *, max_events: int = 80) -> None:
