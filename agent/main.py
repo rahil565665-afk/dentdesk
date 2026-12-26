@@ -1098,6 +1098,7 @@ async def _run_session(
 
     @rtvi.event_handler("on_client_message")
     async def on_client_message(processor: Any, message: Any) -> None:
+        nonlocal call_log_id
         data = message.data if isinstance(message.data, dict) else {}
         if message.type == "repair.active.heartbeat":
             await worker.rtvi.send_server_message({
@@ -1107,6 +1108,18 @@ async def _run_session(
             return
         if message.type == "repair.session.resume":
             restored = _restore_voice_context(context, data.get("messages"))
+            supplied_call_id = data.get("callLogId")
+            if isinstance(supplied_call_id, str) and re.fullmatch(r"[0-9a-fA-F-]{36}", supplied_call_id):
+                call_log_id = supplied_call_id
+            elif call_log_id is None:
+                # The original call-log acknowledgement may have been lost if
+                # the first socket dropped during startup; create one only then.
+                call_log_id = await insert_browser_call_log(tenant_id)
+            if call_log_id:
+                await worker.rtvi.send_server_message({
+                    "type": "repair.call.log",
+                    "callLogId": call_log_id,
+                })
             await worker.rtvi.send_server_message({
                 "type": "repair.session.resumed" if restored else "repair.session.resume.failed",
                 "messageCount": restored,
@@ -1130,6 +1143,11 @@ async def _run_session(
 
     @rtvi.event_handler("on_client_ready")
     async def on_client_ready(_rtvi: Any) -> None:
+        if call_log_id:
+            await rtvi.send_server_message({
+                "type": "repair.call.log",
+                "callLogId": call_log_id,
+            })
         if resume_requested:
             logging.getLogger("voice.session").info(
                 "RTVI client-ready received for resumed conversation; skipping opening greeting"
@@ -1208,7 +1226,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             # sequential serverless/network round trips before the greeting.
             clinic_result, call_log_result = await asyncio.gather(
                 load_company_config(tenant_id),
-                insert_browser_call_log(tenant_id),
+                asyncio.sleep(0, result=None) if resume_requested else insert_browser_call_log(tenant_id),
                 return_exceptions=True,
             )
             if isinstance(call_log_result, str) and call_log_result:
