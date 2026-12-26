@@ -4,6 +4,7 @@ import { ProtobufFrameSerializer, WebSocketTransport } from '@pipecat-ai/websock
 import { AudioLines, Check, CircleStop, Headphones, Mic, MicOff, Phone, ShieldAlert, X } from 'lucide-react';
 import type { Company, VoiceStatus } from './types.js';
 import { buildVoiceResumeMessages, getVoiceAuthorizationError, getVoiceConnectError, getVoiceErrorDetails, shouldReportUnexpectedDisconnect } from './voice-session.js';
+import { getAudioPlaybackFailure } from './voice-audio.js';
 
 interface Transcript { role: 'assistant' | 'user' | 'system'; text: string; }
 interface Pending { approvalId: string; summary: string; }
@@ -20,11 +21,21 @@ function BotAudioOutput({
   onPlaybackBlocked,
 }: {
   client: PipecatClient | null;
-  onPlaybackBlocked: () => void;
+  onPlaybackBlocked: (cause: unknown) => void;
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const onPlaybackBlockedRef = useRef(onPlaybackBlocked);
   onPlaybackBlockedRef.current = onPlaybackBlocked;
+
+  // Meter readings are not a proof that the user can or cannot hear output.
+  // Record only real browser playback and MediaStream track lifecycle events.
+  const report = (event: string, details: Record<string, unknown> = {}) => {
+    console.info('[CounselDesk voice audio]', {
+      event,
+      at: new Date().toISOString(),
+      ...details,
+    });
+  };
 
   // Unlock this audio element during a trusted user gesture before a bot
   // track arrives. This avoids relying on autoplay after asynchronous setup.
@@ -48,15 +59,62 @@ function BotAudioOutput({
     const audio = audioRef.current;
     if (!audio) return;
     let active = true;
+    const trackCleanups = new Map<MediaStreamTrack, () => void>();
+
+    const audioState = () => ({
+      paused: audio.paused,
+      muted: audio.muted,
+      volume: audio.volume,
+      readyState: audio.readyState,
+      networkState: audio.networkState,
+      mediaErrorCode: audio.error?.code ?? null,
+    });
+
+    const observeTrack = (track: MediaStreamTrack) => {
+      if (trackCleanups.has(track)) return;
+      const onMute = () => report('remote-track-muted', { kind: track.kind, readyState: track.readyState });
+      const onUnmute = () => report('remote-track-unmuted', { kind: track.kind, readyState: track.readyState });
+      const onEnded = () => report('remote-track-ended', { kind: track.kind, readyState: track.readyState });
+      track.addEventListener('mute', onMute);
+      track.addEventListener('unmute', onUnmute);
+      track.addEventListener('ended', onEnded);
+      trackCleanups.set(track, () => {
+        track.removeEventListener('mute', onMute);
+        track.removeEventListener('unmute', onUnmute);
+        track.removeEventListener('ended', onEnded);
+      });
+    };
 
     const play = () => {
       if (!active || !audio.srcObject) return;
-      const playback = audio.play();
-      if (playback) {
-        void playback.catch((cause: unknown) => {
-          if (cause && typeof cause === 'object' && (cause as { name?: unknown }).name === 'AbortError') return;
-          onPlaybackBlockedRef.current();
+      try {
+        const playback = audio.play();
+        report('play-requested', audioState());
+        void playback.then(() => {
+          if (active) report('browser-playback-started', audioState());
+        }).catch((cause: unknown) => {
+          const failure = getAudioPlaybackFailure(cause);
+          if (!failure) {
+            report('playback-request-aborted', audioState());
+            return;
+          }
+          report('browser-playback-rejected', {
+            failure: failure.kind,
+            errorName: failure.errorName,
+            ...audioState(),
+          });
+          onPlaybackBlockedRef.current(cause);
         });
+      } catch (cause) {
+        const failure = getAudioPlaybackFailure(cause);
+        if (failure) {
+          report('browser-playback-threw', {
+            failure: failure.kind,
+            errorName: failure.errorName,
+            ...audioState(),
+          });
+          onPlaybackBlockedRef.current(cause);
+        }
       }
     };
 
@@ -64,8 +122,16 @@ function BotAudioOutput({
       if (track.kind !== 'audio' || track.readyState === 'ended') return;
       const existing = audio.srcObject as MediaStream | null;
       if (existing?.getAudioTracks().some((current) => current.id === track.id)) return;
+      observeTrack(track);
       audio.srcObject = new MediaStream([track]);
       audio.volume = 1;
+      audio.muted = false;
+      report('remote-audio-track-attached', {
+        kind: track.kind,
+        readyState: track.readyState,
+        enabled: track.enabled,
+        muted: track.muted,
+      });
       play();
     };
 
@@ -77,12 +143,22 @@ function BotAudioOutput({
       if (participant?.local) return;
       const existing = audio.srcObject as MediaStream | null;
       if (existing?.getAudioTracks().some((current) => current.id === track.id)) {
+        report('remote-audio-track-stopped', { kind: track.kind, readyState: track.readyState });
         audio.pause();
         audio.srcObject = null;
       }
     };
+    const onPlaying = () => report('audio-element-playing', audioState());
+    const onWaiting = () => report('audio-element-waiting', audioState());
+    const onAudioError = () => {
+      report('audio-element-error', audioState());
+      onPlaybackBlockedRef.current({ name: 'NotSupportedError' });
+    };
 
     audio.addEventListener('canplay', play);
+    audio.addEventListener('playing', onPlaying);
+    audio.addEventListener('waiting', onWaiting);
+    audio.addEventListener('error', onAudioError);
     if (client) {
       client.on(RTVIEvent.TrackStarted, onTrackStarted);
       client.on(RTVIEvent.TrackStopped, onTrackStopped);
@@ -93,6 +169,11 @@ function BotAudioOutput({
     return () => {
       active = false;
       audio.removeEventListener('canplay', play);
+      audio.removeEventListener('playing', onPlaying);
+      audio.removeEventListener('waiting', onWaiting);
+      audio.removeEventListener('error', onAudioError);
+      for (const cleanup of trackCleanups.values()) cleanup();
+      trackCleanups.clear();
       if (client) {
         client.off(RTVIEvent.TrackStarted, onTrackStarted);
         client.off(RTVIEvent.TrackStopped, onTrackStopped);
@@ -149,8 +230,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const outputSegmentRef = useRef<number | string | null>(null);
   const endCallTimerRef = useRef<number | null>(null);
   const turnResponseTimerRef = useRef<number | null>(null);
-  const botAudioPlaybackWarningRef = useRef<number | null>(null);
-  const botAudioOutputObservedRef = useRef(false);
   const voiceTokenRef = useRef<{ token: string; expiresAt: number } | null>(null);
   const voiceTokenPromiseRef = useRef<Promise<VoiceTokenResponse> | null>(null);
   const voiceWarmupPromiseRef = useRef<Promise<void> | null>(null);
@@ -234,7 +313,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
     if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
     if (turnResponseTimerRef.current !== null) window.clearTimeout(turnResponseTimerRef.current);
-    if (botAudioPlaybackWarningRef.current !== null) window.clearTimeout(botAudioPlaybackWarningRef.current);
     if (recoveryTimerRef.current !== null) window.clearTimeout(recoveryTimerRef.current);
     if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
     if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
@@ -354,8 +432,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             rolloverTimerRef.current = null;
             if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
             resumeAckTimerRef.current = null;
-            if (botAudioPlaybackWarningRef.current !== null) window.clearTimeout(botAudioPlaybackWarningRef.current);
-            botAudioPlaybackWarningRef.current = null;
             clientRef.current = null;
             setAudioClient(null);
             const wasIntentionalEnd = intentionalEnd;
@@ -449,8 +525,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             const failure = getVoiceErrorDetails(message);
             setError(failure.message);
             clearTurnResponseTimer();
-            if (botAudioPlaybackWarningRef.current !== null) window.clearTimeout(botAudioPlaybackWarningRef.current);
-            botAudioPlaybackWarningRef.current = null;
             if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
             endCallTimerRef.current = null;
             if (failure.retryable && pendingRef.current) {
@@ -533,8 +607,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             });
           },
           onUserStartedSpeaking: () => {
-            if (botAudioPlaybackWarningRef.current !== null) window.clearTimeout(botAudioPlaybackWarningRef.current);
-            botAudioPlaybackWarningRef.current = null;
             // A caller can change their mind during the goodbye. Cancel any pending close.
             if (intentionalEnd) {
               intentionalEnd = false;
@@ -546,43 +618,15 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (botSpeakingRef.current) callerInterruptingRef.current = true;
             setStatus('processing');
           },
-          // client-js 1.15.0 exposes onRemoteAudioLevel for playback output metering.
-          onRemoteAudioLevel: (level) => {
-            if (Number.isFinite(level) && level > 0.003) {
-              botAudioOutputObservedRef.current = true;
-              if (botAudioPlaybackWarningRef.current !== null) {
-                window.clearTimeout(botAudioPlaybackWarningRef.current);
-                botAudioPlaybackWarningRef.current = null;
-              }
-            }
-          },
           onBotStartedSpeaking: () => {
             clearTurnResponseTimer();
             setError('');
-            botAudioOutputObservedRef.current = false;
-            if (botAudioPlaybackWarningRef.current !== null) window.clearTimeout(botAudioPlaybackWarningRef.current);
-            botAudioPlaybackWarningRef.current = window.setTimeout(() => {
-              botAudioPlaybackWarningRef.current = null;
-              if (clientRef.current === client && !botAudioOutputObservedRef.current) {
-                setError('The assistant generated speech, but this browser is not detecting speaker output. Check the selected output device, system volume, and whether this browser tab is muted.');
-              }
-            }, 3000);
             botSpeakingRef.current = true;
             callerInterruptingRef.current = false;
             voicePhaseRef.current = 'speaking';
             setStatus('speaking');
           },
           onBotStoppedSpeaking: () => {
-            if (botAudioPlaybackWarningRef.current !== null) window.clearTimeout(botAudioPlaybackWarningRef.current);
-            botAudioPlaybackWarningRef.current = null;
-            if (!botAudioOutputObservedRef.current) {
-              botAudioPlaybackWarningRef.current = window.setTimeout(() => {
-                botAudioPlaybackWarningRef.current = null;
-                if (clientRef.current === client && !botAudioOutputObservedRef.current) {
-                  setError('The assistant response arrived, but no audible playback level was detected. Check the speaker/output device and browser tab audio.');
-                }
-              }, 800);
-            }
             botSpeakingRef.current = false;
             if (callerInterruptingRef.current) {
               voicePhaseRef.current = 'processing';
@@ -799,8 +843,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
     endCallTimerRef.current = null;
     clearTurnResponseTimer();
-    if (botAudioPlaybackWarningRef.current !== null) window.clearTimeout(botAudioPlaybackWarningRef.current);
-    botAudioPlaybackWarningRef.current = null;
     if (recoveryTimerRef.current !== null) window.clearTimeout(recoveryTimerRef.current);
     recoveryTimerRef.current = null;
     if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
@@ -839,7 +881,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   return <>
     <BotAudioOutput
       client={audioClient}
-      onPlaybackBlocked={() => setError('Your browser blocked the receptionist audio. Click inside the voice tester once, check the selected speakers and system volume, then restart the test call.')}
+      onPlaybackBlocked={(cause) => {
+        const failure = getAudioPlaybackFailure(cause);
+        if (failure) setError(failure.message);
+      }}
     />
     <div className="voice-layout">
     <section className="voice-stage panel">
