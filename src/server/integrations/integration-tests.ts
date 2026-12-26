@@ -304,8 +304,8 @@ async function runCartesiaCheck(
       response = await fetchImpl(CARTESIA_TTS_URL, {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Cartesia-Version': '2026-08-14',
+          'X-API-Key': apiKey,
+          'Cartesia-Version': '2026-03-01',
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
@@ -366,7 +366,7 @@ async function runCartesiaSttCheck(
     model: 'ink-2',
     encoding: 'pcm_s16le',
     sample_rate: '16000',
-    turn_end_timeout_ms: '640',
+    turn_end_timeout_ms: '2800',
   });
   const url = `wss://api.cartesia.ai/stt/turns/websocket?${params.toString()}`;
   const createSocket = webSocketFactory ?? ((target, options) =>
@@ -378,7 +378,7 @@ async function runCartesiaSttCheck(
     let connected = false;
     let sending = false;
     let offset = 0;
-    let silenceChunks = 8;
+    let silenceChunks = 35; // Match the receptionist's 2.8-second Ink-2 turn-end timeout.
     const chunkBytes = 2_560; // 80 ms of 16 kHz, 16-bit mono PCM.
     const timeout = setTimeout(() => finish(
       'failed',
