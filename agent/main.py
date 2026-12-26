@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import json
 import logging
 import os
 import re
@@ -22,7 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pipecat.adapters.llm.schemas.direct_function import tool_options
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
-from pipecat.frames.frames import ErrorFrame, InputAudioRawFrame, LLMRunFrame, TTSSpeakFrame
+from pipecat.frames.frames import ErrorFrame, InputAudioRawFrame, LLMContextFrame, LLMMessagesAppendFrame, LLMRunFrame, TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -46,7 +47,7 @@ if __package__:
     from .calcom import CalComClient, CalComError
     from .availability import get_open_consultation_slots
     from .scheduling import find_exact_available_slot
-    from .voice_diagnostics import VoiceAudioIngressMetrics, classify_voice_provider_error
+    from .voice_diagnostics import VoiceAudioIngressMetrics, VoiceDiagnosticJournal, classify_voice_provider_error
     from .supabase_config import (
         TenantConfigError,
         reset_bridge_context,
@@ -57,12 +58,13 @@ if __package__:
         record_reschedule,
         update_appointment,
         update_browser_call_log,
+        record_voice_diagnostics,
     )
 else:
     from calcom import CalComClient, CalComError
     from availability import get_open_consultation_slots
     from scheduling import find_exact_available_slot
-    from voice_diagnostics import VoiceAudioIngressMetrics, classify_voice_provider_error
+    from voice_diagnostics import VoiceAudioIngressMetrics, VoiceDiagnosticJournal, classify_voice_provider_error
     from supabase_config import (
         TenantConfigError,
         reset_bridge_context,
@@ -73,6 +75,7 @@ else:
         record_reschedule,
         update_appointment,
         update_browser_call_log,
+        record_voice_diagnostics,
     )
 
 DEFAULT_GEMINI_TEXT_MODEL = "gemini-3.5-flash-lite"
@@ -120,6 +123,38 @@ class VoiceAudioIngressDiagnosticsProcessor(FrameProcessor):
                 code,
                 fatal,
                 self._metrics.snapshot(),
+            )
+        await self.push_frame(frame, direction)
+
+
+
+class VoicePipelineDiagnosticsProcessor(FrameProcessor):
+    """Observe LLM-context dispatch without retaining or logging caller content."""
+
+    def __init__(self, record_event: Any):
+        super().__init__()
+        self._record_event = record_event
+
+    async def process_frame(self, frame: Any, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, LLMContextFrame) and direction == FrameDirection.DOWNSTREAM:
+            context = getattr(frame, "context", None)
+            messages = context.get_messages() if context and callable(getattr(context, "get_messages", None)) else []
+            last_user = next(
+                (
+                    message for message in reversed(messages)
+                    if isinstance(message, dict) and message.get("role") == "user"
+                ),
+                None,
+            )
+            user_content = last_user.get("content") if isinstance(last_user, dict) else None
+            self._record_event(
+                "llm_context_dispatched",
+                severity="info",
+                code="context_frame_dispatched",
+                provider="gemini",
+                count=len(messages),
+                char_count=len(_message_text(user_content)),
             )
         await self.push_frame(frame, direction)
 
@@ -189,15 +224,14 @@ def _restore_voice_context(context: LLMContext, raw_messages: Any) -> int:
     return len(newest_first)
 
 
-def _voice_user_aggregator_params(mode: str = "native") -> LLMUserAggregatorParams:
-    """Use exactly one authoritative source for speech-turn boundaries.
+def _voice_user_aggregator_params(mode: str = "native", *, text_only: bool = False) -> LLMUserAggregatorParams:
+    """Use provider turn frames only when the selected speech recognizer is active.
 
-    Cartesia Ink already detects and emits proposed caller start/end frames.
-    Configure Pipecat to consume those frames directly instead of also running
-    its local Smart Turn detector. Gemini STT has no external turn frames, so
-    it keeps Pipecat's normal transcript/audio turn detection.
+    Cartesia Ink emits external caller turn boundaries in audio mode. Text-only
+    sessions have no STT service and inject an explicit user-context frame,
+    so they must not configure a strategy that waits for missing speech events.
     """
-    strategies = ExternalUserTurnStrategies() if mode == "cartesia" else None
+    strategies = ExternalUserTurnStrategies() if mode == "cartesia" and not text_only else None
     return LLMUserAggregatorParams(
         user_turn_strategies=strategies,
         user_turn_stop_timeout=VOICE_USER_TURN_STOP_TIMEOUT_SECONDS,
@@ -686,8 +720,27 @@ async def _run_session(
     session_id = secrets.token_hex(8)
     session_diagnostics = {"heartbeats": 0, "resume_messages": 0, "disconnects": 0, "text_only": text_only}
     session_logger = logging.getLogger("voice.session")
+    diagnostics_logger = logging.getLogger("voice.diagnostics")
     stt_logger = logging.getLogger("voice.stt")
     tool_logger = logging.getLogger("voice.tools")
+    diagnostic_journal = VoiceDiagnosticJournal(session_id)
+
+    def record_diagnostic(stage: str, *, severity: str = "info", **details: Any) -> None:
+        event = diagnostic_journal.record(
+            stage,
+            severity=severity,
+            mode=mode,
+            text_only=text_only,
+            **details,
+        )
+        if event:
+            diagnostics_logger.log(
+                logging.ERROR if severity == "error" else logging.WARNING if severity == "warning" else logging.INFO,
+                "VOICE_DIAGNOSTIC %s",
+                json.dumps(event, separators=(",", ":"), sort_keys=True),
+            )
+
+    record_diagnostic("session_initialized", code="session_started", provider="gemini")
     credentials = clinic.get("provider_credentials", {})
     if not isinstance(credentials, dict):
         credentials = {}
@@ -719,6 +772,11 @@ async def _run_session(
         cal_error_code = exc.code
 
     zone_name = clinic.get("timezone") or "America/New_York"
+    record_diagnostic(
+        "session_initialized",
+        code="configuration_loaded",
+        provider="calcom" if cal is not None else "unknown",
+    )
     session_logger.info(
         "Voice session initialized (session=%s mode=%s resume=%s text_only=%s time_zone=%s calendar_configured=%s calendar_config_error=%s calendar_tool=open_consultation_slots)",
         session_id,
@@ -1357,11 +1415,12 @@ RECOVERED SESSION SAFETY (highest priority):
     context = LLMContext(tools=tools)
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
-        user_params=_voice_user_aggregator_params(mode),
+        user_params=_voice_user_aggregator_params(mode, text_only=text_only),
     )
     response_pacing = HumanResponsePacingProcessor()
     audio_ingress_metrics = VoiceAudioIngressMetrics()
     audio_ingress = VoiceAudioIngressDiagnosticsProcessor(audio_ingress_metrics, session_id)
+    pipeline_diagnostics = VoicePipelineDiagnosticsProcessor(record_diagnostic)
     # The text-only browser test sends RTVI send-text messages directly into
     # the LLM context. It has no audio input/output, so do not start STT or TTS
     # providers (which otherwise create unnecessary Cartesia connections and
@@ -1369,7 +1428,7 @@ RECOVERED SESSION SAFETY (highest priority):
     pipeline_processors = [transport.input(), audio_ingress]
     if not text_only:
         pipeline_processors.append(stt)
-    pipeline_processors.extend([user_aggregator, response_pacing, llm])
+    pipeline_processors.extend([user_aggregator, pipeline_diagnostics, response_pacing, llm])
     if not text_only:
         pipeline_processors.append(tts)
     pipeline_processors.extend([transport.output(), assistant_aggregator])
@@ -1380,6 +1439,54 @@ RECOVERED SESSION SAFETY (highest priority):
         )
     worker = PipelineWorker(pipeline, params=PipelineParams(enable_metrics=False, enable_usage_metrics=False))
     rtvi = worker.rtvi
+    record_diagnostic("pipeline_ready", code="worker_pipeline_built", provider="gemini")
+
+    @worker.event_handler("on_pipeline_error")
+    async def on_pipeline_error(_worker: Any, frame: ErrorFrame) -> None:
+        processor = getattr(frame, "processor", None)
+        processor_name = type(processor).__name__ if processor is not None else "unknown"
+        processor_folded = processor_name.casefold()
+        provider = "cartesia" if "cartesia" in processor_folded else "gemini" if any(marker in processor_folded for marker in ("google", "gemini", "llm")) else "unknown"
+        error_code = classify_voice_provider_error(getattr(frame, "error", ""))
+        fatal = getattr(frame, "fatal", False) is True
+        record_diagnostic(
+            "pipeline_error",
+            severity="error" if fatal else "warning",
+            code=error_code,
+            provider=provider,
+            processor=processor_name,
+            fatal=fatal,
+        )
+        try:
+            await rtvi.send_server_message({
+                "type": "repair.runtime.diagnostic",
+                "stage": "pipeline_error",
+                "code": error_code,
+                "fatal": fatal,
+                "processor": processor_name,
+            })
+        except (RuntimeError, OSError):
+            pass
+
+    @llm.event_handler("on_completion_timeout")
+    async def on_llm_completion_timeout(_service: Any) -> None:
+        record_diagnostic(
+            "llm_completion_timeout",
+            severity="error",
+            code="llm_completion_timeout",
+            provider="gemini",
+            fatal=False,
+        )
+        try:
+            await rtvi.send_server_message({
+                "type": "repair.runtime.diagnostic",
+                "stage": "llm_completion_timeout",
+                "code": "llm_completion_timeout",
+                "fatal": False,
+                "processor": "GoogleLLMService",
+            })
+        except (RuntimeError, OSError):
+            pass
 
     turn_diagnostics = {"turn": 0, "inferences": 0, "assistant_responses": 0, "stt_updates": 0}
     turn_logger = logging.getLogger("voice.turns")
@@ -1540,6 +1647,7 @@ RECOVERED SESSION SAFETY (highest priority):
     @assistant_aggregator.event_handler("on_assistant_turn_started")
     async def on_assistant_turn_started(_aggregator: Any) -> None:
         turn_diagnostics["assistant_responses"] += 1
+        record_diagnostic("assistant_response_started", code="assistant_turn_started", provider="gemini", count=turn_diagnostics["assistant_responses"])
         turn_logger.info(
             "Assistant response %d started after caller turn %d",
             turn_diagnostics["assistant_responses"],
@@ -1549,6 +1657,7 @@ RECOVERED SESSION SAFETY (highest priority):
     @assistant_aggregator.event_handler("on_assistant_turn_stopped")
     async def on_assistant_turn_stopped(_aggregator: Any, message: Any) -> None:
         content = getattr(message, "content", None)
+        record_diagnostic("assistant_response_stopped", code="assistant_turn_stopped", provider="gemini", char_count=len(_message_text(content)))
         turn_logger.info(
             "Assistant response %d stopped (transcript_chars=%d, caller_turn=%d)",
             turn_diagnostics["assistant_responses"],
@@ -1560,6 +1669,55 @@ RECOVERED SESSION SAFETY (highest priority):
     async def on_client_message(processor: Any, message: Any) -> None:
         nonlocal call_log_id
         data = message.data if isinstance(message.data, dict) else {}
+
+        if message.type == "repair.text.input":
+            if not text_only:
+                return
+            raw_input_id = data.get("inputId")
+            input_id = raw_input_id if isinstance(raw_input_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{8,64}", raw_input_id) else ""
+            raw_text = data.get("text")
+            text = raw_text.strip() if isinstance(raw_text, str) else ""
+            if not input_id or not text or len(text) > 4000:
+                record_diagnostic("text_input_rejected", severity="warning", code="invalid_text_input", char_count=len(text))
+                await rtvi.send_server_message({
+                    "type": "repair.text.input.rejected",
+                    "inputId": input_id,
+                    "code": "invalid_text_input",
+                })
+                return
+            record_diagnostic("text_input_received", code="input_received", char_count=len(text), count=1)
+            try:
+                # Bypass the browser SDK's send-text interrupt/flush path. This
+                # authenticated text-only session has no live audio turn to
+                # interrupt; append a real user message and run the same LLM
+                # context through the standard Pipecat worker pipeline.
+                await worker.queue_frames([
+                    LLMMessagesAppendFrame(
+                        messages=[{"role": "user", "content": text}],
+                        run_llm=True,
+                    )
+                ])
+            except Exception as exc:
+                record_diagnostic(
+                    "text_input_rejected",
+                    severity="error",
+                    code="text_input_queue_failed",
+                    processor=type(exc).__name__,
+                    char_count=len(text),
+                )
+                await rtvi.send_server_message({
+                    "type": "repair.text.input.rejected",
+                    "inputId": input_id,
+                    "code": "text_input_queue_failed",
+                })
+                return
+            record_diagnostic("text_input_queued", code="user_context_frame_queued", char_count=len(text), count=1)
+            await rtvi.send_server_message({
+                "type": "repair.text.input.accepted",
+                "inputId": input_id,
+                "sessionId": session_id,
+            })
+            return
         if message.type == "repair.text.smoke.step.started":
             if text_only:
                 step = data.get("step")
@@ -1688,6 +1846,7 @@ RECOVERED SESSION SAFETY (highest priority):
     @rtvi.event_handler("on_client_ready")
     async def on_client_ready(_rtvi: Any) -> None:
         session_diagnostics["client_ready"] = True
+        record_diagnostic("client_ready", code="rtvi_handshake_complete", provider="gemini")
         session_logger.info(
             "Browser client-ready received (elapsed_ms=%d; resume=%s)",
             round((asyncio.get_running_loop().time() - session_started_at) * 1000),
@@ -1751,6 +1910,7 @@ RECOVERED SESSION SAFETY (highest priority):
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(_transport: Any, _client: Any) -> None:
         session_diagnostics["disconnects"] += 1
+        record_diagnostic("websocket_disconnected", severity="warning", code="browser_transport_disconnected", count=session_diagnostics["disconnects"])
         session_logger.warning(
             "Browser voice transport disconnected (session=%s elapsed_ms=%d; disconnects=%d; caller_turn=%d; assistant_responses=%d; heartbeats=%d; resume_messages=%d; pending_approvals=%d)",
             session_id,
@@ -1769,12 +1929,22 @@ RECOVERED SESSION SAFETY (highest priority):
     # handlers all exist. The browser cannot race its one-shot client-ready
     # message against session construction. Accept immediately before the
     # runner starts its transport receive loop; ASGI buffers the first frame.
+    record_diagnostic("pipeline_ready", code="websocket_accepting", provider="transport")
     logging.getLogger("voice.session").info(
         "Voice pipeline prepared; accepting browser WebSocket"
     )
     await websocket.accept()
-    await runner.run()
-    return True
+    try:
+        await runner.run()
+        return True
+    finally:
+        record_diagnostic(
+            "session_finished",
+            code="runner_stopped",
+            duration_ms=round((asyncio.get_running_loop().time() - session_started_at) * 1000),
+            count=turn_diagnostics["assistant_responses"],
+        )
+        await record_voice_diagnostics(diagnostic_journal.snapshot())
 
 
 @APP.websocket("/")

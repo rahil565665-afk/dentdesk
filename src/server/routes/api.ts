@@ -13,6 +13,8 @@ import {
   getCompany,
   getUsageSummary,
   listRecentCalls,
+  insertVoiceDiagnosticEvents,
+  listVoiceDiagnosticEvents,
   recordAppointment,
   recordReschedule,
   updateAgentCallLog,
@@ -76,6 +78,30 @@ async function assertAgentBridge(req: Request): Promise<string> {
   return tenantIdFromToken;
 }
 
+
+const voiceDiagnosticEventSchema = z.object({
+  sessionId: z.string().regex(/^[a-f0-9]{16}$/i),
+  at: z.string().datetime({ offset: true }),
+  stage: z.enum([
+    'session_initialized', 'pipeline_ready', 'client_ready',
+    'text_input_received', 'text_input_queued', 'text_input_rejected',
+    'llm_context_dispatched', 'llm_completion_timeout', 'pipeline_error',
+    'assistant_response_started', 'assistant_response_stopped',
+    'function_call_started', 'function_call_stopped',
+    'websocket_disconnected', 'session_finished',
+  ]),
+  severity: z.enum(['info', 'warning', 'error']),
+  code: z.string().regex(/^[a-z0-9_]{1,64}$/).optional(),
+  provider: z.enum(['gemini', 'cartesia', 'calcom', 'transport', 'unknown']).optional(),
+  processor: z.string().regex(/^[A-Za-z0-9_]{1,64}$/).optional(),
+  fatal: z.boolean().optional(),
+  durationMs: z.number().int().min(0).max(300_000).optional(),
+  count: z.number().int().min(0).max(1_000).optional(),
+  charCount: z.number().int().min(0).max(20_000).optional(),
+  mode: z.enum(['native', 'cartesia']).optional(),
+  textOnly: z.boolean().optional(),
+}).strict();
+
 const agentAppointmentSchema = z.object({
   bookingUid: z.string().trim().regex(/^[A-Za-z0-9_-]{6,128}$/),
   status: z.enum(['accepted', 'pending', 'awaiting_host', 'cancelled', 'rescheduled', 'rejected', 'unknown']),
@@ -112,6 +138,16 @@ apiRouter.get('/agent/clinic-config', asyncRoute(async (req, res) => {
       calcom_api_key: calcom?.apiKey || process.env.CALCOM_API_KEY || '',
     },
   });
+}));
+
+
+apiRouter.post('/agent/voice-diagnostics', asyncRoute(async (req, res) => {
+  const id = await assertAgentBridge(req);
+  const input = parseBody(z.object({
+    events: z.array(voiceDiagnosticEventSchema).min(1).max(80),
+  }).strict(), req.body);
+  const saved = await insertVoiceDiagnosticEvents(id, input.events);
+  res.status(201).json({ ok: true, saved });
 }));
 
 apiRouter.post('/agent/call-logs', asyncRoute(async (req, res) => {
@@ -677,6 +713,16 @@ apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => 
     throw error;
   }
 }));
+
+apiRouter.get('/tenants/:tenantId/voice-diagnostics', asyncRoute(async (req, res) => {
+  const id = tenantId(req);
+  await requireTenantRole(req, id);
+  const parsedLimit = z.coerce.number().int().min(1).max(200).safeParse(req.query.limit ?? 100);
+  const limit = parsedLimit.success ? parsedLimit.data : 100;
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ events: await listVoiceDiagnosticEvents(id, limit) });
+}));
+
 apiRouter.get('/tenants/:tenantId/usage', asyncRoute(async (req, res) => {
   const id = tenantId(req);
   await requireTenantRole(req, id);

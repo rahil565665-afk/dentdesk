@@ -186,6 +186,12 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIsNone(params.user_turn_strategies)
         self.assertIsNone(params.empty_user_turn)
 
+    def test_text_only_cartesia_session_does_not_wait_for_missing_external_stt_turn_frames(self):
+        params = _voice_user_aggregator_params("cartesia", text_only=True)
+        self.assertIsNone(params.user_turn_strategies)
+        self.assertEqual(params.user_turn_stop_timeout, 5.0)
+        self.assertIsNone(params.empty_user_turn)
+
     def test_voice_turn_diagnostics_count_caller_inference_and_assistant_responses(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
         self.assertIn('@user_aggregator.event_handler("on_user_turn_inference_triggered")', source)
@@ -572,6 +578,40 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("classify_voice_provider_error", processor)
         self.assertNotIn("frame.audio.decode", processor)
         self.assertNotIn("transcript,", processor)
+
+
+    def test_text_only_caller_input_is_queued_as_a_real_user_context_frame(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        session = source.split("async def _run_session(", 1)[1].split(
+            "\n\n@APP.websocket",
+            1,
+        )[0]
+        input_handler = session.split('if message.type == "repair.text.input":', 1)[1].split(
+            'if message.type == "repair.text.smoke.step.started":',
+            1,
+        )[0]
+        self.assertIn("LLMMessagesAppendFrame(", input_handler)
+        self.assertIn('messages=[{"role": "user", "content": text}]', input_handler)
+        self.assertIn("run_llm=True", input_handler)
+        self.assertIn("await worker.queue_frames", input_handler)
+        self.assertIn('"repair.text.input.accepted"', input_handler)
+        self.assertIn("text_only=text_only", session)
+        self.assertIn("user_params=_voice_user_aggregator_params(mode, text_only=text_only)", session)
+
+    def test_voice_runtime_registers_redacted_pipeline_and_completion_diagnostics(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        session = source.split("async def _run_session(", 1)[1].split(
+            "\n\n@APP.websocket",
+            1,
+        )[0]
+        self.assertIn('@worker.event_handler("on_pipeline_error")', session)
+        self.assertIn('@llm.event_handler("on_completion_timeout")', session)
+        self.assertIn("VoicePipelineDiagnosticsProcessor", source)
+        self.assertIn("await record_voice_diagnostics(diagnostic_journal.snapshot())", session)
+        self.assertIn('"VOICE_DIAGNOSTIC %s"', source)
+        self.assertIn('"llm_context_dispatched"', source)
+        self.assertIn("self._record_event(", source)
+        self.assertNotIn('diagnostics_logger.info("Caller transcript:', source)
 
     def test_empty_speech_recognition_turn_prompts_the_caller_to_repeat_without_closing_session(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")

@@ -546,12 +546,15 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       step: nextStep + 1,
       at: new Date().toISOString(),
     });
-    void client.sendText(textSmokePrompts[nextStep], {
-      run_immediately: true,
-      audio_response: false,
-    }).catch(() => {
-      stopTextSmoke("Smoke test step " + (nextStep + 1) + " could not send its typed caller message.", true);
-    });
+    const inputId = crypto.randomUUID();
+    try {
+      client.sendClientMessage("repair.text.input", {
+        inputId,
+        text: textSmokePrompts[nextStep],
+      });
+    } catch {
+      stopTextSmoke("Smoke test step " + (nextStep + 1) + " could not queue its typed caller message.", true);
+    }
   }
 
   function runTextSmokeTest() {
@@ -580,9 +583,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     setError("");
     appendTranscript({ role: "user", text: content });
     try {
-      await client.sendText(content, {
-        run_immediately: true,
-        audio_response: false,
+      client.sendClientMessage("repair.text.input", {
+        inputId: crypto.randomUUID(),
+        text: content,
       });
       voicePhaseRef.current = "processing";
       setStatus("processing");
@@ -1202,6 +1205,11 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               calendarBooked?: unknown;
               dashboardSaved?: unknown;
               sessionId?: unknown;
+              inputId?: unknown;
+              code?: unknown;
+              stage?: unknown;
+              fatal?: unknown;
+              processor?: unknown;
               calendarConfigured?: unknown;
               registeredTools?: unknown;
               calendarConfigurationError?: unknown;
@@ -1232,6 +1240,44 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               rejected_working_hours_count?: unknown;
               enabled_working_days?: unknown;
             };
+
+            if (message.type === 'repair.text.input.accepted') {
+              console.info('[CounselDesk voice diagnostics]', {
+                event: 'text-input-accepted',
+                sessionId: typeof message.sessionId === 'string' ? message.sessionId : voiceSessionIdRef.current ?? 'unavailable',
+                inputId: typeof message.inputId === 'string' ? message.inputId : 'unavailable',
+                at: new Date().toISOString(),
+              });
+            }
+            if (message.type === 'repair.text.input.rejected') {
+              const code = typeof message.code === 'string' ? message.code : 'text_input_rejected';
+              console.error('[CounselDesk voice diagnostics]', {
+                event: 'text-input-rejected',
+                inputId: typeof message.inputId === 'string' ? message.inputId : 'unavailable',
+                code,
+                at: new Date().toISOString(),
+              });
+              if (textSmokeRef.current.running) {
+                stopTextSmoke("Smoke test input was rejected by the voice runtime (" + code + ").", true);
+              } else {
+                setError("The voice runtime rejected the typed message (" + code + ").");
+              }
+            }
+            if (message.type === 'repair.runtime.diagnostic') {
+              const code = typeof message.code === 'string' ? message.code : 'voice_runtime_error';
+              const stage = typeof message.stage === 'string' ? message.stage : 'unknown_stage';
+              const processor = typeof message.processor === 'string' ? message.processor : null;
+              console.error('[CounselDesk voice diagnostics]', {
+                event: 'server-runtime-error',
+                sessionId: voiceSessionIdRef.current ?? 'unavailable',
+                stage,
+                code,
+                fatal: message.fatal === true,
+                processor,
+                at: new Date().toISOString(),
+              });
+              setError("Voice runtime diagnostic: " + code + " (" + stage + ").");
+            }
             if (message.type === 'repair.stt.status') {
               const nextStatus = {
                 provider: typeof message.provider === 'string' ? message.provider : 'unknown',
