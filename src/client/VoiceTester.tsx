@@ -134,6 +134,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const recoveryAttemptsRef = useRef(0);
   const lastHeartbeatAckRef = useRef(0);
   const pendingRef = useRef<Pending | null>(pending);
+  const callLogIdRef = useRef<string | null>(null);
   const voicePhaseRef = useRef<VoiceStatus>('idle');
   const botSpeakingRef = useRef(false);
   const callerInterruptingRef = useRef(false);
@@ -299,6 +300,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       setTranscript([]);
       conversationRef.current = [];
       setElapsed(0);
+      callLogIdRef.current = null;
       recoveryAttemptsRef.current = 0;
     }
     setPending(null);
@@ -430,7 +432,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 setAudioClient(null);
                 void client.disconnect().catch(() => {});
               }, 15_000);
-              client.sendClientMessage('repair.session.resume', { messages: resumeMessages });
+              client.sendClientMessage('repair.session.resume', {
+                messages: resumeMessages,
+                callLogId: callLogIdRef.current,
+              });
               return;
             }
             recoveryAttemptsRef.current = 0;
@@ -595,6 +600,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             };
             if (message.type === 'repair.active.ack') {
               lastHeartbeatAckRef.current = Date.now();
+            }
+            if (message.type === 'repair.call.log' && typeof message.callLogId === 'string'
+              && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(message.callLogId)) {
+              callLogIdRef.current = message.callLogId;
             }
             if (message.type === 'repair.session.resumed') {
               if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
