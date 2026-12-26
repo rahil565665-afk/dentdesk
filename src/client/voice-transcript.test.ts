@@ -239,14 +239,26 @@ test('voice transcript uses only the canonical UserInput event, not the deprecat
   assert.doesNotMatch(source, /onUserTranscript:\s*\(data\)/);
 });
 
-test('server-detected microphone ingress stalls force a bounded local microphone restart', () => {
+test('server-detected microphone ingress stalls re-acquire the real input device with bounded recovery', () => {
   const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
   const handler = source.split("if (message.type === 'repair.audio.ingress.stalled')")[1]?.split(
     "if (message.type === 'repair.audio.ingress.restored')",
   )[0] ?? '';
   assert.match(handler, /restartMicrophoneForIngressStall\?\./);
+  assert.match(source, /client\.getAllMics\(\)/);
+  assert.match(source, /client\.updateMic\(deviceId\)/);
   assert.match(source, /client\.enableMic\(false\)/);
   assert.match(source, /client\.enableMic\(true\)/);
   assert.match(source, /ingressMicRestartAttempts >= 3/);
   assert.match(source, /repair\.audio\.ingress\.restored/);
 });
+
+test('interrupted assistant questions are explicitly requested on resume and never replayed as actions', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.match(source, /interruptedAssistantSpeechRef\.current = true/);
+  assert.match(source, /repeatInterruptedAssistantSpeech,/);
+  assert.match(source, /interruptedAssistantSpeechRef\.current = false/);
+  const api = readFileSync(new URL('../server/routes/api.ts', import.meta.url), 'utf8');
+  assert.match(api, /'audio_ingress_stalled',\s*'audio_ingress_restored'/);
+});
+
