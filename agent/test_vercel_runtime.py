@@ -319,19 +319,24 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('"repair.client.runtime.error"', handler)
         self.assertIn('"Browser reported voice runtime error (session=%s code=%s fatal=%s mode=%s phase=%s smoke_step=%d pending_function_calls=%d elapsed_ms=%s)"', handler)
         self.assertIn('safe_code = raw_code if isinstance(raw_code, str) and raw_code in allowed_codes else "unknown_voice_error"', handler)
-        self.assertIn('record_diagnostic("client_runtime_error"', handler)
-        self.assertIn('diagnostic_journal.snapshot(clear=True)', handler)
+        self.assertIn('session_logger.log(', handler)
         self.assertIn('"Calendar tool diagnostic sent (session=%s tool_call_id=%s status=%s)"', source)
         self.assertIn("time_zone=%s calendar_configured=%s", source)
 
-    def test_live_voice_runtime_errors_are_persisted_and_cartesia_tts_is_observed(self):
+    def test_live_voice_runtime_errors_use_an_independent_authenticated_http_channel(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
         handler = source.split('if message.type == "repair.client.runtime.error":', 1)[1].split(
             'if message.type == "repair.tool.diagnostic.ack":', 1
         )[0]
+        self.assertIn("Browser reported voice runtime error", handler)
+        self.assertIn("safe_phase", handler)
         self.assertNotIn("if text_only:", handler)
-        self.assertIn('"client_runtime_error"', handler)
-        self.assertIn("await record_voice_diagnostics(pending_events)", handler)
+        api_source = Path(__file__).parents[1].joinpath("src/server/routes/api.ts").read_text(encoding="utf-8")
+        client_source = Path(__file__).parents[1].joinpath("src/client/VoiceTester.tsx").read_text(encoding="utf-8")
+        self.assertIn("apiRouter.post('/tenants/:tenantId/voice-diagnostics'", api_source)
+        self.assertIn("await requireTenantRole(req, id)", api_source)
+        self.assertIn("insertVoiceDiagnosticEvents(id, input.events)", api_source)
+        self.assertIn("/api/tenants/\u0024{encodeURIComponent(tenant.id)}/voice-diagnostics", client_source)
         self.assertIn('@tts.event_handler("on_connected")', source)
         self.assertIn('@tts.event_handler("on_disconnected")', source)
         self.assertIn('@tts.event_handler("on_connection_error")', source)
