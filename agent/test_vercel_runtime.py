@@ -177,7 +177,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('@user_aggregator.event_handler("on_user_turn_inference_triggered")', source)
         self.assertIn('@assistant_aggregator.event_handler("on_assistant_turn_started")', source)
         self.assertIn('@assistant_aggregator.event_handler("on_assistant_turn_stopped")', source)
-        self.assertIn('"inference_triggers=%d"', source)
+        self.assertIn('Caller turn %d stopped', source)
+        self.assertIn('inference_triggers=%d)', source)
         self.assertIn('"Assistant response %d started after caller turn %d"', source)
 
     def test_bridge_uses_vercel_automation_bypass_header_when_configured(self):
