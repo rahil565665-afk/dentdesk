@@ -3,7 +3,20 @@ export const VOICE_HEARTBEAT_INTERVAL_MS = 5_000;
 export const VOICE_HEARTBEAT_TIMEOUT_MS = 30_000;
 export const VOICE_ACTIVITY_GRACE_MS = 20_000;
 export const MAX_AUTOMATIC_VOICE_RECOVERIES = 3;
-export const VOICE_RESPONSE_WARNING_MS = 30_000;
+export const VOICE_RESPONSE_WARNING_MS = 12_000;
+export const VOICE_TOKEN_REFRESH_BEFORE_EXPIRY_MS = 30_000;
+export const VOICE_TOKEN_REFRESH_RETRY_MS = 30_000;
+export const MICROPHONE_RECOVERY_DELAYS_MS = [350, 800, 1_500] as const;
+
+export function getVoiceTokenRefreshDelayMs(expiresAt: number, now = Date.now()): number {
+  if (!Number.isFinite(expiresAt) || !Number.isFinite(now)) return VOICE_TOKEN_REFRESH_RETRY_MS;
+  return Math.max(5_000, expiresAt - now - VOICE_TOKEN_REFRESH_BEFORE_EXPIRY_MS);
+}
+
+export function getMicrophoneRecoveryDelayMs(attempt: number): number | null {
+  if (!Number.isInteger(attempt) || attempt < 0 || attempt >= MICROPHONE_RECOVERY_DELAYS_MS.length) return null;
+  return MICROPHONE_RECOVERY_DELAYS_MS[attempt] ?? null;
+}
 
 export function hasVoiceHeartbeatExpired(lastAckAt: number, now: number): boolean {
   return !Number.isFinite(lastAckAt)
