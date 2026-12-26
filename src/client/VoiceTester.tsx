@@ -776,6 +776,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onBotLlmStarted: () => {
             lastVoiceActivityRef.current = Date.now();
+            if (selectedTextOnly) {
+              if (textSmokeRef.current.running && textSmokeRef.current.toolSeen) {
+                textSmokeRef.current.postToolResponseStarted = true;
+              }
+              voicePhaseRef.current = 'processing';
+              setStatus('processing');
+            }
             assistantOutputSeenRef.current.clear();
             outputSegmentRef.current = null;
             console.debug('[CounselDesk voice transcript]', {
@@ -784,6 +791,18 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               phase: voicePhaseRef.current,
               at: new Date().toISOString(),
             });
+          },
+          onBotLlmStopped: () => {
+            if (!selectedTextOnly) return;
+            if (textSmokeRef.current.running) {
+              const smoke = textSmokeRef.current;
+              if (!smoke.toolRequired || (smoke.toolSeen && smoke.postToolResponseStarted)) {
+                advanceTextSmoke();
+              }
+            } else {
+              voicePhaseRef.current = 'listening';
+              setStatus('listening');
+            }
           },
           onBotOutput: (data) => {
             lastVoiceActivityRef.current = Date.now();
@@ -922,6 +941,29 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               rejected_working_hours_count?: unknown;
               enabled_working_days?: unknown;
             };
+            if (message.type === 'repair.stt.status') {
+              const nextStatus = {
+                provider: typeof message.provider === 'string' ? message.provider : 'unknown',
+                state: typeof message.state === 'string' ? message.state : 'unknown',
+                errorCode: typeof message.errorCode === 'string' ? message.errorCode : null,
+              };
+              setSttStatus(nextStatus);
+              console.info('[CounselDesk voice STT]', {
+                event: 'provider-status',
+                ...nextStatus,
+                textOnly: message.textOnly === true,
+                at: new Date().toISOString(),
+              });
+            }
+            if (message.type === 'repair.text.mode.ready') {
+              serverReadyRef.current = true;
+              const greeting = typeof message.greeting === 'string' ? message.greeting : '';
+              if (greeting) appendTranscript({ role: 'assistant', text: greeting });
+              voicePhaseRef.current = 'listening';
+              setStatus('listening');
+              setError('');
+              logStartup('text-only-session-ready');
+            }
             if (message.type === 'repair.session.diagnostics') {
               voiceSessionIdRef.current = typeof message.sessionId === 'string' ? message.sessionId : null;
               console.info('[CounselDesk voice diagnostics]', {
@@ -938,6 +980,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               });
             }
             if (message.type === 'repair.tool.diagnostic') {
+              if (selectedTextOnly && textSmokeRef.current.running && textSmokeRef.current.toolRequired) {
+                textSmokeRef.current.toolSeen = true;
+              }
               console.info('[CounselDesk voice diagnostics]', {
                 event: 'tool-result',
                 sessionId: typeof message.sessionId === 'string' ? message.sessionId : 'unavailable',
@@ -992,7 +1037,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               resumeAckTimerRef.current = null;
               recoveryAttemptsRef.current = 0;
               setError('');
-              const ready = microphoneReadyRef.current;
+              const ready = selectedTextOnly || microphoneReadyRef.current;
+              serverReadyRef.current = true;
               voicePhaseRef.current = ready ? 'listening' : 'connecting';
               setStatus(ready ? 'listening' : 'connecting');
               appendTranscript({ role: 'system', text: 'Connection restored. The previous conversation has been resumed.' });
@@ -1014,12 +1060,20 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
             if (message.type === 'repair.transcription.empty') {
               clearTurnResponseTimer();
-              const ready = microphoneReadyRef.current;
+              const ready = selectedTextOnly || microphoneReadyRef.current;
               voicePhaseRef.current = ready ? 'listening' : 'connecting';
               setStatus(ready ? 'listening' : 'connecting');
-              const feedback = 'I couldn’t make out clear speech. Please repeat after the receptionist finishes speaking; headphones can help prevent speaker echo.';
+              const feedback = 'I couldn’t make out clear speech. I’m still connected. Please repeat once the receptionist finishes; if this continues, check the microphone input and speech provider status.';
               setError(feedback);
               appendTranscript({ role: 'system', text: feedback });
+              console.warn('[CounselDesk voice STT]', {
+                event: 'empty-final-transcription',
+                sttState: typeof message.sttState === 'string' ? message.sttState : 'unknown',
+                audioFrameCount: typeof message.audio_frame_count === 'number' ? message.audio_frame_count : null,
+                nonemptyAudioFrames: typeof message.nonempty_audio_frame_count === 'number' ? message.nonempty_audio_frame_count : null,
+                provider: typeof message.provider === 'string' ? message.provider : 'unknown',
+                at: new Date().toISOString(),
+              });
             }
             if (message.type === 'repair.approval.request' && typeof message.approvalId === 'string' && typeof message.operation === 'string' && message.summary && typeof message.summary === 'object') {
               const details = message.summary as Record<string, unknown>;
@@ -1074,17 +1128,19 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       voicePhaseRef.current = 'connecting';
       setStatus('connecting');
 
-      // Prepare the bot audio player synchronously from the Start-button gesture.
-      // The PipecatClient options above keep mic/camera disabled during this
-      // initialization, so it does not wait on or request microphone permission.
-      // connect() shares this pending media/player initialization internally.
-      const playerWarmup = client.initDevices();
-      void playerWarmup.then(() => {
-        logStartup('browser-audio-player-ready');
-      }).catch((cause: unknown) => {
-        const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
-        console.error('[CounselDesk voice startup]', { stage: 'browser-audio-player-failed', errorName });
-      });
+      if (!selectedTextOnly) {
+        // Unlock the browser player during the trusted click; text-only mode
+        // deliberately skips device initialization and requests no microphone.
+        const playerWarmup = client.initDevices();
+        void playerWarmup.then(() => {
+          logStartup('browser-audio-player-ready');
+        }).catch((cause: unknown) => {
+          const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
+          console.error('[CounselDesk voice startup]', { stage: 'browser-audio-player-failed', errorName });
+        });
+      } else {
+        logStartup('text-only-media-initialization-skipped');
+      }
 
       // Do not await the health warm-up or microphone permission. With both
       // media options disabled at construction, client.connect() can establish
@@ -1098,6 +1154,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         return;
       }
       websocketConnectAttempted = true;
+      logStartup('websocket-connect-started');
       if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
       const maybeRollover = () => {
         rolloverTimerRef.current = null;
@@ -1119,14 +1176,14 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         setStatus('connecting');
         void client.disconnect().catch(() => {});
       };
-      rolloverTimerRef.current = window.setTimeout(maybeRollover, VOICE_CONNECTION_ROLLOVER_MS);
+      if (!selectedTextOnly) rolloverTimerRef.current = window.setTimeout(maybeRollover, VOICE_CONNECTION_ROLLOVER_MS);
       lastHeartbeatAckRef.current = Date.now();
       await client.connect({ wsUrl: websocketUrl, token: tokenData.token });
       logStartup('assistant-connection-ready');
       if (runController.signal.aborted || clientRef.current !== client || sessionFailed) {
         if (clientRef.current === client) clientRef.current = null;
         await client.disconnect().catch(() => {});
-      } else if (clientRef.current === client) {
+      } else if (clientRef.current === client && !selectedTextOnly) {
         heartbeatRef.current = window.setInterval(() => {
           if (clientRef.current !== client) return;
           const heartbeatNow = Date.now();
