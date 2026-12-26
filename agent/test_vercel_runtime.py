@@ -503,31 +503,3 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-    def test_websocket_lifecycle_diagnostics_distinguish_peer_disconnect_from_server_close(self):
-        class FakeWebSocket:
-            def __init__(self):
-                self.receive_message = {"type": "websocket.disconnect", "code": 1006}
-                self.sent = []
-
-            async def receive(self):
-                return self.receive_message
-
-            async def send(self, message):
-                self.sent.append(message)
-
-        async def run():
-            socket = FakeWebSocket()
-            _instrument_websocket_lifecycle(socket)
-            peer = await socket._receive()
-            await socket._send({"type": "websocket.close", "code": 1011})
-            return socket, peer
-
-        with self.assertLogs("voice.transport", level="WARNING") as captured:
-            socket, peer = asyncio.run(run())
-        self.assertEqual(peer["code"], 1006)
-        self.assertEqual(socket.sent[0]["code"], 1011)
-        logs = "\n".join(captured.output)
-        self.assertIn("WebSocket peer disconnected (close_code=1006", logs)
-        self.assertIn("WebSocket server sent close (close_code=1011", logs)
