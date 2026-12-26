@@ -57,6 +57,30 @@ Run:
 
     python -m unittest discover -s . -p 'test_*.py'
 
+## Voice session and scheduling diagnostics
+
+The browser sends an application heartbeat every **5 seconds**. If no valid, in-order heartbeat acknowledgement arrives for **15 seconds**, the client treats the socket as half-open and starts bounded recovery. Up to **three** automatic resume attempts are allowed. A **30-second** assistant-response watchdog displays a waiting warning; it does not close the socket or mark the call complete. Stale or out-of-order heartbeat acknowledgements cannot reset the watchdog.
+
+Every accepted voice session receives a short random diagnostic session ID. Browser console events use these prefixes:
+
+- `[CounselDesk voice diagnostics]`: session readiness, whether the firm's calendar is configured, registered tools, and calendar tool outcomes.
+- `[CounselDesk voice transport]`: heartbeat send/ack, missed acknowledgements, actual disconnects, and recovery attempts.
+- `[CounselDesk voice turns]`: caller speech lifecycle.
+- `[CounselDesk voice startup]`, `[CounselDesk voice devices]`, and `[CounselDesk voice audio]`: startup stages and browser media lifecycle.
+
+The server writes structured, privacy-safe events under `voice.session`, `voice.tools`, and `voice.calendar`. Use the session ID to correlate a browser diagnostic with server logs. The logs include stage, elapsed milliseconds, heartbeat/turn counters, tool name, tool-call ID, calendar HTTP status, error code, and slot count. They must not include caller transcripts, phone numbers, email addresses, tool arguments, provider response bodies, API keys, or connection cookies.
+
+### Open consultation slots
+
+The LLM tool is named `open_consultation_slots`. It is the only source of live availability; working hours alone are never treated as proof that a slot is free. When the caller asks to see open appointments without giving a date range, the tool checks the next **seven local calendar days** in the firm's configured IANA timezone. Caller-specified date-only end dates are inclusive. Explicit ranges are limited to 14 days.
+
+The Cal.com request is bounded by a **9-second** provider deadline and the Pipecat tool handler has a **12-second** deadline as a final guard. The tool returns structured outcomes:
+
+- `ok=true`: real slots found (or an empty list) after checking Cal.com and firm working hours.
+- `ok=false`: availability could not be verified; a stable `errorCode` distinguishes not-configured, authentication, network, timeout, rate-limit, invalid-response, and internal failures.
+
+An empty `availability` array is not a provider error. A failed check must never be described as proof that no appointments are available, and the assistant must offer staff follow-up rather than inventing times. Booking, rescheduling, and cancellation still require explicit browser approval and are not replayed during reconnect.
+
 ## Vercel duration limit
 
 The current Vercel Hobby project allows a maximum function duration of 300 seconds. The WebSocket may close after about five minutes. The UI warns at four minutes. Vercel Pro documents up to 800 seconds, subject to the project's plan and function configuration.

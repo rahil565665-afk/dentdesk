@@ -1,6 +1,46 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildVoiceResumeMessages, getVoiceAuthorizationError, getVoiceConnectError, getVoiceErrorDetails, shouldReportUnexpectedDisconnect } from './voice-session.js';
+import {
+  buildVoiceResumeMessages,
+  getVoiceAuthorizationError,
+  getVoiceConnectError,
+  getVoiceErrorDetails,
+  hasVoiceHeartbeatExpired,
+  isFreshVoiceHeartbeatAck,
+  MAX_AUTOMATIC_VOICE_RECOVERIES,
+  VOICE_HEARTBEAT_INTERVAL_MS,
+  VOICE_HEARTBEAT_TIMEOUT_MS,
+  VOICE_RESPONSE_WARNING_MS,
+  shouldReportUnexpectedDisconnect,
+} from './voice-session.js';
+
+test('voice heartbeat checks run every five seconds and recover after fifteen seconds without an ack', () => {
+  assert.equal(VOICE_HEARTBEAT_INTERVAL_MS, 5_000);
+  assert.equal(VOICE_HEARTBEAT_TIMEOUT_MS, 15_000);
+  assert.equal(hasVoiceHeartbeatExpired(10_000, 24_999), false);
+  assert.equal(hasVoiceHeartbeatExpired(10_000, 25_000), true);
+});
+
+test('voice heartbeat rejects invalid timestamps as expired instead of waiting indefinitely', () => {
+  assert.equal(hasVoiceHeartbeatExpired(Number.NaN, 10_000), true);
+  assert.equal(hasVoiceHeartbeatExpired(10_000, Number.NaN), true);
+});
+
+test('heartbeat acknowledgements must be new and must match a sequence sent by this client', () => {
+  assert.equal(isFreshVoiceHeartbeatAck(4, 5, 5), true);
+  assert.equal(isFreshVoiceHeartbeatAck(4, 4, 5), false);
+  assert.equal(isFreshVoiceHeartbeatAck(4, 3, 5), false);
+  assert.equal(isFreshVoiceHeartbeatAck(4, 6, 5), false);
+  assert.equal(isFreshVoiceHeartbeatAck(4, Number.NaN, 5), false);
+});
+
+test('voice recovery is bounded but allows three automatic reconnect attempts', () => {
+  assert.equal(MAX_AUTOMATIC_VOICE_RECOVERIES, 3);
+});
+
+test('a slow assistant response warns the caller without closing the voice session', () => {
+  assert.equal(VOICE_RESPONSE_WARNING_MS, 30_000);
+});
 
 test('graceful assistant goodbye does not report a transport failure', () => assert.equal(shouldReportUnexpectedDisconnect(true, false, false), false));
 test('user-requested stop does not report a transport failure', () => assert.equal(shouldReportUnexpectedDisconnect(false, true, false), false));

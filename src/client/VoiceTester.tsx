@@ -3,7 +3,19 @@ import { PipecatClient, RTVIEvent } from '@pipecat-ai/client-js';
 import { ProtobufFrameSerializer, WebSocketTransport } from '@pipecat-ai/websocket-transport';
 import { AudioLines, Check, CircleStop, Headphones, Mic, MicOff, Phone, ShieldAlert, X } from 'lucide-react';
 import type { Company, VoiceStatus } from './types.js';
-import { buildVoiceResumeMessages, getVoiceAuthorizationError, getVoiceConnectError, getVoiceErrorDetails, shouldReportUnexpectedDisconnect } from './voice-session.js';
+import {
+  buildVoiceResumeMessages,
+  getVoiceAuthorizationError,
+  getVoiceConnectError,
+  getVoiceErrorDetails,
+  hasVoiceHeartbeatExpired,
+  isFreshVoiceHeartbeatAck,
+  MAX_AUTOMATIC_VOICE_RECOVERIES,
+  VOICE_HEARTBEAT_INTERVAL_MS,
+  VOICE_HEARTBEAT_TIMEOUT_MS,
+  VOICE_RESPONSE_WARNING_MS,
+  shouldReportUnexpectedDisconnect,
+} from './voice-session.js';
 import { getAudioPlaybackFailure } from './voice-audio.js';
 import { shouldRenderAssistantOutput } from './voice-transcript.js';
 
@@ -15,11 +27,8 @@ interface VoiceTokenResponse { token: string; expiresInSeconds: number; }
 // writing caller data to localStorage, sessionStorage, or another browser store.
 const transcriptCache = new Map<string, Transcript[]>();
 
-const TURN_RESPONSE_TIMEOUT_MS = 75_000;
+const TURN_RESPONSE_TIMEOUT_MS = VOICE_RESPONSE_WARNING_MS;
 const VOICE_CONNECTION_ROLLOVER_MS = 240_000;
-const HEARTBEAT_INTERVAL_MS = 15_000;
-const HEARTBEAT_TIMEOUT_MS = 45_000;
-const MAX_AUTOMATIC_RECOVERIES = 2;
 
 function BotAudioOutput({
   client,
@@ -231,6 +240,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const recoveryAttemptsRef = useRef(0);
   const lastHeartbeatAckRef = useRef(0);
   const heartbeatSequenceRef = useRef(0);
+  const lastHeartbeatAckSequenceRef = useRef(0);
+  const voiceSessionIdRef = useRef<string | null>(null);
   const pendingRef = useRef<Pending | null>(pending);
   const callLogIdRef = useRef<string | null>(null);
   const voicePhaseRef = useRef<VoiceStatus>('idle');
@@ -358,6 +369,14 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       turnResponseTimerRef.current = window.setTimeout(() => {
         turnResponseTimerRef.current = null;
         if (clientRef.current !== sessionClient) return;
+        console.warn('[CounselDesk voice turns]', {
+          event: 'assistant-response-watchdog-fired',
+          sessionId: voiceSessionIdRef.current ?? 'unavailable',
+          timeoutMs: TURN_RESPONSE_TIMEOUT_MS,
+          phase: voicePhaseRef.current,
+          approvalPending: Boolean(pendingRef.current),
+          at: new Date().toISOString(),
+        });
         // This is a UI watchdog only. The server may still be generating or
         // completing a tool call, so never mark the microphone as ready for a
         // new user turn or encourage the caller to repeat a request here.
@@ -397,6 +416,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
     resumeAckTimerRef.current = null;
     reconnectRequestedRef.current = false;
+    voiceSessionIdRef.current = null;
     setError('');
     if (!resumeSession) {
       setTranscript([]);
@@ -487,6 +507,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           onDisconnected: () => {
             // Ignore a late disconnect callback from a prior call after a new call has started.
             if (clientRef.current !== client) return;
+            console.warn('[CounselDesk voice transport]', {
+              event: 'transport-disconnected',
+              phase: voicePhaseRef.current,
+              recoveryAttempt: recoveryAttemptsRef.current,
+              approvalPending: Boolean(pendingRef.current),
+              at: new Date().toISOString(),
+            });
             if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
             heartbeatRef.current = null;
             if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
@@ -523,21 +550,34 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 pendingRef.current = null;
                 return;
               }
-              if (recoveryAttemptsRef.current < MAX_AUTOMATIC_RECOVERIES) {
+              if (recoveryAttemptsRef.current < MAX_AUTOMATIC_VOICE_RECOVERIES) {
                 recoveryAttemptsRef.current += 1;
                 const attempt = recoveryAttemptsRef.current;
+                const delayMs = Math.min(800 * attempt, 2_400);
+                console.warn('[CounselDesk voice transport]', {
+                  event: 'recovery-scheduled',
+                  attempt,
+                  maxAttempts: MAX_AUTOMATIC_VOICE_RECOVERIES,
+                  delayMs,
+                  at: new Date().toISOString(),
+                });
                 setError('The voice connection was interrupted. Reconnecting and restoring the conversation…');
                 voicePhaseRef.current = 'connecting';
                 setStatus('connecting');
                 recoveryTimerRef.current = window.setTimeout(() => {
                   recoveryTimerRef.current = null;
-                  if (!runAbortRef.current?.signal.aborted && !clientRef.current && !startingRef.current) {
-                    void start({ resume: true });
-                  }
-                }, Math.min(800 * attempt, 2_400));
+                  const canStart = !runAbortRef.current?.signal.aborted && !clientRef.current && !startingRef.current;
+                  console.info('[CounselDesk voice transport]', {
+                    event: 'recovery-attempt-started',
+                    attempt,
+                    canStart,
+                    at: new Date().toISOString(),
+                  });
+                  if (canStart) void start({ resume: true });
+                }, delayMs);
                 return;
               }
-              setError('The voice connection could not be restored after two attempts. Your transcript is still visible; start a new call to continue.');
+              setError('The voice connection could not be restored after three attempts. Your transcript is still visible; start a new call to continue.');
               voicePhaseRef.current = 'error';
               setStatus('error');
               setPending(null);
@@ -684,7 +724,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           onBotLlmStarted: () => {
             assistantOutputSeenRef.current.clear();
             outputSegmentRef.current = null;
-            console.debug('[CounselDesk voice transcript]', { event: 'assistant-response-started', at: new Date().toISOString() });
+            console.debug('[CounselDesk voice transcript]', {
+              event: 'assistant-response-started',
+              sessionId: voiceSessionIdRef.current ?? 'unavailable',
+              phase: voicePhaseRef.current,
+              at: new Date().toISOString(),
+            });
           },
           onBotOutput: (data) => {
             if (!data.text?.trim()) return;
@@ -734,6 +779,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               endCallTimerRef.current = null;
             }
             setError('');
+            console.info('[CounselDesk voice turns]', {
+              event: 'caller-started-speaking',
+              sessionId: voiceSessionIdRef.current ?? 'unavailable',
+              phase: voicePhaseRef.current,
+              at: new Date().toISOString(),
+            });
             assistantOutputSeenRef.current.clear();
             outputSegmentRef.current = null;
             voicePhaseRef.current = 'processing';
@@ -787,13 +838,62 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               phoneTransferred?: unknown;
               calendarBooked?: unknown;
               dashboardSaved?: unknown;
+              sessionId?: unknown;
+              calendarConfigured?: unknown;
+              registeredTools?: unknown;
+              calendarConfigurationError?: unknown;
+              toolName?: unknown;
+              toolCallId?: unknown;
+              status?: unknown;
+              durationMs?: unknown;
+              errorCode?: unknown;
+              slotCount?: unknown;
             };
+            if (message.type === 'repair.session.diagnostics') {
+              voiceSessionIdRef.current = typeof message.sessionId === 'string' ? message.sessionId : null;
+              console.info('[CounselDesk voice diagnostics]', {
+                event: 'session-ready',
+                sessionId: voiceSessionIdRef.current ?? 'unavailable',
+                calendarConfigured: message.calendarConfigured === true,
+                calendarConfigurationError: typeof message.calendarConfigurationError === 'string'
+                  ? message.calendarConfigurationError
+                  : null,
+                registeredTools: Array.isArray(message.registeredTools)
+                  ? message.registeredTools.filter((item): item is string => typeof item === 'string').slice(0, 12)
+                  : [],
+                at: new Date().toISOString(),
+              });
+            }
+            if (message.type === 'repair.tool.diagnostic') {
+              console.info('[CounselDesk voice diagnostics]', {
+                event: 'tool-result',
+                sessionId: typeof message.sessionId === 'string' ? message.sessionId : 'unavailable',
+                toolName: typeof message.toolName === 'string' ? message.toolName : 'unknown',
+                toolCallId: typeof message.toolCallId === 'string' ? message.toolCallId : 'unavailable',
+                status: typeof message.status === 'string' ? message.status : 'unknown',
+                durationMs: typeof message.durationMs === 'number' ? message.durationMs : null,
+                errorCode: typeof message.errorCode === 'string' ? message.errorCode : null,
+                slotCount: typeof message.slotCount === 'number' ? message.slotCount : null,
+                at: new Date().toISOString(),
+              });
+            }
             if (message.type === 'repair.active.ack') {
-              lastHeartbeatAckRef.current = Date.now();
               const sequence = typeof message.sequence === 'number' ? message.sequence : null;
-              console.debug('[CounselDesk voice transport]', {
-                event: 'heartbeat-acknowledged',
+              const accepted = sequence !== null && isFreshVoiceHeartbeatAck(
+                lastHeartbeatAckSequenceRef.current,
                 sequence,
+                heartbeatSequenceRef.current,
+              );
+              if (accepted && sequence !== null) {
+                lastHeartbeatAckSequenceRef.current = sequence;
+                lastHeartbeatAckRef.current = Date.now();
+              }
+              console.debug('[CounselDesk voice transport]', {
+                event: accepted ? 'heartbeat-acknowledged' : 'heartbeat-ack-ignored',
+                sessionId: typeof message.sessionId === 'string' ? message.sessionId : 'unavailable',
+                sequence,
+                lastAcceptedSequence: lastHeartbeatAckSequenceRef.current,
+                lastSentSequence: heartbeatSequenceRef.current,
                 at: new Date().toISOString(),
               });
             }
@@ -943,8 +1043,15 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       } else if (clientRef.current === client) {
         heartbeatRef.current = window.setInterval(() => {
           if (clientRef.current !== client) return;
-          if (Date.now() - lastHeartbeatAckRef.current > HEARTBEAT_TIMEOUT_MS) {
+          if (hasVoiceHeartbeatExpired(lastHeartbeatAckRef.current, Date.now())) {
             reconnectRequestedRef.current = true;
+            console.warn('[CounselDesk voice transport]', {
+              event: 'heartbeat-ack-timeout',
+              lastAckAgeMs: Date.now() - lastHeartbeatAckRef.current,
+              lastSentSequence: heartbeatSequenceRef.current,
+              timeoutMs: VOICE_HEARTBEAT_TIMEOUT_MS,
+              at: new Date().toISOString(),
+            });
             setError('The voice server stopped responding. Reconnecting and restoring the conversation…');
             setStatus('connecting');
             if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
@@ -958,14 +1065,23 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             console.debug('[CounselDesk voice transport]', {
               event: 'heartbeat-sent',
               sequence,
+              lastAckAgeMs: Date.now() - lastHeartbeatAckRef.current,
               at: new Date().toISOString(),
             });
-          } catch {
+          } catch (cause) {
+            const errorName = cause && typeof cause === 'object' && 'name' in cause
+              ? String(cause.name)
+              : 'UnknownError';
+            console.warn('[CounselDesk voice transport]', {
+              event: 'heartbeat-send-failed',
+              errorName,
+              at: new Date().toISOString(),
+            });
             reconnectRequestedRef.current = true;
             setStatus('connecting');
             void client.disconnect().catch(() => {});
           }
-        }, HEARTBEAT_INTERVAL_MS);
+        }, VOICE_HEARTBEAT_INTERVAL_MS);
       }
     } catch (cause) {
       if (!runController.signal.aborted) {

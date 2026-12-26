@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -80,6 +80,70 @@ def extract_slot_ranges(raw_slots: Any) -> list[tuple[datetime, datetime]]:
             parsed.append((start, end))
     return parsed
 
+
+
+def build_availability_window(
+    start_value: Any,
+    end_value: Any,
+    *,
+    time_zone: str,
+    now: datetime,
+    default_days: int = 7,
+    max_days: int = 14,
+) -> tuple[datetime, datetime]:
+    """Resolve an optional caller date range to a bounded, timezone-aware UTC window.
+
+    With no dates, the tool checks the next seven local calendar days. A date-only
+    end is inclusive of that local day; a date-only start on today begins now.
+    """
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("The availability reference time must include a timezone")
+    if default_days < 1 or max_days < default_days:
+        raise ValueError("The availability window configuration is invalid")
+    try:
+        zone = ZoneInfo(time_zone)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError("Configured business timezone is not a valid IANA timezone") from None
+
+    now_utc = now.astimezone(timezone.utc)
+    local_now = now.astimezone(zone)
+
+    def parse_bound(value: Any, label: str, *, inclusive_date_end: bool = False) -> datetime | None:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        if not isinstance(value, str):
+            raise ValueError(f"{label} must be an ISO-8601 date or datetime")
+        raw = value.strip()
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+            try:
+                parsed_date = datetime.fromisoformat(raw).date()
+            except ValueError:
+                raise ValueError(f"{label} must be a valid calendar date") from None
+            parsed = datetime.combine(parsed_date, time.min, tzinfo=zone)
+            if inclusive_date_end:
+                parsed += timedelta(days=1)
+            elif parsed_date == local_now.date():
+                parsed = local_now
+            return parsed.astimezone(timezone.utc)
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            raise ValueError(f"{label} must be an ISO-8601 date or datetime") from None
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            raise ValueError(f"{label} must include a timezone")
+        return parsed.astimezone(timezone.utc)
+
+    start = parse_bound(start_value, "start") or now_utc
+    end = parse_bound(end_value, "end", inclusive_date_end=True)
+    if end is None:
+        end = start.astimezone(zone) + timedelta(days=default_days)
+        end = end.astimezone(timezone.utc)
+
+    if start < now_utc:
+        raise ValueError("Requested availability range must start now or in the future")
+    if end <= start or end - start > timedelta(days=max_days):
+        raise ValueError(f"Requested availability range must be positive and no longer than {max_days} days")
+    return start, end
 
 def filter_slots_to_working_hours(
     raw_slots: Any,

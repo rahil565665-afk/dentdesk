@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timezone
 
 from calcom import CalComClient, CalComError
@@ -51,6 +52,62 @@ class CalComAvailabilityTests(unittest.TestCase):
         self.assertEqual(captured["params"]["bookingUidToReschedule"], "booking-123")
         self.assertIn("2026-06-01", result)
         self.assertNotIn("slots", result)
+
+    def test_calcom_errors_expose_stable_non_sensitive_codes(self):
+        error = CalComError("safe message")
+        self.assertEqual(error.code, "calendar_provider_error")
+        self.assertEqual(str(error), "safe message")
+
+    def test_provider_http_errors_are_classified_without_exposing_response_bodies(self):
+        class FakeResponse:
+            def __init__(self, status_code):
+                self.status_code = status_code
+
+        class FakeAsyncClient:
+            def __init__(self, response):
+                self.response = response
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return False
+
+            async def request(self, *_args, **_kwargs):
+                return self.response
+
+        expected = {
+            403: "calendar_auth_error",
+            404: "calendar_record_not_found",
+            409: "calendar_slot_unavailable",
+            429: "calendar_rate_limited",
+            503: "calendar_http_error",
+        }
+        for status, code in expected.items():
+            with self.subTest(status=status):
+                with patch("calcom.httpx.AsyncClient", lambda **_kwargs: FakeAsyncClient(FakeResponse(status))):
+                    with self.assertRaises(CalComError) as caught:
+                        asyncio.run(self.client._request("GET", "/slots", version="2024-09-04"))
+                self.assertEqual(caught.exception.code, code)
+                self.assertNotIn("test-api-key", str(caught.exception))
+
+    def test_provider_timeout_has_a_specific_code_and_sanitized_message(self):
+        class FakeAsyncClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return False
+
+            async def request(self, *_args, **_kwargs):
+                import httpx
+                raise httpx.ReadTimeout("private provider request details")
+
+        with patch("calcom.httpx.AsyncClient", lambda **_kwargs: FakeAsyncClient()):
+            with self.assertRaises(CalComError) as caught:
+                asyncio.run(self.client._request("GET", "/slots", version="2024-09-04"))
+        self.assertEqual(caught.exception.code, "calendar_timeout")
+        self.assertNotIn("private provider request details", str(caught.exception))
 
     def test_slots_rejects_naive_or_reversed_ranges(self):
         with self.assertRaises(CalComError):
