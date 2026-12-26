@@ -143,3 +143,13 @@ test('text-only caller messages are inserted before sending and server echoes ca
   assert.ok(source.includes('appendTranscript({ role: "user", text: content })'));
   assert.ok(source.includes("rows.some((item) => item.role === 'assistant' && item.text === greeting)"));
 });
+
+
+test('text smoke test correlates each step and calendar result with its active WebSocket session', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.ok(source.includes('client.sendClientMessage("repair.text.smoke.step.started"'));
+  assert.ok(source.includes('client.sendClientMessage("repair.tool.diagnostic.ack"'));
+  assert.ok(source.includes('event: "step-sent"'));
+  assert.ok(source.includes('event: "calendar-diagnostic-received"'));
+  assert.ok(source.includes("voiceSessionIdRef.current ?? \"unavailable\""));
+});
