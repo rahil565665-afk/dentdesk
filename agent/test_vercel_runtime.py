@@ -522,6 +522,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('"type": "repair.text.mode.ready"', session)
         self.assertIn("get_open_consultation_slots", source)
         self.assertIn("repair.approval.response", session)
+        self.assertIn('on_client_ready"', session)
+        self.assertIn("repair.text.mode.ready", session)
 
     def test_stt_failure_diagnostics_capture_audio_ingress_and_turn_lifecycle_without_pii(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
