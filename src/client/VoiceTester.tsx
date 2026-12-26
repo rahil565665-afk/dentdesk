@@ -1350,7 +1350,56 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 processorUsable: typeof message.processorUsable === 'boolean' ? message.processorUsable : null,
                 at: new Date().toISOString(),
               });
-              setError("Voice runtime diagnostic: " + code + " (" + stage + ").");
+              const processorUsable = message.processorUsable === false ? false
+                : typeof message.processorUsable === 'boolean' ? message.processorUsable : null;
+              if (processorUsable === false) {
+                clearTurnResponseTimer();
+                if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
+                endCallTimerRef.current = null;
+                if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
+                heartbeatRef.current = null;
+                if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
+                rolloverTimerRef.current = null;
+                if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
+                resumeAckTimerRef.current = null;
+                if (selectedTextOnly) {
+                  sessionFailed = true;
+                  if (textSmokeRef.current.running) {
+                    stopTextSmoke("Smoke test stopped because the voice runtime marked a processor unavailable (" + code + ").", true);
+                  }
+                  voicePhaseRef.current = 'error';
+                  setStatus('error');
+                  if (clientRef.current === client) clientRef.current = null;
+                  setAudioClient(null);
+                  void client.disconnect().catch(() => {});
+                } else if (pendingRef.current) {
+                  sessionFailed = true;
+                  setError('The voice processor failed while caller approval was pending. No action was replayed; review the firm activity before starting another call.');
+                  voicePhaseRef.current = 'error';
+                  setStatus('error');
+                  setPending(null);
+                  pendingRef.current = null;
+                  if (clientRef.current === client) clientRef.current = null;
+                  setAudioClient(null);
+                  void client.disconnect().catch(() => {});
+                } else if (shouldRecoverFromFatalVoiceError(true, false, code)) {
+                  reconnectRequestedRef.current = true;
+                  setError('A voice processor became unavailable. Reconnecting and restoring the conversation…');
+                  voicePhaseRef.current = 'connecting';
+                  setStatus('connecting');
+                  void client.disconnect().catch(() => {});
+                } else {
+                  sessionFailed = true;
+                  setError("Voice runtime diagnostic: " + code + " (" + stage + ").");
+                  voicePhaseRef.current = 'error';
+                  setStatus('error');
+                  if (clientRef.current === client) clientRef.current = null;
+                  setAudioClient(null);
+                  void client.disconnect().catch(() => {});
+                }
+              } else {
+                setError("Voice runtime diagnostic: " + code + " (" + stage + ").");
+              }
             }
             if (message.type === 'repair.stt.status') {
               const nextStatus = {
