@@ -19,6 +19,7 @@ import jwt
 from loguru import logger as pipecat_logger
 from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
+from pipecat.adapters.llm.schemas.direct_function import tool_options
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.frames.frames import LLMRunFrame, TTSSpeakFrame
@@ -43,7 +44,7 @@ from pipecat.workers.runner import WorkerRunner
 
 if __package__:
     from .calcom import CalComClient, CalComError
-    from .scheduling import filter_slots_to_working_hours, find_exact_available_slot
+    from .scheduling import build_availability_window, filter_slots_to_working_hours, find_exact_available_slot
     from .supabase_config import (
         TenantConfigError,
         reset_bridge_context,
@@ -57,7 +58,7 @@ if __package__:
     )
 else:
     from calcom import CalComClient, CalComError
-    from scheduling import filter_slots_to_working_hours, find_exact_available_slot
+    from scheduling import build_availability_window, filter_slots_to_working_hours, find_exact_available_slot
     from supabase_config import (
         TenantConfigError,
         reset_bridge_context,
@@ -515,8 +516,16 @@ CONSULTATIONS AND CALENDAR:
 - Use the firm's configured consultation hours and IANA timezone when checking whether a proposed
   consultation fits. Cal.com is an optional connector for confirming, booking, rescheduling or
   cancelling external calendar events.
-- Offer only times returned by the availability tool when configured. Without the calendar
-  connection, collect a preferred callback window and explain that staff must confirm it.
+- When the caller asks to see open appointment slots, call open_consultation_slots immediately.
+  If the caller has not specified dates, omit start and end; the tool checks the next seven local
+  calendar days automatically. For a specified range, pass ISO-8601 dates or timezone-aware
+  datetimes. Never ask for a date merely to make the availability tool callable.
+- Offer only times returned by open_consultation_slots. An empty availability list means no
+  openings were found in the checked window. An ok=false result means the check failed; explain
+  that availability could not be verified and offer a staff callback or another range. Never
+  describe a tool error as proof that no appointments are available.
+- Without the calendar connection, collect a preferred callback window and explain that staff
+  must confirm it.
 - Never claim a consultation is booked, rescheduled or cancelled until the calendar confirms.
 - Booking, rescheduling and cancellation require explicit browser approval of the exact action.
   Spoken consent alone is not approval. Confirm the attendee email matches an existing booking
@@ -603,8 +612,10 @@ async def _run_session(
 ) -> bool:
     """Run one tenant-scoped Pipecat pipeline with preloaded firm configuration."""
     session_started_at = asyncio.get_running_loop().time()
+    session_id = secrets.token_hex(8)
     session_diagnostics = {"heartbeats": 0, "resume_messages": 0, "disconnects": 0}
     session_logger = logging.getLogger("voice.session")
+    tool_logger = logging.getLogger("voice.tools")
     credentials = clinic.get("provider_credentials", {})
     if not isinstance(credentials, dict):
         credentials = {}
@@ -629,13 +640,26 @@ async def _run_session(
             api_key=calcom_key,
         )
         cal_error: str | None = None
+        cal_error_code: str | None = None
     except CalComError as exc:
         cal = None
         cal_error = str(exc)
+        cal_error_code = exc.code
+
+    session_logger.info(
+        "Voice session initialized (session=%s mode=%s resume=%s calendar_configured=%s calendar_tool=open_consultation_slots)",
+        session_id,
+        mode,
+        resume_requested,
+        cal is not None,
+    )
 
     def require_cal() -> CalComClient:
         if cal is None:
-            raise CalComError(cal_error or "Cal.com scheduling is not configured")
+            raise CalComError(
+                cal_error or "Cal.com scheduling is not configured",
+                code=cal_error_code or "calendar_not_configured",
+            )
         return cal
 
     async def find_bookable_slot(
@@ -669,26 +693,72 @@ async def _run_session(
             working_hours=working_hours,
         )
 
-    async def check_availability(params: FunctionCallParams) -> None:
+    async def emit_calendar_tool_diagnostic(
+        *,
+        tool_call_id: str,
+        status: str,
+        duration_ms: int,
+        error_code: str | None = None,
+        slot_count: int | None = None,
+    ) -> None:
+        diagnostic = {
+            "type": "repair.tool.diagnostic",
+            "toolName": "open_consultation_slots",
+            "toolCallId": tool_call_id,
+            "status": status,
+            "durationMs": duration_ms,
+        }
+        if error_code:
+            diagnostic["errorCode"] = error_code
+        if slot_count is not None:
+            diagnostic["slotCount"] = slot_count
         try:
-            start = _aware_iso(params.arguments.get("start"), "start")
-            end = _aware_iso(params.arguments.get("end"), "end")
-            now = datetime.now(timezone.utc)
-            if start < now or end <= start or end - start > timedelta(days=14):
-                raise ValueError("Requested availability range must be future-dated and at most 14 days")
-            zone_name = clinic.get("timezone") or "America/New_York"
-            try:
-                ZoneInfo(zone_name)
-            except ZoneInfoNotFoundError as exc:
-                raise ValueError("Configured business timezone is not a valid IANA timezone") from exc
+            await worker.rtvi.send_server_message(diagnostic)
+        except (RuntimeError, OSError):
+            tool_logger.debug(
+                "Calendar tool diagnostic could not be sent (session=%s tool_call_id=%s)",
+                session_id,
+                tool_call_id,
+            )
 
-            # Working hours alone do not prove that a slot is free. Ask Cal.com,
-            # which accounts for the event schedule and any connected busy calendars.
-            provider_data = await require_cal().available_slots(start, end, zone_name)
-            # Cal.com returns the date-keyed slot map directly under data.
+    @tool_options(timeout_secs=12.0)
+    async def open_consultation_slots(params: FunctionCallParams) -> None:
+        """Find real consultation openings; defaults to the next seven days."""
+        started = asyncio.get_running_loop().time()
+        raw_call_id = getattr(params, "tool_call_id", None)
+        tool_call_id = (
+            raw_call_id
+            if isinstance(raw_call_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", raw_call_id)
+            else "unavailable"
+        )
+        arguments = params.arguments if isinstance(params.arguments, dict) else {}
+        zone_name = clinic.get("timezone") or "America/New_York"
+        tool_logger.info(
+            "Calendar tool started (session=%s tool=open_consultation_slots tool_call_id=%s caller_turn=%d)",
+            session_id,
+            tool_call_id,
+            turn_diagnostics["turn"],
+        )
+        try:
+            now = datetime.now(timezone.utc)
+            start, end = build_availability_window(
+                arguments.get("start"),
+                arguments.get("end"),
+                time_zone=zone_name,
+                now=now,
+            )
+            # Keep a slow or half-open provider request from holding the live
+            # conversation indefinitely. The Pipecat deadline is a final guard.
+            provider_data = await asyncio.wait_for(
+                require_cal().available_slots(start, end, zone_name),
+                timeout=9.0,
+            )
             raw_slots = provider_data if isinstance(provider_data, dict) else None
             if not isinstance(raw_slots, dict):
-                raise CalComError("Cal.com returned an unsupported availability response")
+                raise CalComError(
+                    "Cal.com returned an unsupported availability response",
+                    code="calendar_invalid_response",
+                )
             working_hours = clinic.get("working_hours") if isinstance(clinic.get("working_hours"), dict) else {}
             allowed_slots = filter_slots_to_working_hours(
                 raw_slots,
@@ -700,20 +770,97 @@ async def _run_session(
             )
             slots = [
                 {
-                    "start": slot_start.isoformat(),
-                    "end": slot_end.isoformat(),
+                    "start": slot_start.astimezone(ZoneInfo(zone_name)).isoformat(),
+                    "end": slot_end.astimezone(ZoneInfo(zone_name)).isoformat(),
                     "timeZone": zone_name,
                 }
-                for slot_start, slot_end in allowed_slots
+                for slot_start, slot_end in allowed_slots[:20]
             ]
+            duration_ms = round((asyncio.get_running_loop().time() - started) * 1000)
+            tool_logger.info(
+                "Calendar tool completed (session=%s tool_call_id=%s status=ok elapsed_ms=%d slot_count=%d)",
+                session_id,
+                tool_call_id,
+                duration_ms,
+                len(slots),
+            )
+            await emit_calendar_tool_diagnostic(
+                tool_call_id=tool_call_id,
+                status="succeeded",
+                duration_ms=duration_ms,
+                slot_count=len(slots),
+            )
             await params.result_callback({
                 "ok": True,
                 "availability": slots,
                 "source": "calcom_live_calendar",
                 "bookable": True,
+                "timeZone": zone_name,
+                "windowStart": start.isoformat(),
+                "windowEnd": end.isoformat(),
+            })
+        except (asyncio.TimeoutError, TimeoutError):
+            duration_ms = round((asyncio.get_running_loop().time() - started) * 1000)
+            tool_logger.warning(
+                "Calendar tool timed out (session=%s tool_call_id=%s elapsed_ms=%d timeout_seconds=9)",
+                session_id,
+                tool_call_id,
+                duration_ms,
+            )
+            await emit_calendar_tool_diagnostic(
+                tool_call_id=tool_call_id,
+                status="failed",
+                duration_ms=duration_ms,
+                error_code="calendar_timeout",
+            )
+            await params.result_callback({
+                "ok": False,
+                "errorCode": "calendar_timeout",
+                "message": "The connected calendar did not respond within nine seconds. Availability could not be verified. Offer a staff callback or ask to check another time; never guess or claim an appointment is available.",
             })
         except (ValueError, CalComError) as exc:
-            await params.result_callback({"ok": False, "message": str(exc)})
+            duration_ms = round((asyncio.get_running_loop().time() - started) * 1000)
+            error_code = exc.code if isinstance(exc, CalComError) else "calendar_invalid_request"
+            tool_logger.warning(
+                "Calendar tool failed (session=%s tool_call_id=%s error_code=%s exception_type=%s elapsed_ms=%d)",
+                session_id,
+                tool_call_id,
+                error_code,
+                type(exc).__name__,
+                duration_ms,
+            )
+            await emit_calendar_tool_diagnostic(
+                tool_call_id=tool_call_id,
+                status="failed",
+                duration_ms=duration_ms,
+                error_code=error_code,
+            )
+            await params.result_callback({
+                "ok": False,
+                "errorCode": error_code,
+                "message": str(exc),
+            })
+        except Exception as exc:
+            # Never log tool arguments, caller details, or provider response bodies.
+            duration_ms = round((asyncio.get_running_loop().time() - started) * 1000)
+            tool_logger.error(
+                "Calendar tool failed unexpectedly (session=%s tool_call_id=%s exception_type=%s elapsed_ms=%d)",
+                session_id,
+                tool_call_id,
+                type(exc).__name__,
+                duration_ms,
+            )
+            await emit_calendar_tool_diagnostic(
+                tool_call_id=tool_call_id,
+                status="failed",
+                duration_ms=duration_ms,
+                error_code="calendar_internal_error",
+            )
+            await params.result_callback({
+                "ok": False,
+                "errorCode": "calendar_internal_error",
+                "message": "The calendar check failed unexpectedly. Availability could not be verified; offer a staff callback rather than guessing.",
+            })
 
     async def create_booking(params: FunctionCallParams) -> None:
         try:
@@ -966,13 +1113,20 @@ async def _run_session(
 
     schemas = [
         FunctionSchema(
-            name="check_consultation_availability",
-            description="Check available legal-consultation slots from the connected Cal.com event type and calendars, using the firm timezone. Never invent availability.",
+            name="open_consultation_slots",
+            description=(
+                "Find real, currently bookable consultation openings from the firm's connected "
+                "Cal.com calendar, filtered by the firm's configured working hours. Call this "
+                "whenever the caller asks to see open appointment slots. If they did not specify "
+                "a date range, omit start and end to check the next seven calendar days in the "
+                "firm's timezone. Never invent or infer availability."
+            ),
             properties={
-                "start": {"type": "string", "description": "ISO-8601 datetime with timezone."},
-                "end": {"type": "string", "description": "ISO-8601 datetime with timezone, no more than 14 days after start."},
-                "time_zone": {"type": "string", "description": "IANA timezone, such as America/New_York."},
-            }, required=["start", "end", "time_zone"], handler=check_availability,
+                "start": {"type": "string", "description": "Optional ISO-8601 date or timezone-aware datetime for the beginning of a caller-specified range."},
+                "end": {"type": "string", "description": "Optional ISO-8601 date or timezone-aware datetime for the end of a caller-specified range; date-only end dates are inclusive."},
+            },
+            required=[],
+            handler=open_consultation_slots,
         ),
         FunctionSchema(
             name="book_initial_consultation",
@@ -1184,8 +1338,9 @@ RECOVERED SESSION SAFETY (highest priority):
                 sequence = None
             if session_diagnostics["heartbeats"] == 1 or session_diagnostics["heartbeats"] % 3 == 0:
                 session_logger.info(
-                    "Browser voice heartbeat %d received (sequence=%s, elapsed_ms=%d, caller_turn=%d, assistant_responses=%d)",
+                    "Browser voice heartbeat %d received (session=%s sequence=%s elapsed_ms=%d caller_turn=%d assistant_responses=%d)",
                     session_diagnostics["heartbeats"],
+                    session_id,
                     sequence,
                     round((asyncio.get_running_loop().time() - session_started_at) * 1000),
                     turn_diagnostics["turn"],
@@ -1247,6 +1402,19 @@ RECOVERED SESSION SAFETY (highest priority):
                 "type": "repair.call.log",
                 "callLogId": call_log_id,
             })
+        await rtvi.send_server_message({
+            "type": "repair.session.diagnostics",
+            "sessionId": session_id,
+            "calendarConfigured": cal is not None,
+            "registeredTools": [
+                "open_consultation_slots",
+                "book_initial_consultation",
+                "reschedule_consultation",
+                "cancel_consultation",
+                "request_human_transfer",
+                "finish_call",
+            ],
+        })
         if resume_requested:
             logging.getLogger("voice.session").info(
                 "RTVI client-ready received for resumed conversation; skipping opening greeting"
@@ -1265,7 +1433,8 @@ RECOVERED SESSION SAFETY (highest priority):
     @transport.event_handler("on_client_connected")
     async def on_client_connected(_transport: Any, _client: Any) -> None:
         session_logger.info(
-            "Browser voice transport connected (elapsed_ms=%d)",
+            "Browser voice transport connected (session=%s elapsed_ms=%d)",
+            session_id,
             round((asyncio.get_running_loop().time() - session_started_at) * 1000),
         )
 
@@ -1273,7 +1442,8 @@ RECOVERED SESSION SAFETY (highest priority):
     async def on_client_disconnected(_transport: Any, _client: Any) -> None:
         session_diagnostics["disconnects"] += 1
         session_logger.warning(
-            "Browser voice transport disconnected (elapsed_ms=%d; disconnects=%d; caller_turn=%d; assistant_responses=%d; heartbeats=%d; resume_messages=%d; pending_approvals=%d)",
+            "Browser voice transport disconnected (session=%s elapsed_ms=%d; disconnects=%d; caller_turn=%d; assistant_responses=%d; heartbeats=%d; resume_messages=%d; pending_approvals=%d)",
+            session_id,
             round((asyncio.get_running_loop().time() - session_started_at) * 1000),
             session_diagnostics["disconnects"],
             turn_diagnostics["turn"],
