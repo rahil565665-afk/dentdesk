@@ -1976,17 +1976,24 @@ RECOVERED SESSION SAFETY (highest priority):
                 safe_elapsed_ms if safe_elapsed_ms is not None else "unknown",
             )
             if event:
-                try:
-                    # Flush the bounded journal before the client closes a fatal
-                    # session, so the root diagnostic survives an abrupt socket end.
-                    pending_events = diagnostic_journal.snapshot(clear=True)
-                    if pending_events:
-                        await record_voice_diagnostics(pending_events)
-                except Exception as exc:
-                    diagnostics_logger.error(
-                        "Immediate voice diagnostic persistence failed (exception_type=%s)",
-                        type(exc).__name__,
-                    )
+                pending_events = diagnostic_journal.snapshot(clear=True)
+                if pending_events:
+                    try:
+                        # Flush the bounded journal before the client closes a fatal
+                        # session, so the root diagnostic survives an abrupt socket end.
+                        saved = await record_voice_diagnostics(pending_events)
+                        if not saved:
+                            diagnostic_journal.restore(pending_events)
+                            diagnostics_logger.error(
+                                "Immediate voice diagnostic persistence was not confirmed (event_count=%d)",
+                                len(pending_events),
+                            )
+                    except Exception as exc:
+                        diagnostic_journal.restore(pending_events)
+                        diagnostics_logger.error(
+                            "Immediate voice diagnostic persistence failed (exception_type=%s)",
+                            type(exc).__name__,
+                        )
             return
         if message.type == "repair.tool.diagnostic.ack":
             if text_only:
