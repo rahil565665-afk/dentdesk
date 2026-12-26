@@ -738,7 +738,10 @@ async def _run_session(
     """Run one tenant-scoped Pipecat pipeline with preloaded firm configuration."""
     session_started_at = asyncio.get_running_loop().time()
     session_id = secrets.token_hex(8)
-    session_diagnostics = {"heartbeats": 0, "resume_messages": 0, "disconnects": 0, "text_only": text_only}
+    session_diagnostics = {"heartbeats": 0, "resume_messages": 0, "disconnects": 0, "text_only": text_only, "smoke_step": 0}
+    # Keep only the last verified date bounds (not returned slots) so the
+    # explicit third smoke step can make a fresh provider request for the same range.
+    last_successful_availability_window: tuple[str, str] | None = None
     session_logger = logging.getLogger("voice.session")
     diagnostics_logger = logging.getLogger("voice.diagnostics")
     stt_logger = logging.getLogger("voice.stt")
@@ -896,6 +899,7 @@ async def _run_session(
     @tool_options(timeout_secs=12.0)
     async def open_consultation_slots(params: FunctionCallParams) -> None:
         """Find real consultation openings; defaults to the next seven days."""
+        nonlocal last_successful_availability_window
         started = asyncio.get_running_loop().time()
         raw_call_id = getattr(params, "tool_call_id", None)
         tool_call_id = (
@@ -912,14 +916,47 @@ async def _run_session(
         )
         try:
             now = datetime.now(timezone.utc)
-            availability_result, slot_metrics = await get_open_consultation_slots(
-                require_cal(),
-                arguments,
-                time_zone=zone_name,
-                working_hours=clinic.get("working_hours") if isinstance(clinic.get("working_hours"), dict) else {},
-                now=now,
-                timeout_seconds=9.0,
-            )
+            calendar = require_cal()
+            working_hours = clinic.get("working_hours") if isinstance(clinic.get("working_hours"), dict) else {}
+            try:
+                availability_result, slot_metrics = await get_open_consultation_slots(
+                    calendar,
+                    arguments,
+                    time_zone=zone_name,
+                    working_hours=working_hours,
+                    now=now,
+                    timeout_seconds=9.0,
+                )
+            except AvailabilityWindowError as range_error:
+                # Smoke step 3 explicitly asks to repeat step 2. If Gemini
+                # reconstructs malformed optional bounds, retry the exact
+                # previously verified window with a fresh Cal.com request.
+                if not (
+                    text_only
+                    and session_diagnostics.get("smoke_step") == 3
+                    and last_successful_availability_window is not None
+                ):
+                    raise
+                previous_start, previous_end = last_successful_availability_window
+                record_diagnostic(
+                    "calendar_request_rejected",
+                    severity="warning",
+                    code="repeat_bounds_reused",
+                    provider="calcom",
+                )
+                tool_logger.warning(
+                    "Repeated smoke lookup supplied an invalid date range (session=%s error_code=%s); retrying the previously verified window with a fresh provider request",
+                    session_id,
+                    range_error.code,
+                )
+                availability_result, slot_metrics = await get_open_consultation_slots(
+                    calendar,
+                    {"start": previous_start, "end": previous_end},
+                    time_zone=zone_name,
+                    working_hours=working_hours,
+                    now=now,
+                    timeout_seconds=9.0,
+                )
             duration_ms = round((asyncio.get_running_loop().time() - started) * 1000)
             if availability_result.get("ok") is not True:
                 error_code = str(availability_result.get("errorCode") or "calendar_unverified")
@@ -955,6 +992,10 @@ async def _run_session(
                     availability_result.get("message"),
                 ))
                 return
+            last_successful_availability_window = (
+                str(availability_result["windowStart"]),
+                str(availability_result["windowEnd"]),
+            )
             tool_logger.info(
                 "Calendar tool completed (session=%s tool_call_id=%s status=ok elapsed_ms=%d provider_slots=%d parsed_slots=%d rejected_by_hours=%d rejected_by_range=%d slot_count=%d)",
                 session_id,
@@ -1778,6 +1819,7 @@ RECOVERED SESSION SAFETY (highest priority):
                     safe_label = label if isinstance(label, str) and label in {
                         "direct booking intent", "next-week calendar lookup", "repeat calendar lookup"
                     } else "unknown"
+                    session_diagnostics["smoke_step"] = step
                     session_logger.info(
                         "Browser text smoke step started (session=%s step=%d label=%s)",
                         session_id,
