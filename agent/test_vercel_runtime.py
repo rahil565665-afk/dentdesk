@@ -12,7 +12,7 @@ from loguru import logger as pipecat_logger
 
 from main import (
     APP, ApprovalGate, HUMAN_RESPONSE_PAUSE_SECONDS, _booking_status, _finish_call_is_authorized,
-    _opening_greeting, _restore_voice_context, _tenant_signing_secret, _voice_claims_from_token,
+    _opening_greeting, _legal_intake_prompt_context, _restore_voice_context, _tenant_signing_secret, _voice_claims_from_token,
     _voice_user_aggregator_params,
     _instrument_websocket_lifecycle,
     VoiceAudioIngressObserver, VoiceAudioIngressMetrics, VoicePipelineDiagnosticsObserver,
@@ -40,6 +40,18 @@ TENANT_B = "00000000-0000-4000-8000-000000000002"
 class SharedVercelVoiceRuntimeTests(unittest.TestCase):
 
 
+    def test_receptionist_prompt_uses_current_firm_local_date_and_explicit_phone_country_code(self):
+        prompt = _legal_intake_prompt_context({
+            "tenant_id": TENANT_A,
+            "firm_name": "Northstar Legal Group",
+            "timezone": "America/New_York",
+        })
+        self.assertIn("Current firm-local date and time:", prompt)
+        self.assertIn("Never use an assumed or model training date", prompt)
+        self.assertIn("Repeat the exact weekday and calendar date", prompt)
+        self.assertIn("international country calling code", prompt)
+        self.assertIn("never infer", prompt)
+
     def test_smoke_step_two_uses_server_default_and_step_three_repeats_step_two_window(self):
         supplied = {"start": "2026-12-20T09:00:00-05:00", "end": "2026-12-22T17:00:00-05:00"}
         self.assertEqual(
@@ -50,6 +62,24 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
                 previous_window=None,
             ),
             {},
+        )
+        self.assertEqual(
+            resolve_text_smoke_availability_arguments(
+                supplied,
+                text_only=True,
+                smoke_step=1,
+                previous_window=None,
+            ),
+            supplied,
+        )
+        self.assertEqual(
+            resolve_text_smoke_availability_arguments(
+                supplied,
+                text_only=False,
+                smoke_step=2,
+                previous_window=None,
+            ),
+            supplied,
         )
         previous = ("2026-12-28T14:00:00+00:00", "2027-01-04T14:00:00+00:00")
         self.assertEqual(
