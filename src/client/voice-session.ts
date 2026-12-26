@@ -10,6 +10,19 @@ export function hasVoiceHeartbeatExpired(lastAckAt: number, now: number): boolea
     || now - lastAckAt >= VOICE_HEARTBEAT_TIMEOUT_MS;
 }
 
+/** Accept only a new acknowledgement for a heartbeat actually sent on this socket. */
+export function isFreshVoiceHeartbeatAck(
+  lastAckSequence: number,
+  receivedSequence: number,
+  lastSentSequence: number,
+): boolean {
+  return Number.isSafeInteger(lastAckSequence)
+    && Number.isSafeInteger(receivedSequence)
+    && Number.isSafeInteger(lastSentSequence)
+    && receivedSequence > lastAckSequence
+    && receivedSequence <= lastSentSequence;
+}
+
 /** Pure decision used by the voice transport's disconnect callback. */
 export function shouldReportUnexpectedDisconnect(intentionallyEnded: boolean, requestAborted: boolean, sessionFailed: boolean): boolean {
   return !intentionallyEnded && !requestAborted && !sessionFailed;
