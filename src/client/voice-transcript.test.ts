@@ -58,10 +58,10 @@ test('fatal live voice errors are reported and recover without replaying pending
   const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
   const handler = source.split('onError: (message) => {')[1]?.split('// The server emits both modern user-input')[0] ?? '';
   assert.ok(handler.length > 0);
-  assert.match(handler, /client\\.sendClientMessage\\("repair\\.client\\.runtime\\.error"/);
-  assert.match(handler, /shouldRecoverFromFatalVoiceError\\(failure\\.fatal, false, failure\\.code\\)/);
-  assert.match(handler, /reconnectRequestedRef\\.current = true/);
-  assert.match(handler, /if \\(failure\\.fatal && pendingRef\\.current\\)/);
+  assert.ok(handler.includes('client.sendClientMessage("repair.client.runtime.error"'));
+  assert.ok(handler.includes('shouldRecoverFromFatalVoiceError(failure.fatal, false, failure.code)'));
+  assert.ok(handler.includes('reconnectRequestedRef.current = true'));
+  assert.ok(handler.includes('if (failure.fatal && pendingRef.current)'));
   assert.match(handler, /Smoke test stopped because the voice runtime reported a fatal session error/);
 });
 test('keeps the upstream Pipecat interruption-audio fix pinned', () => {
