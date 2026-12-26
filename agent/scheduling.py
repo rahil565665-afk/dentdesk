@@ -114,7 +114,7 @@ def build_availability_window(
         if not isinstance(value, str):
             raise ValueError(f"{label} must be an ISO-8601 date or datetime")
         raw = value.strip()
-        if re.fullmatch(r"\\d{4}-\\d{2}-\\d{2}", raw):
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
             try:
                 parsed_date = datetime.fromisoformat(raw).date()
             except ValueError:
@@ -136,7 +136,7 @@ def build_availability_window(
     start = parse_bound(start_value, "start") or now_utc
     end = parse_bound(end_value, "end", inclusive_date_end=True)
     if end is None:
-        end = start.astimezone(zone).replace() + timedelta(days=default_days)
+        end = start.astimezone(zone) + timedelta(days=default_days)
         end = end.astimezone(timezone.utc)
 
     if start < now_utc:
