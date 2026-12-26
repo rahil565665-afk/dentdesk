@@ -2,6 +2,7 @@ import unittest
 from datetime import datetime, timezone
 
 from scheduling import (
+    build_availability_window,
     filter_slots_to_working_hours,
     find_exact_available_slot,
     slot_within_working_hours,
@@ -19,6 +20,57 @@ HOURS = {
 
 
 class SchedulingTests(unittest.TestCase):
+    def test_unspecified_availability_range_defaults_to_next_seven_firm_local_days(self):
+        now = datetime(2026, 12, 26, 15, 30, tzinfo=timezone.utc)
+        start, end = build_availability_window(
+            None,
+            None,
+            time_zone="America/New_York",
+            now=now,
+        )
+        self.assertEqual(start, now)
+        self.assertEqual(
+            end,
+            datetime(2027, 1, 2, 15, 30, tzinfo=timezone.utc),
+        )
+
+    def test_availability_date_only_end_includes_the_entire_firm_local_day(self):
+        now = datetime(2026, 12, 26, 12, tzinfo=timezone.utc)
+        start, end = build_availability_window(
+            "2026-12-28",
+            "2026-12-30",
+            time_zone="America/New_York",
+            now=now,
+        )
+        self.assertEqual(start, datetime(2026, 12, 28, 5, tzinfo=timezone.utc))
+        self.assertEqual(end, datetime(2026, 12, 31, 5, tzinfo=timezone.utc))
+
+    def test_availability_rejects_past_naive_reversed_and_overlong_ranges(self):
+        now = datetime(2026, 12, 26, 12, tzinfo=timezone.utc)
+        for start_value, end_value in (
+            ("2026-12-25T12:00:00Z", None),
+            ("2026-12-27T09:00:00", None),
+            ("2026-12-29T12:00:00Z", "2026-12-28T12:00:00Z"),
+            ("2026-12-27T12:00:00Z", "2027-01-12T12:00:00Z"),
+        ):
+            with self.subTest(start=start_value, end=end_value):
+                with self.assertRaises(ValueError):
+                    build_availability_window(
+                        start_value,
+                        end_value,
+                        time_zone="America/New_York",
+                        now=now,
+                    )
+
+    def test_availability_rejects_an_unknown_business_timezone(self):
+        with self.assertRaisesRegex(ValueError, "IANA timezone"):
+            build_availability_window(
+                None,
+                None,
+                time_zone="Not/A_Timezone",
+                now=datetime(2026, 12, 26, 12, tzinfo=timezone.utc),
+            )
+
     def test_slot_must_fit_firm_local_hours(self):
         # 13:00-14:00 UTC is 09:00-10:00 in New York during daylight time.
         self.assertTrue(slot_within_working_hours(
