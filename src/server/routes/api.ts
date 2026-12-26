@@ -717,6 +717,31 @@ apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => 
   }
 }));
 
+apiRouter.post('/tenants/:tenantId/voice-diagnostics', asyncRoute(async (req, res) => {
+  const id = tenantId(req);
+  await requireTenantRole(req, id);
+  const input = parseBody(z.object({
+    events: z.array(voiceDiagnosticEventSchema).min(1).max(10),
+  }).strict(), req.body);
+  const saved = await insertVoiceDiagnosticEvents(id, input.events);
+  for (const event of input.events) {
+    if (event.stage === 'client_runtime_error') {
+      console.error('[voice-diagnostics] browser reported runtime error', {
+        sessionId: event.sessionId,
+        code: event.code ?? 'unknown_voice_error',
+        provider: event.provider ?? 'unknown',
+        fatal: event.fatal === true,
+        processor: event.processor ?? 'unknown',
+        textOnly: event.textOnly === true,
+        durationMs: event.durationMs ?? null,
+        pendingFunctionCalls: event.count ?? 0,
+      });
+    }
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(201).json({ ok: true, saved });
+}));
+
 apiRouter.get('/tenants/:tenantId/voice-diagnostics', asyncRoute(async (req, res) => {
   const id = tenantId(req);
   await requireTenantRole(req, id);
