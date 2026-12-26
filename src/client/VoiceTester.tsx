@@ -204,7 +204,7 @@ function BotAudioOutput({
   return <audio ref={audioRef} autoPlay playsInline aria-hidden="true" />;
 }
 
-function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false): string {
+function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false, textOnly = false): string {
   const url = new URL(agentUrl, window.location.origin);
   if (url.origin !== window.location.origin || url.pathname !== '/api/voice') {
     throw new Error('The voice runtime must use this application’s Vercel deployment.');
@@ -215,6 +215,8 @@ function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false): s
   if (url.searchParams.get('tenant_id') !== tenantId) url.searchParams.set('tenant_id', tenantId);
   if (resume) url.searchParams.set('resume', '1');
   else url.searchParams.delete('resume');
+  if (textOnly) url.searchParams.set('text_only', '1');
+  else url.searchParams.delete('text_only');
   return url.toString();
 }
 export function VoiceTester({ tenant }: { tenant: Company }) {
@@ -230,6 +232,11 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const [pending, setPending] = useState<Pending | null>(null);
   const [error, setError] = useState('');
   const [microphoneIssue, setMicrophoneIssue] = useState('');
+  const [textOnly, setTextOnly] = useState(false);
+  const [textDraft, setTextDraft] = useState('');
+  const [sendingText, setSendingText] = useState(false);
+  const [textSmokeRunning, setTextSmokeRunning] = useState(false);
+  const [sttStatus, setSttStatus] = useState<{ provider: string; state: string; errorCode: string | null } | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [audioClient, setAudioClient] = useState<PipecatClient | null>(null);
   const clientRef = useRef<PipecatClient | null>(null);
@@ -262,6 +269,24 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const assistantOutputSeenRef = useRef<Set<string>>(new Set());
   const microphoneStartRequestedRef = useRef(false);
   const microphoneReadyRef = useRef(false);
+  const textOnlyRef = useRef(false);
+  const serverReadyRef = useRef(false);
+  const transportConnectedRef = useRef(false);
+  const textSmokeRef = useRef<{
+    running: boolean;
+    step: number;
+    toolRequired: boolean;
+    toolSeen: boolean;
+    postToolResponseStarted: boolean;
+    timeout: number | null;
+  }>({
+    running: false,
+    step: 0,
+    toolRequired: false,
+    toolSeen: false,
+    postToolResponseStarted: false,
+    timeout: null,
+  });
   const endCallTimerRef = useRef<number | null>(null);
   const turnResponseTimerRef = useRef<number | null>(null);
   const voiceTokenRef = useRef<{ token: string; expiresAt: number } | null>(null);
@@ -269,24 +294,57 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const voiceWarmupPromiseRef = useRef<Promise<void> | null>(null);
 
   async function fetchVoiceToken(signal: AbortSignal): Promise<VoiceTokenResponse> {
-    const response = await fetch(`/api/tenants/${encodeURIComponent(tenant.id)}/voice-token`, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-      signal,
+    const startedAt = performance.now();
+    console.info('[CounselDesk voice startup]', {
+      stage: 'voice-token-request-started',
+      at: new Date().toISOString(),
     });
-    const payload = await response.json().catch(() => null) as (VoiceTokenResponse & { error?: string; message?: string }) | null;
-    if (!response.ok) throw new Error(getVoiceAuthorizationError(response.status, payload));
-    if (!payload || typeof payload.token !== 'string' || !payload.token || !Number.isFinite(payload.expiresInSeconds)) {
-      throw new Error('The voice authorization response was invalid. Reload the dashboard and try again.');
+    const requestController = new AbortController();
+    let timedOut = false;
+    const abortFromCaller = () => requestController.abort();
+    if (signal.aborted) requestController.abort();
+    else signal.addEventListener('abort', abortFromCaller, { once: true });
+    const timeout = window.setTimeout(() => {
+      timedOut = true;
+      requestController.abort();
+    }, 8_000);
+    try {
+      const response = await fetch(`/api/tenants/${encodeURIComponent(tenant.id)}/voice-token`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+        signal: requestController.signal,
+      });
+      const payload = await response.json().catch(() => null) as (VoiceTokenResponse & { error?: string; message?: string }) | null;
+      if (timedOut) {
+        throw new Error('Voice authorization took longer than 8 seconds. Check the dashboard connection and retry.');
+      }
+      console.info('[CounselDesk voice startup]', {
+        stage: 'voice-token-response-received',
+        status: response.status,
+        elapsedMs: Math.round(performance.now() - startedAt),
+        at: new Date().toISOString(),
+      });
+      if (!response.ok) throw new Error(getVoiceAuthorizationError(response.status, payload));
+      if (!payload || typeof payload.token !== 'string' || !payload.token || !Number.isFinite(payload.expiresInSeconds)) {
+        throw new Error('The voice authorization response was invalid. Reload the dashboard and try again.');
+      }
+      const tokenData: VoiceTokenResponse = { token: payload.token, expiresInSeconds: payload.expiresInSeconds };
+      voiceTokenRef.current = {
+        token: tokenData.token,
+        expiresAt: Date.now() + Math.max(0, tokenData.expiresInSeconds) * 1000,
+      };
+      return tokenData;
+    } catch (cause) {
+      if (timedOut) {
+        throw new Error('Voice authorization took longer than 8 seconds. Check the dashboard connection and retry.');
+      }
+      throw cause;
+    } finally {
+      window.clearTimeout(timeout);
+      signal.removeEventListener('abort', abortFromCaller);
     }
-    const tokenData: VoiceTokenResponse = { token: payload.token, expiresInSeconds: payload.expiresInSeconds };
-    voiceTokenRef.current = {
-      token: tokenData.token,
-      expiresAt: Date.now() + Math.max(0, tokenData.expiresInSeconds) * 1000,
-    };
-    return tokenData;
   }
 
   function getVoiceToken(signal: AbortSignal): Promise<VoiceTokenResponse> {
@@ -318,12 +376,19 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     // while the operator is viewing the voice test screen. Keep the warm-up
     // promise so Start can avoid racing a cold health request against a second
     // cold WebSocket invocation.
+    const healthStartedAt = performance.now();
     const warmup = fetch('/api/voice', {
       method: 'GET',
       credentials: 'same-origin',
       headers: { Accept: 'application/json' },
       signal: healthController.signal,
     }).then((response) => {
+      console.info('[CounselDesk voice startup]', {
+        stage: 'runtime-health-warmup-complete',
+        status: response.status,
+        elapsedMs: Math.round(performance.now() - healthStartedAt),
+        at: new Date().toISOString(),
+      });
       if (!response.ok) throw new Error(`Voice runtime warm-up failed (HTTP ${response.status})`);
     }).catch(() => {}).finally(() => window.clearTimeout(timeout));
     voiceWarmupPromiseRef.current = warmup;
@@ -395,13 +460,120 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     });
   }
 
+  const textSmokePrompts = [
+    "I want to book a consultation.",
+    "Before giving my details, can you check what consultation slots are available next week? Please do not book anything.",
+    "Please check those available consultation slots again. Do not book anything.",
+  ];
+
+  function stopTextSmoke(message: string, failed = false) {
+    const smoke = textSmokeRef.current;
+    if (smoke.timeout !== null) window.clearTimeout(smoke.timeout);
+    textSmokeRef.current = {
+      running: false,
+      step: smoke.step,
+      toolRequired: false,
+      toolSeen: false,
+      postToolResponseStarted: false,
+      timeout: null,
+    };
+    appendTranscript({ role: "system", text: message });
+    setTextSmokeRunning(false);
+    if (failed) setError(message);
+    voicePhaseRef.current = "listening";
+    setStatus("listening");
+  }
+
+  function advanceTextSmoke() {
+    const smoke = textSmokeRef.current;
+    if (!smoke.running) return;
+    if (smoke.timeout !== null) window.clearTimeout(smoke.timeout);
+    const nextStep = smoke.step + 1;
+    if (nextStep >= textSmokePrompts.length) {
+      stopTextSmoke("Text-only smoke test passed: direct booking intent, next-week availability, and a repeated availability check all received assistant responses. No booking or calendar change was requested.");
+      return;
+    }
+    smoke.step = nextStep;
+    smoke.toolRequired = nextStep > 0;
+    smoke.toolSeen = false;
+    smoke.postToolResponseStarted = false;
+    const client = clientRef.current;
+    if (!client || !textOnlyRef.current) {
+      stopTextSmoke("Text-only smoke test stopped because the receptionist connection ended.", true);
+      return;
+    }
+    const stepLabel = nextStep === 0 ? "direct booking intent" : nextStep === 1 ? "next-week calendar lookup" : "repeat calendar lookup";
+    appendTranscript({
+      role: "system",
+      text: "Smoke test step " + (nextStep + 1) + "/" + textSmokePrompts.length + ": " + stepLabel + ".",
+    });
+    smoke.timeout = window.setTimeout(() => {
+      stopTextSmoke(
+        smoke.toolRequired && !smoke.toolSeen
+          ? "Smoke test step " + (nextStep + 1) + " timed out before the calendar tool reported a result."
+          : "Smoke test step " + (nextStep + 1) + " timed out while waiting for the assistant response.",
+        true,
+      );
+    }, 30_000);
+    setStatus("processing");
+    void client.sendText(textSmokePrompts[nextStep], {
+      run_immediately: true,
+      audio_response: false,
+    }).catch(() => {
+      stopTextSmoke("Smoke test step " + (nextStep + 1) + " could not send its typed caller message.", true);
+    });
+  }
+
+  function runTextSmokeTest() {
+    if (!textOnlyRef.current || !clientRef.current || textSmokeRef.current.running) return;
+    textSmokeRef.current = {
+      running: true,
+      step: -1,
+      toolRequired: false,
+      toolSeen: false,
+      postToolResponseStarted: false,
+      timeout: null,
+    };
+    setError("");
+    setTextSmokeRunning(true);
+    advanceTextSmoke();
+  }
+
+  async function sendTextMessage() {
+    const client = clientRef.current;
+    const content = textDraft.trim();
+    if (!client || !textOnlyRef.current || !content || sendingText) return;
+    setSendingText(true);
+    setTextDraft("");
+    setError("");
+    try {
+      await client.sendText(content, {
+        run_immediately: true,
+        audio_response: false,
+      });
+      voicePhaseRef.current = "processing";
+      setStatus("processing");
+    } catch {
+      setTextDraft(content);
+      setError("The typed message could not be sent. Check the text-only session and try again.");
+    } finally {
+      setSendingText(false);
+    }
+  }
+
   function clearTurnResponseTimer() {
     if (turnResponseTimerRef.current !== null) window.clearTimeout(turnResponseTimerRef.current);
     turnResponseTimerRef.current = null;
   }
 
-  async function start(options: { resume?: boolean } = {}) {
+  async function start(options: { resume?: boolean; textOnly?: boolean } = {}) {
     if (startingRef.current || clientRef.current) return;
+    const selectedTextOnly = options.textOnly ?? textOnlyRef.current;
+    textOnlyRef.current = selectedTextOnly;
+    setTextOnly(selectedTextOnly);
+    setTextSmokeRunning(false);
+    if (textSmokeRef.current.timeout !== null) window.clearTimeout(textSmokeRef.current.timeout);
+    textSmokeRef.current = { running: false, step: 0, toolRequired: false, toolSeen: false, postToolResponseStarted: false, timeout: null };
     const runId = ++startGenerationRef.current;
     const resumeMessages = options.resume
       ? buildVoiceResumeMessages(
@@ -420,6 +592,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     resumeAckTimerRef.current = null;
     reconnectRequestedRef.current = false;
     voiceSessionIdRef.current = null;
+    serverReadyRef.current = false;
+    transportConnectedRef.current = false;
+    setSttStatus(null);
     setError('');
     if (!resumeSession) {
       setTranscript([]);
@@ -455,8 +630,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     let websocketConnectAttempted = false;
     runAbortRef.current = runController;
     try {
-      const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id, resumeSession);
+      const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id, resumeSession, selectedTextOnly);
       const startupStartedAt = performance.now();
+      console.info('[CounselDesk voice startup]', { stage: 'start-requested', mode: selectedTextOnly ? 'text-only' : 'voice', at: new Date().toISOString() });
       const logStartup = (stage: string) => {
         console.info('[CounselDesk voice startup]', {
           stage,
@@ -465,6 +641,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         });
       };
       let firstAssistantOutputLogged = false;
+      let firstAssistantTextLogged = false;
       let firstAssistantSpeechLogged = false;
 
       // Create and initialize the media manager directly from the Start gesture.
@@ -482,24 +659,30 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         enableCam: false,
         callbacks: {
           onTransportStateChanged: (transportState) => {
-            console.info('[CounselDesk voice transport]', { event: 'state-changed', state: transportState, at: new Date().toISOString() });
+            console.info('[CounselDesk voice transport]', { event: 'state-changed', state: transportState, elapsedMs: Math.round(performance.now() - startupStartedAt), at: new Date().toISOString() });
             if (transportState === 'connecting' || transportState === 'connected' || transportState === 'authenticating') setStatus('connecting');
             else if (transportState === 'ready') {
-              const ready = microphoneReadyRef.current;
+              const ready = selectedTextOnly || microphoneReadyRef.current;
               voicePhaseRef.current = ready ? 'listening' : 'connecting';
               setStatus(ready ? 'listening' : 'connecting');
             }
           },
           onConnected: () => {
+            transportConnectedRef.current = true;
+            logStartup('websocket-connected');
+            if (selectedTextOnly) {
+              voicePhaseRef.current = 'listening';
+              setStatus('listening');
+              console.info('[CounselDesk voice devices]', { event: 'microphone-not-requested-text-mode', at: new Date().toISOString() });
+              return;
+            }
             setStatus('connecting');
-            // The WebSocket and bot audio player are ready before requesting
-            // microphone permission. This keeps browser permission prompts out
-            // of the server connection and first-greeting critical path.
+            // WebSocket readiness and microphone readiness are distinct stages.
             if (!microphoneStartRequestedRef.current) {
               microphoneStartRequestedRef.current = true;
               try {
                 client.enableMic(true);
-                console.info('[CounselDesk voice devices]', { event: 'microphone-enable-requested', at: new Date().toISOString() });
+                console.info('[CounselDesk voice devices]', { event: 'microphone-enable-requested', elapsedMs: Math.round(performance.now() - startupStartedAt), at: new Date().toISOString() });
               } catch (cause) {
                 const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
                 console.warn('[CounselDesk voice devices]', { event: 'microphone-enable-threw', errorName });
@@ -582,7 +765,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                     canStart,
                     at: new Date().toISOString(),
                   });
-                  if (canStart) void start({ resume: true });
+                  if (canStart) void start({ resume: true, textOnly: textOnlyRef.current });
                 }, delayMs);
                 return;
               }
@@ -630,7 +813,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               return;
             }
             recoveryAttemptsRef.current = 0;
-            const ready = microphoneReadyRef.current;
+            serverReadyRef.current = true;
+            logStartup('bot-ready');
+            const ready = selectedTextOnly || microphoneReadyRef.current;
             voicePhaseRef.current = ready ? 'listening' : 'connecting';
             setError('');
             setStatus(ready ? 'listening' : 'connecting');
@@ -698,7 +883,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (!participant?.local || track.kind !== 'audio') return;
             microphoneReadyRef.current = true;
             setMicrophoneIssue('');
-            console.info('[CounselDesk voice devices]', { event: 'microphone-track-started', readyState: track.readyState, at: new Date().toISOString() });
+            console.info('[CounselDesk voice devices]', { event: 'microphone-track-started', readyState: track.readyState, elapsedMs: Math.round(performance.now() - startupStartedAt), at: new Date().toISOString() });
             if (clientRef.current === client && voicePhaseRef.current === 'connecting' && !botSpeakingRef.current) {
               voicePhaseRef.current = 'listening';
               setStatus('listening');
@@ -732,6 +917,15 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onBotLlmStarted: () => {
             lastVoiceActivityRef.current = Date.now();
+            logStartup('assistant-llm-started');
+            if (selectedTextOnly) {
+              if (textSmokeRef.current.running && textSmokeRef.current.toolSeen) {
+                textSmokeRef.current.postToolResponseStarted = true;
+              }
+              appendTranscript({ role: 'assistant', text: '' });
+              voicePhaseRef.current = 'processing';
+              setStatus('processing');
+            }
             assistantOutputSeenRef.current.clear();
             outputSegmentRef.current = null;
             console.debug('[CounselDesk voice transcript]', {
@@ -741,8 +935,41 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               at: new Date().toISOString(),
             });
           },
+          onBotLlmText: (data) => {
+            if (!data.text?.trim()) return;
+            if (!firstAssistantTextLogged) {
+              firstAssistantTextLogged = true;
+              logStartup('first-assistant-llm-text');
+            }
+            if (!selectedTextOnly) return;
+            const text = data.text;
+            setTranscript((rows) => {
+              const last = rows[rows.length - 1];
+              if (last?.role === 'assistant') {
+                return [...rows.slice(0, -1), { role: 'assistant', text: last.text + text }];
+              }
+              return [...rows, { role: 'assistant', text }];
+            });
+          },
+          onBotLlmStopped: () => {
+            if (!selectedTextOnly) return;
+            setTranscript((rows) => {
+              const last = rows[rows.length - 1];
+              return last?.role === 'assistant' && !last.text.trim() ? rows.slice(0, -1) : rows;
+            });
+            if (textSmokeRef.current.running) {
+              const smoke = textSmokeRef.current;
+              if (!smoke.toolRequired || (smoke.toolSeen && smoke.postToolResponseStarted)) {
+                advanceTextSmoke();
+              }
+            } else {
+              voicePhaseRef.current = 'listening';
+              setStatus('listening');
+            }
+          },
           onBotOutput: (data) => {
             lastVoiceActivityRef.current = Date.now();
+            if (selectedTextOnly) return;
             if (!data.text?.trim()) return;
             const segmentId = data.segment_id ?? null;
             const outputType = data.output_type ?? 'unknown';
@@ -858,6 +1085,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               calendarConfigured?: unknown;
               registeredTools?: unknown;
               calendarConfigurationError?: unknown;
+              provider?: unknown;
+              state?: unknown;
+              textOnly?: unknown;
+              greeting?: unknown;
+              sttState?: unknown;
+              audio_frame_count?: unknown;
+              nonempty_audio_frame_count?: unknown;
               toolName?: unknown;
               toolCallId?: unknown;
               status?: unknown;
@@ -878,6 +1112,29 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               rejected_working_hours_count?: unknown;
               enabled_working_days?: unknown;
             };
+            if (message.type === 'repair.stt.status') {
+              const nextStatus = {
+                provider: typeof message.provider === 'string' ? message.provider : 'unknown',
+                state: typeof message.state === 'string' ? message.state : 'unknown',
+                errorCode: typeof message.errorCode === 'string' ? message.errorCode : null,
+              };
+              setSttStatus(nextStatus);
+              console.info('[CounselDesk voice STT]', {
+                event: 'provider-status',
+                ...nextStatus,
+                textOnly: message.textOnly === true,
+                at: new Date().toISOString(),
+              });
+            }
+            if (message.type === 'repair.text.mode.ready') {
+              serverReadyRef.current = true;
+              const greeting = typeof message.greeting === 'string' ? message.greeting : '';
+              if (greeting) appendTranscript({ role: 'assistant', text: greeting });
+              voicePhaseRef.current = 'listening';
+              setStatus('listening');
+              setError('');
+              logStartup('text-only-session-ready');
+            }
             if (message.type === 'repair.session.diagnostics') {
               voiceSessionIdRef.current = typeof message.sessionId === 'string' ? message.sessionId : null;
               console.info('[CounselDesk voice diagnostics]', {
@@ -894,6 +1151,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               });
             }
             if (message.type === 'repair.tool.diagnostic') {
+              if (selectedTextOnly && textSmokeRef.current.running && textSmokeRef.current.toolRequired) {
+                textSmokeRef.current.toolSeen = true;
+              }
               console.info('[CounselDesk voice diagnostics]', {
                 event: 'tool-result',
                 sessionId: typeof message.sessionId === 'string' ? message.sessionId : 'unavailable',
@@ -948,7 +1208,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               resumeAckTimerRef.current = null;
               recoveryAttemptsRef.current = 0;
               setError('');
-              const ready = microphoneReadyRef.current;
+              const ready = selectedTextOnly || microphoneReadyRef.current;
+              serverReadyRef.current = true;
               voicePhaseRef.current = ready ? 'listening' : 'connecting';
               setStatus(ready ? 'listening' : 'connecting');
               appendTranscript({ role: 'system', text: 'Connection restored. The previous conversation has been resumed.' });
@@ -970,12 +1231,20 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
             if (message.type === 'repair.transcription.empty') {
               clearTurnResponseTimer();
-              const ready = microphoneReadyRef.current;
+              const ready = selectedTextOnly || microphoneReadyRef.current;
               voicePhaseRef.current = ready ? 'listening' : 'connecting';
               setStatus(ready ? 'listening' : 'connecting');
-              const feedback = 'I couldn’t make out clear speech. Please repeat after the receptionist finishes speaking; headphones can help prevent speaker echo.';
+              const feedback = 'I couldn’t make out clear speech. I’m still connected. Please repeat once the receptionist finishes; if this continues, check the microphone input and speech provider status.';
               setError(feedback);
               appendTranscript({ role: 'system', text: feedback });
+              console.warn('[CounselDesk voice STT]', {
+                event: 'empty-final-transcription',
+                sttState: typeof message.sttState === 'string' ? message.sttState : 'unknown',
+                audioFrameCount: typeof message.audio_frame_count === 'number' ? message.audio_frame_count : null,
+                nonemptyAudioFrames: typeof message.nonempty_audio_frame_count === 'number' ? message.nonempty_audio_frame_count : null,
+                provider: typeof message.provider === 'string' ? message.provider : 'unknown',
+                at: new Date().toISOString(),
+              });
             }
             if (message.type === 'repair.approval.request' && typeof message.approvalId === 'string' && typeof message.operation === 'string' && message.summary && typeof message.summary === 'object') {
               const details = message.summary as Record<string, unknown>;
@@ -1030,17 +1299,19 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       voicePhaseRef.current = 'connecting';
       setStatus('connecting');
 
-      // Prepare the bot audio player synchronously from the Start-button gesture.
-      // The PipecatClient options above keep mic/camera disabled during this
-      // initialization, so it does not wait on or request microphone permission.
-      // connect() shares this pending media/player initialization internally.
-      const playerWarmup = client.initDevices();
-      void playerWarmup.then(() => {
-        logStartup('browser-audio-player-ready');
-      }).catch((cause: unknown) => {
-        const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
-        console.error('[CounselDesk voice startup]', { stage: 'browser-audio-player-failed', errorName });
-      });
+      if (!selectedTextOnly) {
+        // Unlock the browser player during the trusted click; text-only mode
+        // deliberately skips device initialization and requests no microphone.
+        const playerWarmup = client.initDevices();
+        void playerWarmup.then(() => {
+          logStartup('browser-audio-player-ready');
+        }).catch((cause: unknown) => {
+          const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
+          console.error('[CounselDesk voice startup]', { stage: 'browser-audio-player-failed', errorName });
+        });
+      } else {
+        logStartup('text-only-media-initialization-skipped');
+      }
 
       // Do not await the health warm-up or microphone permission. With both
       // media options disabled at construction, client.connect() can establish
@@ -1054,6 +1325,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         return;
       }
       websocketConnectAttempted = true;
+      logStartup('websocket-connect-started');
       if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
       const maybeRollover = () => {
         rolloverTimerRef.current = null;
@@ -1075,14 +1347,14 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         setStatus('connecting');
         void client.disconnect().catch(() => {});
       };
-      rolloverTimerRef.current = window.setTimeout(maybeRollover, VOICE_CONNECTION_ROLLOVER_MS);
+      if (!selectedTextOnly) rolloverTimerRef.current = window.setTimeout(maybeRollover, VOICE_CONNECTION_ROLLOVER_MS);
       lastHeartbeatAckRef.current = Date.now();
       await client.connect({ wsUrl: websocketUrl, token: tokenData.token });
       logStartup('assistant-connection-ready');
       if (runController.signal.aborted || clientRef.current !== client || sessionFailed) {
         if (clientRef.current === client) clientRef.current = null;
         await client.disconnect().catch(() => {});
-      } else if (clientRef.current === client) {
+      } else if (clientRef.current === client && !selectedTextOnly) {
         heartbeatRef.current = window.setInterval(() => {
           if (clientRef.current !== client) return;
           const heartbeatNow = Date.now();
@@ -1171,6 +1443,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   }
 
   function stop() {
+    if (textSmokeRef.current.timeout !== null) window.clearTimeout(textSmokeRef.current.timeout);
+    textSmokeRef.current = { running: false, step: 0, toolRequired: false, toolSeen: false, postToolResponseStarted: false, timeout: null };
+    setTextSmokeRunning(false);
     startGenerationRef.current += 1;
     startingRef.current = false;
     runAbortRef.current?.abort();
@@ -1191,6 +1466,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     clientRef.current = null;
     setAudioClient(null);
     if (client) void client.disconnect().catch(() => {});
+    textOnlyRef.current = false;
+    setTextOnly(false);
+    serverReadyRef.current = false;
+    transportConnectedRef.current = false;
     voicePhaseRef.current = 'disconnected';
     setStatus('disconnected');
     setPending(null);
@@ -1211,13 +1490,18 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const statusLabel: Record<VoiceStatus, string> = {
     idle: 'Ready to test', waking: 'Waking agent…', connecting: 'Connecting to assistant', listening: 'Listening', processing: 'Processing request', speaking: 'Assistant speaking', transfer_requested: 'Handoff requested', disconnected: 'Call ended', error: 'Connection needs attention',
   };
+  const displayStatusLabel = status === 'connecting' && serverReadyRef.current && !textOnly && !microphoneReadyRef.current
+    ? 'Connected · starting microphone'
+    : textOnly && status === 'listening'
+      ? 'Ready for typed input'
+      : statusLabel[status];
   const minutes = String(Math.floor(elapsed / 60)).padStart(2, '0');
   const seconds = String(elapsed % 60).padStart(2, '0');
   const visibleError = microphoneIssue || error || (!tenant.agentUrl?.trim() ? 'The shared Vercel voice runtime URL is missing.' : '');
 
   return <>
     <BotAudioOutput
-      client={audioClient}
+      client={textOnly ? null : audioClient}
       onPlaybackBlocked={(cause) => {
         const failure = getAudioPlaybackFailure(cause);
         if (failure) setError(failure.message);
@@ -1225,19 +1509,76 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     />
     <div className="voice-layout">
     <section className="voice-stage panel">
-      <div className="voice-stage-top"><div><div className="eyebrow">LIVE BROWSER SESSION</div><h2>{tenant.name}</h2></div><span className={`call-state ${live ? 'live' : 'done'}`}><i />{statusLabel[status]}</span></div>
+      <div className="voice-stage-top"><div><div className="eyebrow">LIVE BROWSER SESSION</div><h2>{tenant.name}</h2></div><span className={`call-state ${live ? 'live' : 'done'}`}><i />{displayStatusLabel}</span></div>
       <div className={`voice-circle ${status}`}><div className="voice-circle-inner"><div className="voice-ring ring-one" /><div className="voice-ring ring-two" />{status === 'error' ? <ShieldAlert size={27} /> : status === 'disconnected' ? <MicOff size={25} /> : <AudioLines size={28} />}</div></div>
       <div className="voice-timer">{minutes}:{seconds}</div>
-      <p className="voice-caption">{status === 'idle' ? 'Your microphone is off until you begin a test call.' : status === 'waking' ? 'Checking the shared voice runtime.' : status === 'listening' ? 'Briefly describe the legal help you are seeking. Do not share confidential matter details before conflict screening.' : status === 'speaking' ? 'Listen to the response, or speak to interrupt.' : status === 'transfer_requested' ? 'A handoff event has been recorded for firm staff. No phone transfer occurred.' : status === 'disconnected' ? 'The test session has ended.' : statusLabel[status] + '…'}</p>
+      <p className="voice-caption">{textOnly
+        ? 'Typed-message mode is connected to the real firm receptionist. No microphone or browser audio is requested.'
+        : status === 'idle'
+          ? 'Your microphone is off until you begin a voice test.'
+          : status === 'waking'
+            ? 'Checking the shared voice runtime.'
+            : status === 'listening'
+              ? 'Briefly describe the legal help you are seeking. Do not share confidential matter details before conflict screening.'
+              : status === 'speaking'
+                ? 'Listen to the response, or speak to interrupt.'
+                : status === 'transfer_requested'
+                  ? 'A handoff event has been recorded for firm staff. No phone transfer occurred.'
+                  : status === 'disconnected'
+                    ? 'The test session has ended.'
+                    : displayStatusLabel + '…'}</p>
       {visibleError && <div className="alert error voice-error">{visibleError}</div>}
       {live && elapsed >= 240 && <div className="alert voice-error">This browser connection is being refreshed before its hosting time limit. CounselDesk will restore the visible conversation automatically unless an approval is pending.</div>}
-      <div className="voice-controls">{live ? <button className="button danger" onClick={stop}><CircleStop size={17} /> End test call</button> : <button className="button primary" onClick={() => void start()}><Phone size={16} /> Start browser test</button>}</div>
-      <div className="audio-privacy"><ShieldAlert size={14} /> Audio streams live and is not recorded.</div>
+      <div className="voice-controls">
+        {live ? (
+          <button className="button danger" onClick={stop}><CircleStop size={17} /> End test call</button>
+        ) : (
+          <>
+            <button className="button primary" onClick={() => void start({ textOnly: false })}><Phone size={16} /> Start voice test</button>
+            <button className="button secondary" onClick={() => void start({ textOnly: true })}>Start text-only test</button>
+          </>
+        )}
+      </div>
+      <div className="audio-privacy"><ShieldAlert size={14} /> {textOnly ? 'No microphone permission or audio stream is used in this session.' : 'Voice audio streams live and is not recorded.'}</div>
     </section>
     <section className="transcript-panel panel">
-      <div className="panel-head"><div><div className="eyebrow">CONVERSATION</div><h2>Live transcript</h2></div><span className="mini-badge">TEXT ONLY</span></div>
+      <div className="panel-head"><div><div className="eyebrow">CONVERSATION</div><h2>Live transcript</h2></div><span className="mini-badge">{textOnly ? 'TEXT-ONLY TEST' : 'VOICE TEST'}</span></div>
       <div className="transcript-list" ref={transcriptRef}>{transcript.length ? transcript.map((item, index) => <div className={`transcript-line ${item.role}`} key={index}><span>{item.role === 'assistant' ? 'ASSISTANT' : item.role === 'user' ? 'CALLER' : 'SYSTEM'}</span><p>{item.text}</p></div>) : <div className="transcript-empty"><Headphones size={22} /><p>Start a test call to see the conversation here.</p></div>}</div>
-      <div className="transcript-footer"><Mic size={14} /> {live ? 'Microphone connected · Browser audio' : 'No active microphone'}<span className={live ? 'status-dot mint' : 'status-dot'} /></div>
+      {live && textOnly && (
+        <div className="text-test-controls">
+          <label className="field-label">Send a caller message</label>
+          <textarea
+            className="textarea"
+            rows={2}
+            value={textDraft}
+            onChange={(event) => setTextDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault();
+                void sendTextMessage();
+              }
+            }}
+            placeholder="Type what a caller would say…"
+            disabled={sendingText || textSmokeRunning}
+          />
+          <div className="voice-controls">
+            <button className="button primary" onClick={() => void sendTextMessage()} disabled={!textDraft.trim() || sendingText || textSmokeRunning}>
+              {sendingText ? 'Sending…' : 'Send message'}
+            </button>
+            <button className="button secondary" onClick={runTextSmokeTest} disabled={textSmokeRunning || sendingText}>
+              {textSmokeRunning ? 'Running smoke test…' : 'Run 3-step text smoke test'}
+            </button>
+          </div>
+        </div>
+      )}
+      {live && sttStatus && (
+        <div className="inline-notice">
+          Speech recognition: {sttStatus.provider} · {sttStatus.state}
+          {sttStatus.errorCode ? ' · ' + sttStatus.errorCode : ''}
+          {textOnly ? ' · Audio input disabled in this test' : ''}
+        </div>
+      )}
+      <div className="transcript-footer"><Mic size={14} /> {live ? (textOnly ? 'Typed text · No microphone requested' : microphoneReadyRef.current ? 'Microphone connected · Browser audio' : 'Assistant connected · Microphone starting') : 'No active microphone'}<span className={live ? 'status-dot mint' : 'status-dot'} /></div>
     </section>
     {pending && <div className="modal-backdrop"><section className="modal-card confirm-modal" role="dialog" aria-modal="true" aria-labelledby="consultation-confirmation-title"><div className="confirm-icon"><ShieldAlert size={20} /></div><div className="eyebrow">CALLER APPROVAL REQUIRED</div><h2 id="consultation-confirmation-title">Confirm consultation action</h2><p>{pending.summary}</p><div className="confirm-warning">Nothing will be changed until you approve this action.</div><div className="modal-actions"><button className="button ghost" onClick={() => decide(false)}><X size={15} /> Don’t proceed</button><button className="button primary" onClick={() => decide(true)}><Check size={15} /> Approve action</button></div></section></div>}
     </div>

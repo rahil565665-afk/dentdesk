@@ -59,8 +59,11 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         session = source.split('@rtvi.event_handler("on_client_ready")', 1)[1].split(
             '@transport.event_handler("on_client_connected")', 1
         )[0]
-        self.assertIn("TTSSpeakFrame(_opening_greeting(clinic))", session)
-        self.assertNotIn("context.add_message", session)
+        self.assertIn("greeting = _opening_greeting(clinic)", session)
+        self.assertIn("if text_only:", session)
+        self.assertIn('context.add_message({"role": "assistant", "content": greeting})', session)
+        self.assertIn("TTSSpeakFrame(greeting)", session)
+        self.assertEqual(session.count("TTSSpeakFrame("), 1)
         self.assertNotIn("LLMRunFrame()", session)
 
     def test_websocket_is_accepted_only_after_rtvi_ready_handler_is_registered(self):
@@ -499,6 +502,66 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         logs = "\n".join(captured.output)
         self.assertIn("WebSocket peer disconnected (close_code=1006", logs)
         self.assertIn("WebSocket server sent close (close_code=1011", logs)
+
+
+
+    def test_text_only_voice_test_uses_authenticated_receptionist_pipeline_without_media_io(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        endpoint = source.split("async def websocket_endpoint(", 1)[1].split(
+            "\n\nif __name__",
+            1,
+        )[0]
+        session = source.split("async def _run_session(", 1)[1].split(
+            "\n\n@APP.websocket",
+            1,
+        )[0]
+        self.assertIn('text_only = websocket.query_params.get("text_only") == "1"', endpoint)
+        self.assertIn("text_only=text_only", endpoint)
+        self.assertIn("voice_claims = _voice_claims_from_token(token, tenant_id)", endpoint)
+        self.assertIn("audio_in_enabled=not text_only", session)
+        self.assertIn("audio_out_enabled=not text_only", session)
+        self.assertIn("Pipeline([transport.input(), audio_ingress, stt, user_aggregator", session)
+        self.assertIn("context.add_message({\"role\": \"assistant\", \"content\": greeting})", session)
+        self.assertIn('"type": "repair.text.mode.ready"', session)
+        self.assertIn("get_open_consultation_slots", source)
+        self.assertIn("repair.approval.response", session)
+        self.assertIn("schemas = schemas[:1]", session)
+        self.assertIn('if text_only', session)
+        self.assertIn('"registeredTools": (', session)
+        self.assertIn('on_client_ready"', session)
+        self.assertIn("repair.text.mode.ready", session)
+
+    def test_stt_failure_diagnostics_capture_audio_ingress_and_turn_lifecycle_without_pii(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        session = source.split("async def _run_session(", 1)[1].split(
+            "\n\n@APP.websocket",
+            1,
+        )[0]
+        self.assertIn('@stt.event_handler("on_connected")', session)
+        self.assertIn('@stt.event_handler("on_disconnected")', session)
+        self.assertIn('@stt.event_handler("on_connection_error")', session)
+        self.assertIn('@stt.event_handler("on_turn_update")', session)
+        self.assertIn('@stt.event_handler("on_turn_end")', session)
+        self.assertIn("audio_ingress_metrics.snapshot()", session)
+        self.assertIn("class VoiceAudioIngressDiagnosticsProcessor", source)
+        processor = source.split("class VoiceAudioIngressDiagnosticsProcessor", 1)[1].split(
+            "\n\ndef _opening_greeting",
+            1,
+        )[0]
+        self.assertIn("classify_voice_provider_error", processor)
+        self.assertNotIn("frame.audio.decode", processor)
+        self.assertNotIn("transcript,", processor)
+
+    def test_empty_speech_recognition_turn_prompts_the_caller_to_repeat_without_closing_session(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        handler = source.split('@user_aggregator.event_handler("on_user_turn_stopped")', 1)[1].split(
+            '@assistant_aggregator.event_handler("on_assistant_turn_started")',
+            1,
+        )[0]
+        self.assertIn('"type": "repair.transcription.empty"', handler)
+        self.assertIn("if not text_only:", handler)
+        self.assertIn("I'm sorry, I didn't catch that. Could you please repeat?", handler)
+        self.assertNotIn("await websocket.close", handler)
 
 
 if __name__ == "__main__":
