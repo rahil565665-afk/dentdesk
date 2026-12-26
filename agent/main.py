@@ -703,6 +703,7 @@ async def _run_session(
     ) -> None:
         diagnostic = {
             "type": "repair.tool.diagnostic",
+            "sessionId": session_id,
             "toolName": "open_consultation_slots",
             "toolCallId": tool_call_id,
             "status": status,
@@ -1348,6 +1349,7 @@ RECOVERED SESSION SAFETY (highest priority):
                 )
             await worker.rtvi.send_server_message({
                 "type": "repair.active.ack",
+                "sessionId": session_id,
                 "at": data.get("at"),
                 "sequence": sequence,
             })
