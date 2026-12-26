@@ -15,7 +15,7 @@ from main import (
     _opening_greeting, _restore_voice_context, _tenant_signing_secret, _voice_claims_from_token,
     _voice_user_aggregator_params,
     _instrument_websocket_lifecycle,
-    unverified_calendar_result,
+    unverified_calendar_result, should_reuse_previous_availability_window,
 )
 from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 from supabase_config import (
@@ -33,6 +33,30 @@ TENANT_B = "00000000-0000-4000-8000-000000000002"
 
 
 class SharedVercelVoiceRuntimeTests(unittest.TestCase):
+
+
+    def test_previous_window_retry_is_limited_to_the_explicit_third_text_only_smoke_step(self):
+        previous = ("2026-12-28T05:00:00+00:00", "2027-01-04T05:00:00+00:00")
+        self.assertTrue(should_reuse_previous_availability_window(
+            text_only=True,
+            smoke_step=3,
+            previous_window=previous,
+        ))
+        self.assertFalse(should_reuse_previous_availability_window(
+            text_only=False,
+            smoke_step=3,
+            previous_window=previous,
+        ))
+        self.assertFalse(should_reuse_previous_availability_window(
+            text_only=True,
+            smoke_step=2,
+            previous_window=previous,
+        ))
+        self.assertFalse(should_reuse_previous_availability_window(
+            text_only=True,
+            smoke_step=3,
+            previous_window=None,
+        ))
 
     def test_unverified_calendar_result_invalidates_every_earlier_slot_suggestion(self):
         result = unverified_calendar_result(
