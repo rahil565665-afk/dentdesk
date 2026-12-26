@@ -1146,7 +1146,7 @@ RECOVERED SESSION SAFETY (highest priority):
             )
 
     @assistant_aggregator.event_handler("on_assistant_turn_started")
-    async def on_assistant_turn_started(_aggregator: Any, _message: Any) -> None:
+    async def on_assistant_turn_started(_aggregator: Any) -> None:
         turn_diagnostics["assistant_responses"] += 1
         turn_logger.info(
             "Assistant response %d started after caller turn %d",
