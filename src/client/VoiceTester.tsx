@@ -1206,6 +1206,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               dashboardSaved?: unknown;
               sessionId?: unknown;
               inputId?: unknown;
+              code?: unknown;
               stage?: unknown;
               fatal?: unknown;
               processor?: unknown;
