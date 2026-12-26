@@ -134,6 +134,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const recoveryAttemptsRef = useRef(0);
   const lastHeartbeatAckRef = useRef(0);
   const pendingRef = useRef<Pending | null>(pending);
+  const voicePhaseRef = useRef<VoiceStatus>('idle');
+  const botSpeakingRef = useRef(false);
+  const callerInterruptingRef = useRef(false);
   const conversationRef = useRef<Transcript[]>(transcript);
   conversationRef.current = transcript;
   pendingRef.current = pending;
@@ -300,7 +303,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     }
     setPending(null);
     pendingRef.current = null;
+    voicePhaseRef.current = 'connecting';
     setStatus('connecting');
+    botSpeakingRef.current = false;
+    callerInterruptingRef.current = false;
     userDraftRef.current = false; lastUserEventRef.current = null; outputSegmentRef.current = null;
     if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
     endCallTimerRef.current = null;
@@ -357,6 +363,14 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               || shouldReportUnexpectedDisconnect(wasIntentionalEnd, runController.signal.aborted, sessionFailed);
             reconnectRequestedRef.current = false;
             if (shouldRecover && !runController.signal.aborted && !sessionFailed) {
+              if (voicePhaseRef.current !== 'listening') {
+                setError('The connection ended during an active turn. Your transcript is preserved; repeat the last request in a new call so no booking or other action is accidentally duplicated.');
+                voicePhaseRef.current = 'error';
+                setStatus('error');
+                setPending(null);
+                pendingRef.current = null;
+                return;
+              }
               if (pendingRef.current) {
                 setError('The connection ended while an approval was still pending. The pending action was not carried into a new session; review the firm activity and start a new test call.');
                 setStatus('error');
@@ -368,6 +382,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 recoveryAttemptsRef.current += 1;
                 const attempt = recoveryAttemptsRef.current;
                 setError('The voice connection was interrupted. Reconnecting and restoring the conversation…');
+                voicePhaseRef.current = 'connecting';
                 setStatus('connecting');
                 recoveryTimerRef.current = window.setTimeout(() => {
                   recoveryTimerRef.current = null;
@@ -378,6 +393,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 return;
               }
               setError('The voice connection could not be restored after two attempts. Your transcript is still visible; start a new call to continue.');
+              voicePhaseRef.current = 'error';
+              voicePhaseRef.current = 'error';
               setStatus('error');
               setPending(null);
               pendingRef.current = null;
@@ -385,6 +402,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
             setPending(null);
             pendingRef.current = null;
+            voicePhaseRef.current = 'disconnected';
             setStatus((current) => current === 'error' ? 'error' : 'disconnected');
             if (shouldReportUnexpectedDisconnect(wasIntentionalEnd, runController.signal.aborted, sessionFailed)) {
               setError('The voice connection ended unexpectedly. Your transcript is still visible; start a new call to continue.');
@@ -393,6 +411,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           onBotReady: () => {
             clearTurnResponseTimer();
             if (resumeSession) {
+              voicePhaseRef.current = 'connecting';
               setStatus('connecting');
               setError('Restoring the previous conversation…');
               if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
@@ -401,6 +420,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 if (clientRef.current !== client) return;
                 sessionFailed = true;
                 setError('The new voice session connected, but the previous conversation could not be restored. Start a new call to continue.');
+                voicePhaseRef.current = 'error';
                 setStatus('error');
                 clientRef.current = null;
                 setAudioClient(null);
@@ -410,6 +430,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               return;
             }
             recoveryAttemptsRef.current = 0;
+            voicePhaseRef.current = 'listening';
             setError('');
             setStatus('listening');
           },
@@ -442,6 +463,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               pendingRef.current = null;
               if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
               heartbeatRef.current = null;
+              voicePhaseRef.current = 'error';
               setStatus('error');
               if (clientRef.current === client) clientRef.current = null;
               setAudioClient(null);
@@ -459,6 +481,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (deviceError.devices?.includes('mic')) {
               sessionFailed = true;
               setError(deviceError.message || 'Microphone access failed. Allow microphone permission in your browser, select a working microphone, and restart the test.');
+              voicePhaseRef.current = 'error';
               setStatus('error');
               clearTurnResponseTimer();
               if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
@@ -493,6 +516,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               endCallTimerRef.current = null;
             }
             setError('');
+            voicePhaseRef.current = 'processing';
+            if (botSpeakingRef.current) callerInterruptingRef.current = true;
             setStatus('processing');
           },
           // client-js 1.15.0 exposes onRemoteAudioLevel for playback output metering.
@@ -516,6 +541,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 setError('The assistant generated speech, but this browser is not detecting speaker output. Check the selected output device, system volume, and whether this browser tab is muted.');
               }
             }, 3000);
+            botSpeakingRef.current = true;
+            callerInterruptingRef.current = false;
+            voicePhaseRef.current = 'speaking';
             setStatus('speaking');
           },
           onBotStoppedSpeaking: () => {
@@ -529,7 +557,14 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 }
               }, 800);
             }
-            setStatus('listening');
+            botSpeakingRef.current = false;
+            if (callerInterruptingRef.current) {
+              voicePhaseRef.current = 'processing';
+              setStatus('processing');
+            } else {
+              voicePhaseRef.current = 'listening';
+              setStatus('listening');
+            }
             if (intentionalEnd) {
               if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
               endCallTimerRef.current = window.setTimeout(() => {
@@ -573,6 +608,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               resumeAckTimerRef.current = null;
               sessionFailed = true;
               setError('The connection was restored, but the previous conversation could not be recovered. Start a new call to continue.');
+              voicePhaseRef.current = 'error';
               setStatus('error');
               if (clientRef.current === client) clientRef.current = null;
               setAudioClient(null);
@@ -580,6 +616,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
             if (message.type === 'repair.transcription.empty') {
               clearTurnResponseTimer();
+              voicePhaseRef.current = 'listening';
               setStatus('listening');
               const feedback = 'I couldn’t make out clear speech. Please repeat after the receptionist finishes speaking; headphones can help prevent speaker echo.';
               setError(feedback);
@@ -638,6 +675,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       });
       clientRef.current = client;
       setAudioClient(client);
+      voicePhaseRef.current = 'connecting';
       setStatus('connecting');
       // Initialize media from the Start gesture while authorization is already
       // being fetched or reused from the screen's non-blocking prewarm.
@@ -652,18 +690,26 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       }
       websocketConnectAttempted = true;
       if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
-      rolloverTimerRef.current = window.setTimeout(() => {
+      const maybeRollover = () => {
         rolloverTimerRef.current = null;
         if (clientRef.current !== client) return;
         if (pendingRef.current) {
           setError('This browser connection is approaching its hosting time limit while an approval is pending. Complete or decline the approval; do not rely on the connection remaining open.');
           return;
         }
+        // Never cut off a caller or interrupt an assistant/tool turn for a planned
+        // rollover. Retry the check until the conversation reaches a safe boundary.
+        if (voicePhaseRef.current !== 'listening') {
+          rolloverTimerRef.current = window.setTimeout(maybeRollover, 5_000);
+          return;
+        }
         reconnectRequestedRef.current = true;
         setError('Refreshing the voice connection before the hosting time limit; your conversation will be restored…');
+        voicePhaseRef.current = 'connecting';
         setStatus('connecting');
         void client.disconnect().catch(() => {});
-      }, VOICE_CONNECTION_ROLLOVER_MS);
+      };
+      rolloverTimerRef.current = window.setTimeout(maybeRollover, VOICE_CONNECTION_ROLLOVER_MS);
       lastHeartbeatAckRef.current = Date.now();
       await client.connect({ wsUrl: websocketUrl, token: tokenData.token });
       if (runController.signal.aborted) {
@@ -728,8 +774,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     clientRef.current = null;
     setAudioClient(null);
     if (client) void client.disconnect().catch(() => {});
+    voicePhaseRef.current = 'disconnected';
     setStatus('disconnected');
     setPending(null);
+    pendingRef.current = null;
   }
 
   function decide(approved: boolean) {
