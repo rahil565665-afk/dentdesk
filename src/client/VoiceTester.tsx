@@ -317,6 +317,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         signal: requestController.signal,
       });
       const payload = await response.json().catch(() => null) as (VoiceTokenResponse & { error?: string; message?: string }) | null;
+      if (timedOut) {
+        throw new Error('Voice authorization took longer than 8 seconds. Check the dashboard connection and retry.');
+      }
       console.info('[CounselDesk voice startup]', {
         stage: 'voice-token-response-received',
         status: response.status,
