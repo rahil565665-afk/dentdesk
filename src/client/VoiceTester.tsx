@@ -416,6 +416,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
     resumeAckTimerRef.current = null;
     reconnectRequestedRef.current = false;
+    voiceSessionIdRef.current = null;
     setError('');
     if (!resumeSession) {
       setTranscript([]);
