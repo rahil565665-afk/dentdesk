@@ -1,9 +1,11 @@
-"""Minimal server-side Cal.com v2 adapter. Never logs provider requests or responses."""
+"""Minimal server-side Cal.com v2 adapter with privacy-safe request diagnostics."""
 
 from __future__ import annotations
 
+import logging
 import os
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -11,7 +13,11 @@ import httpx
 
 
 class CalComError(RuntimeError):
-    """Sanitized Cal.com configuration, validation, or API failure."""
+    """Sanitized Cal.com failure with a stable, non-sensitive diagnostic code."""
+
+    def __init__(self, message: str, *, code: str = "calendar_provider_error") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class CalComClient:
@@ -58,17 +64,17 @@ class CalComClient:
                 if event_type_id < 1:
                     raise ValueError
             except ValueError as exc:
-                raise CalComError("Cal.com event type ID must be a positive integer") from exc
+                raise CalComError("Cal.com event type ID must be a positive integer", code="calendar_configuration_invalid") from exc
         slug = str(slug).strip() if slug else None
         username = str(username).strip() if username else None
         team_slug = str(team_slug).strip() if team_slug else None
         if bool(event_type_id) == bool(slug):
-            raise CalComError("Configure exactly one Cal.com event type ID or slug in the firm settings")
+            raise CalComError("Configure exactly one Cal.com event type ID or slug in the firm settings", code="calendar_configuration_invalid")
         if slug and bool(username) == bool(team_slug):
-            raise CalComError("A slug event type requires exactly one firm username or team slug")
+            raise CalComError("A slug event type requires exactly one firm username or team slug", code="calendar_configuration_invalid")
         key = (api_key or (os.getenv("CALCOM_API_KEY", "") if local_fallback else "")).strip()
         if not key:
-            raise CalComError("Cal.com scheduling is not configured")
+            raise CalComError("Cal.com scheduling is not configured", code="calendar_not_configured")
         return cls(
             api_key=key,
             event_type_id=event_type_id,
@@ -103,6 +109,9 @@ class CalComClient:
             "Accept": "application/json",
             "Content-Type": "application/json",
         }
+        logger = logging.getLogger("voice.calendar")
+        operation = "availability" if path == "/slots" else "calendar_request"
+        started = time.perf_counter()
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(12.0), follow_redirects=False) as client:
                 response = await client.request(
@@ -112,28 +121,102 @@ class CalComClient:
                     params=params,
                     json=json_body,
                 )
+        except httpx.TimeoutException:
+            logger.warning(
+                "Cal.com request timed out (operation=%s elapsed_ms=%d)",
+                operation,
+                round((time.perf_counter() - started) * 1000),
+            )
+            raise CalComError(
+                "The calendar provider took too long to respond",
+                code="calendar_timeout",
+            ) from None
         except httpx.RequestError as exc:
-            # Do not propagate exception text; it can contain request metadata.
-            raise CalComError("Cal.com could not be reached") from None
+            # Exception text may include request metadata; log only its class.
+            logger.warning(
+                "Cal.com network request failed (operation=%s exception_type=%s elapsed_ms=%d)",
+                operation,
+                type(exc).__name__,
+                round((time.perf_counter() - started) * 1000),
+            )
+            raise CalComError(
+                "Cal.com could not be reached",
+                code="calendar_network_error",
+            ) from None
+        elapsed_ms = round((time.perf_counter() - started) * 1000)
         if response.status_code >= 400:
+            logger.warning(
+                "Cal.com returned an HTTP error (operation=%s status=%d elapsed_ms=%d)",
+                operation,
+                response.status_code,
+                elapsed_ms,
+            )
             if response.status_code in (401, 403):
-                raise CalComError("Cal.com rejected the configured credentials or access")
+                raise CalComError(
+                    "Cal.com rejected the configured credentials or access",
+                    code="calendar_auth_error",
+                )
             if response.status_code == 404:
-                raise CalComError("The requested Cal.com record was not found")
+                raise CalComError(
+                    "The requested Cal.com record was not found",
+                    code="calendar_record_not_found",
+                )
             if response.status_code == 409:
-                raise CalComError("The requested consultation slot is no longer available")
+                raise CalComError(
+                    "The requested consultation slot is no longer available",
+                    code="calendar_slot_unavailable",
+                )
             if response.status_code == 429:
-                raise CalComError("Cal.com rate limit reached; try again shortly")
-            raise CalComError("Cal.com could not complete the scheduling request")
+                raise CalComError(
+                    "Cal.com rate limit reached; try again shortly",
+                    code="calendar_rate_limited",
+                )
+            raise CalComError(
+                "Cal.com could not complete the scheduling request",
+                code="calendar_http_error",
+            )
         try:
             payload = response.json()
         except ValueError:
-            raise CalComError("Cal.com returned an invalid response") from None
+            logger.warning(
+                "Cal.com returned invalid JSON (operation=%s status=%d elapsed_ms=%d)",
+                operation,
+                response.status_code,
+                elapsed_ms,
+            )
+            raise CalComError(
+                "Cal.com returned an invalid response",
+                code="calendar_invalid_response",
+            ) from None
         if not isinstance(payload, dict) or payload.get("status") == "error":
-            raise CalComError("Cal.com returned an unsuccessful response")
+            logger.warning(
+                "Cal.com returned an unsuccessful payload (operation=%s status=%d elapsed_ms=%d)",
+                operation,
+                response.status_code,
+                elapsed_ms,
+            )
+            raise CalComError(
+                "Cal.com returned an unsuccessful response",
+                code="calendar_provider_error",
+            )
         data = payload.get("data")
         if not isinstance(data, (dict, list)):
-            raise CalComError("Cal.com returned an incomplete response")
+            logger.warning(
+                "Cal.com response did not contain data (operation=%s status=%d elapsed_ms=%d)",
+                operation,
+                response.status_code,
+                elapsed_ms,
+            )
+            raise CalComError(
+                "Cal.com returned an incomplete response",
+                code="calendar_invalid_response",
+            )
+        logger.info(
+            "Cal.com request completed (operation=%s status=%d elapsed_ms=%d)",
+            operation,
+            response.status_code,
+            elapsed_ms,
+        )
         return payload
 
     async def available_slots(
