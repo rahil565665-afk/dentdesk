@@ -8,6 +8,18 @@ importers:
 
   .:
     dependencies:
+      '@google/genai':
+        specifier: ^1.52.0
+        version: 1.52.0(supports-color@8.1.1)
+      '@pipecat-ai/client-js':
+        specifier: 1.17.0
+        version: 1.17.0
+      '@pipecat-ai/websocket-transport':
+        specifier: 1.8.3
+        version: 1.8.3(@pipecat-ai/client-js@1.17.0)(supports-color@8.1.1)
+      '@supabase/supabase-js':
+        specifier: ^2.118.0
+        version: 2.118.0
       '@types/express':
         specifier: ^5.0.6
         version: 5.0.6
@@ -17,18 +29,6 @@ importers:
       '@types/node':
         specifier: ^22.20.5
         version: 22.20.5
-      '@google/genai':
-        specifier: ^1.52.0
-        version: 1.52.0(supports-color@8.1.1)
-      '@pipecat-ai/client-js':
-        specifier: ^1.15.0
-        version: 1.15.0
-      '@pipecat-ai/websocket-transport':
-        specifier: ^1.8.1
-        version: 1.8.1(@pipecat-ai/client-js@1.15.0)(supports-color@8.1.1)
-      '@supabase/supabase-js':
-        specifier: ^2.118.0
-        version: 2.118.0
       dotenv:
         specifier: ^16.6.1
         version: 16.6.1
@@ -366,13 +366,13 @@ packages:
     os: [linux]
     libc: [glibc]
 
-  '@pipecat-ai/client-js@1.15.0':
-    resolution: {integrity: sha512-G5I8FXLcYzUy8VPjkrmCyFrkuoEDw12csu/l9j6Hg1ZMhQJNM0gxp/YKjEVvimh3VHA161KYq+x9DnKuGrYYsg==}
+  '@pipecat-ai/client-js@1.17.0':
+    resolution: {integrity: sha512-H56CdlaprpKpKUt0lsaIgeV7qUxKrv3MC09F2uulUWnA7UkU4QkjtnGfwbBTpppYJfuhlUHS4ChC5nwfgtD8iA==}
 
-  '@pipecat-ai/websocket-transport@1.8.1':
-    resolution: {integrity: sha512-CSTkMFQWp5hdzgxXZ+fbyOnnXzZrekPfXdQVj0LWyxYrwiOB/vFSfFjLYFzJWWXG6ul6jwTpSo3XMiztNBIyTg==}
+  '@pipecat-ai/websocket-transport@1.8.3':
+    resolution: {integrity: sha512-tmvZYEj6LYl9+Z/UOBB5ZqSZo6CLBT7cVaHY0hOVW06Tsy2/ABipBF4S1x6fC0H7OM3ViejmsnJkmLyAVjIEnQ==}
     peerDependencies:
-      '@pipecat-ai/client-js': ~1.15.0
+      '@pipecat-ai/client-js': ~1.17.0
 
   '@protobuf-ts/plugin@2.11.1':
     resolution: {integrity: sha512-HyuprDcw0bEEJqkOWe1rnXUP0gwYLij8YhPuZyZk6cJbIgc/Q0IFgoHQxOXNIXAcXM4Sbehh6kjVnCzasElw1A==}
@@ -1632,7 +1632,7 @@ snapshots:
   '@napi-rs/lzma-linux-x64-gnu@1.5.1':
     optional: true
 
-  '@pipecat-ai/client-js@1.15.0':
+  '@pipecat-ai/client-js@1.17.0':
     dependencies:
       '@types/events': 3.0.3
       bowser: 2.14.1
@@ -1641,10 +1641,10 @@ snapshots:
       typed-emitter: 2.1.0
       uuid: 11.1.1
 
-  '@pipecat-ai/websocket-transport@1.8.1(@pipecat-ai/client-js@1.15.0)(supports-color@8.1.1)':
+  '@pipecat-ai/websocket-transport@1.8.3(@pipecat-ai/client-js@1.17.0)(supports-color@8.1.1)':
     dependencies:
       '@daily-co/daily-js': 0.94.0
-      '@pipecat-ai/client-js': 1.15.0
+      '@pipecat-ai/client-js': 1.17.0
       '@protobuf-ts/plugin': 2.11.1(supports-color@8.1.1)
       '@protobuf-ts/runtime': 2.11.1
       x-law: 0.3.1

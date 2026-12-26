@@ -181,6 +181,28 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('inference_triggers=%d)', source)
         self.assertIn('"Assistant response %d started after caller turn %d"', source)
 
+    def test_voice_session_disconnect_logs_duration_turns_heartbeats_and_pending_approvals(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        handler = source.split('@transport.event_handler("on_client_disconnected")', 1)[1].split(
+            "# At this point the WebSocket transport", 1
+        )[0]
+        self.assertIn("Browser voice transport disconnected", handler)
+        self.assertIn("session_started_at", handler)
+        self.assertIn('turn_diagnostics["turn"]', handler)
+        self.assertIn('turn_diagnostics["assistant_responses"]', handler)
+        self.assertIn('session_diagnostics["heartbeats"]', handler)
+        self.assertIn("len(gate.pending)", handler)
+        self.assertIn("gate.deny_pending()", handler)
+
+    def test_voice_session_logs_first_and_periodic_heartbeats_without_caller_data(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        handler = source.split('@rtvi.event_handler("on_client_message")', 1)[1].split(
+            "\n\n    runner = WorkerRunner", 1
+        )[0]
+        self.assertIn("Browser voice heartbeat %d received", handler)
+        self.assertIn('session_diagnostics["heartbeats"] % 3', handler)
+        self.assertNotIn("_message_text", handler)
+
     def test_bridge_uses_vercel_automation_bypass_header_when_configured(self):
         with patch.dict(os.environ, {"VERCEL_AUTOMATION_BYPASS_SECRET": "b" * 32}):
             headers = _bridge_headers(

@@ -596,6 +596,9 @@ async def _run_session(
     resume_requested: bool = False,
 ) -> bool:
     """Run one tenant-scoped Pipecat pipeline with preloaded firm configuration."""
+    session_started_at = asyncio.get_running_loop().time()
+    session_diagnostics = {"heartbeats": 0, "resume_messages": 0, "disconnects": 0}
+    session_logger = logging.getLogger("voice.session")
     credentials = clinic.get("provider_credentials", {})
     if not isinstance(credentials, dict):
         credentials = {}
@@ -1169,12 +1172,22 @@ RECOVERED SESSION SAFETY (highest priority):
         nonlocal call_log_id
         data = message.data if isinstance(message.data, dict) else {}
         if message.type == "repair.active.heartbeat":
+            session_diagnostics["heartbeats"] += 1
+            if session_diagnostics["heartbeats"] == 1 or session_diagnostics["heartbeats"] % 3 == 0:
+                session_logger.info(
+                    "Browser voice heartbeat %d received (elapsed_ms=%d, caller_turn=%d, assistant_responses=%d)",
+                    session_diagnostics["heartbeats"],
+                    round((asyncio.get_running_loop().time() - session_started_at) * 1000),
+                    turn_diagnostics["turn"],
+                    turn_diagnostics["assistant_responses"],
+                )
             await worker.rtvi.send_server_message({
                 "type": "repair.active.ack",
                 "at": data.get("at"),
             })
             return
         if message.type == "repair.session.resume":
+            session_diagnostics["resume_messages"] += 1
             restored = _restore_voice_context(context, data.get("messages"))
             supplied_call_id = data.get("callLogId")
             if isinstance(supplied_call_id, str) and re.fullmatch(r"[0-9a-fA-F-]{36}", supplied_call_id):
@@ -1192,10 +1205,12 @@ RECOVERED SESSION SAFETY (highest priority):
                 "type": "repair.session.resumed" if restored else "repair.session.resume.failed",
                 "messageCount": restored,
             })
-            logging.getLogger("voice.session").info(
-                "Browser conversation resume %s (%d messages)",
+            session_logger.info(
+                "Browser conversation resume %s (%d messages; attempt=%d; elapsed_ms=%d)",
                 "accepted" if restored else "rejected",
                 restored,
+                session_diagnostics["resume_messages"],
+                round((asyncio.get_running_loop().time() - session_started_at) * 1000),
             )
             return
         if message.type != "repair.approval.response" or not isinstance(message.data, dict):
@@ -1211,6 +1226,11 @@ RECOVERED SESSION SAFETY (highest priority):
 
     @rtvi.event_handler("on_client_ready")
     async def on_client_ready(_rtvi: Any) -> None:
+        session_logger.info(
+            "Browser client-ready received (elapsed_ms=%d; resume=%s)",
+            round((asyncio.get_running_loop().time() - session_started_at) * 1000),
+            resume_requested,
+        )
         if call_log_id:
             await rtvi.send_server_message({
                 "type": "repair.call.log",
@@ -1233,10 +1253,24 @@ RECOVERED SESSION SAFETY (highest priority):
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(_transport: Any, _client: Any) -> None:
-        logging.getLogger("voice.session").info("Browser voice transport connected")
+        session_logger.info(
+            "Browser voice transport connected (elapsed_ms=%d)",
+            round((asyncio.get_running_loop().time() - session_started_at) * 1000),
+        )
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(_transport: Any, _client: Any) -> None:
+        session_diagnostics["disconnects"] += 1
+        session_logger.warning(
+            "Browser voice transport disconnected (elapsed_ms=%d; disconnects=%d; caller_turn=%d; assistant_responses=%d; heartbeats=%d; resume_messages=%d; pending_approvals=%d)",
+            round((asyncio.get_running_loop().time() - session_started_at) * 1000),
+            session_diagnostics["disconnects"],
+            turn_diagnostics["turn"],
+            turn_diagnostics["assistant_responses"],
+            session_diagnostics["heartbeats"],
+            session_diagnostics["resume_messages"],
+            len(gate.pending),
+        )
         gate.deny_pending()
         await runner.cancel()
 
