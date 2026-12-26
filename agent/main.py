@@ -250,6 +250,27 @@ def should_reuse_previous_availability_window(
     return text_only is True and smoke_step == 3 and previous_window is not None
 
 
+def resolve_text_smoke_availability_arguments(
+    arguments: dict[str, Any],
+    *,
+    text_only: bool,
+    smoke_step: int,
+    previous_window: tuple[str, str] | None,
+) -> dict[str, Any]:
+    """Make smoke step 2 server-relative and step 3 an exact repeat of step 2."""
+    if not text_only:
+        return arguments
+    if smoke_step == 2:
+        return {}
+    if smoke_step == 3:
+        if previous_window is None:
+            raise AvailabilityWindowError(
+                "repeat_window_unavailable",
+                "The earlier calendar lookup was not verified, so there is no confirmed window to repeat.",
+            )
+        return {"start": previous_window[0], "end": previous_window[1]}
+
+
 def unverified_calendar_result(error_code: str, detail: Any = None) -> dict[str, Any]:
     """Normalize every failed availability attempt and explicitly invalidate stale results."""
     safe_detail = detail.strip()[:240] if isinstance(detail, str) else ""
@@ -943,6 +964,12 @@ async def _run_session(
             calendar = require_cal()
             working_hours = clinic.get("working_hours") if isinstance(clinic.get("working_hours"), dict) else {}
             try:
+                arguments = resolve_text_smoke_availability_arguments(
+                    arguments,
+                    text_only=text_only,
+                    smoke_step=session_diagnostics.get("smoke_step", 0),
+                    previous_window=last_successful_availability_window,
+                )
                 availability_result, slot_metrics = await get_open_consultation_slots(
                     calendar,
                     arguments,
@@ -1379,7 +1406,8 @@ async def _run_session(
                 "Cal.com calendar, filtered by the firm's configured working hours. Call this "
                 "whenever the caller asks to see open appointment slots. If they did not specify "
                 "a date range, omit start and end to check the next seven calendar days in the "
-                "firm's timezone. For a repeat request, repeat the exact previous date range; if "
+                "firm's timezone. If the caller says 'next week' without naming dates, omit both "
+                "bounds too; never calculate dates or send a past start. For a repeat request, repeat the exact previous date range; if "
                 "the previous lookup used the default window, omit both bounds again. A local "
                 "datetime without an offset is interpreted in the firm's configured timezone. "
                 "The newest tool result is authoritative: if ok is false, earlier results are stale. "
@@ -1441,6 +1469,7 @@ async def _run_session(
 AUTHENTICATED TEXT-ONLY TEST MODE (highest priority):
 - This is a read-only diagnostic test, not a real caller's request to make changes.
 - You may answer intake questions and call open_consultation_slots to inspect real availability.
+- In smoke step 2, omit start and end so the server calculates the next seven days; in step 3, repeat the exact window from step 2.
 - Never claim that an appointment is booked.
 - Do not request or submit approval for a booking, reschedule, cancellation, handoff, or call-ending action.
 - Only open_consultation_slots is available in this mode. If asked to change or book anything, explain that the test cannot make calendar changes.
