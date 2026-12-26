@@ -375,6 +375,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               }
               if (pendingRef.current) {
                 setError('The connection ended while an approval was still pending. The pending action was not carried into a new session; review the firm activity and start a new test call.');
+                voicePhaseRef.current = 'error';
                 setStatus('error');
                 setPending(null);
                 pendingRef.current = null;
@@ -395,7 +396,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 return;
               }
               setError('The voice connection could not be restored after two attempts. Your transcript is still visible; start a new call to continue.');
-              voicePhaseRef.current = 'error';
               voicePhaseRef.current = 'error';
               setStatus('error');
               setPending(null);
@@ -454,6 +454,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (failure.retryable && pendingRef.current) {
               sessionFailed = true;
               setError('The connection was interrupted during an approval. No pending action was submitted by reconnecting; review the firm activity before starting a new call.');
+              voicePhaseRef.current = 'error';
               setStatus('error');
               setPending(null);
               pendingRef.current = null;
@@ -474,6 +475,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               heartbeatRef.current = null;
               voicePhaseRef.current = 'error';
               setStatus('error');
+              if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
+              rolloverTimerRef.current = null;
+              if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
+              resumeAckTimerRef.current = null;
               if (clientRef.current === client) clientRef.current = null;
               setAudioClient(null);
               void client?.disconnect().catch(() => {});
@@ -753,7 +758,14 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         sessionFailed = true;
         const connectError = websocketConnectAttempted ? getVoiceConnectError(cause) : null;
         setError(connectError ?? (cause instanceof Error ? cause.message : 'Could not start the voice test. Please try again.'));
+        voicePhaseRef.current = 'error';
         setStatus('error');
+        if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
+        heartbeatRef.current = null;
+        if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
+        rolloverTimerRef.current = null;
+        if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
+        resumeAckTimerRef.current = null;
         const client = clientRef.current;
         clientRef.current = null;
         setAudioClient(null);
