@@ -40,6 +40,21 @@ TENANT_B = "00000000-0000-4000-8000-000000000002"
 class SharedVercelVoiceRuntimeTests(unittest.TestCase):
 
 
+    def test_receptionist_prompt_keeps_direct_booking_intent_and_never_claims_a_real_transfer(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        prompt = _legal_intake_prompt_context({
+            "tenant_id": TENANT_A,
+            "firm_name": "Northstar Legal Group",
+            "timezone": "America/New_York",
+        })
+        self.assertIn("A direct request to book a consultation remains the active goal", prompt)
+        self.assertIn("Do not abandon or interrupt that booking flow", prompt)
+        self.assertIn("Do not treat conflict screening by itself as an instruction to escalate", prompt)
+        self.assertIn("does not transfer the phone call", prompt)
+        self.assertIn("Never say \"please hold while I transfer you\"", prompt)
+        self.assertIn("does not place a call", source)
+        self.assertNotIn("When asked for a person, an imminent deadline is reported, conflict screening is needed", source)
+
     def test_receptionist_prompt_uses_current_firm_local_date_and_explicit_phone_country_code(self):
         prompt = _legal_intake_prompt_context({
             "tenant_id": TENANT_A,
