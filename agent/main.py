@@ -49,7 +49,7 @@ if __package__:
     from .calcom import CalComClient, CalComError
     from .availability import get_open_consultation_slots
     from .scheduling import AvailabilityWindowError, find_exact_available_slot
-    from .voice_diagnostics import VoiceAudioIngressMetrics, VoiceDiagnosticJournal, classify_voice_provider_error
+    from .voice_diagnostics import AudioIngressWatchdog, VoiceAudioIngressMetrics, VoiceDiagnosticJournal, classify_voice_provider_error
     from .supabase_config import (
         TenantConfigError,
         reset_bridge_context,
@@ -66,7 +66,7 @@ else:
     from calcom import CalComClient, CalComError
     from availability import get_open_consultation_slots
     from scheduling import AvailabilityWindowError, find_exact_available_slot
-    from voice_diagnostics import VoiceAudioIngressMetrics, VoiceDiagnosticJournal, classify_voice_provider_error
+    from voice_diagnostics import AudioIngressWatchdog, VoiceAudioIngressMetrics, VoiceDiagnosticJournal, classify_voice_provider_error
     from supabase_config import (
         TenantConfigError,
         reset_bridge_context,
@@ -207,6 +207,14 @@ def _opening_greeting(config: dict[str, Any]) -> str:
             + greeting[first_sentence.end():].lstrip()
         )
     return f"{greeting} {identity}"
+
+
+def _claim_client_ready(session_diagnostics: dict[str, Any]) -> bool:
+    """Make the client-ready initialization (including the opening greeting) exactly once."""
+    if session_diagnostics.get("client_ready") is True:
+        return False
+    session_diagnostics["client_ready"] = True
+    return True
 
 
 
@@ -876,7 +884,7 @@ async def _run_session(
     """Run one tenant-scoped Pipecat pipeline with preloaded firm configuration."""
     session_started_at = asyncio.get_running_loop().time()
     session_id = secrets.token_hex(8)
-    session_diagnostics = {"heartbeats": 0, "resume_messages": 0, "disconnects": 0, "text_only": text_only, "smoke_step": 0}
+    session_diagnostics = {"heartbeats": 0, "resume_messages": 0, "disconnects": 0, "text_only": text_only, "smoke_step": 0, "client_ready": False, "microphone_track_started_at": None, "audio_ingress_stall_events": 0}
     llm_recovery_state = {
         "turn": 0,
         "retry_count": 0,
@@ -2246,6 +2254,8 @@ RECOVERED SESSION SAFETY (highest priority):
                 and not isinstance(elapsed_ms, bool)
                 and 0 <= elapsed_ms <= 60_000
             ):
+                if stage == "microphone_track_started":
+                    session_diagnostics["microphone_track_started_at"] = asyncio.get_running_loop().time()
                 session_logger.info(
                     "Browser startup milestone (session=%s stage=%s elapsed_ms=%d)",
                     session_id,
@@ -2377,7 +2387,12 @@ RECOVERED SESSION SAFETY (highest priority):
 
     @rtvi.event_handler("on_client_ready")
     async def on_client_ready(_rtvi: Any) -> None:
-        session_diagnostics["client_ready"] = True
+        if not _claim_client_ready(session_diagnostics):
+            session_logger.warning(
+                "Duplicate RTVI client-ready ignored; greeting and initialization already ran (session=%s)",
+                session_id,
+            )
+            return
         record_diagnostic("client_ready", code="rtvi_handshake_complete", provider="gemini")
         session_logger.info(
             "Browser client-ready received (elapsed_ms=%d; resume=%s)",
@@ -2465,6 +2480,54 @@ RECOVERED SESSION SAFETY (highest priority):
         gate.deny_pending()
         await runner.cancel()
 
+    async def watch_audio_ingress() -> None:
+        """Ask the browser to refresh its mic when a live track stops reaching the server."""
+        watchdog = AudioIngressWatchdog()
+        loop = asyncio.get_running_loop()
+        while not llm_recovery_state["closing"]:
+            await asyncio.sleep(3)
+            if text_only or not session_diagnostics.get("client_ready"):
+                continue
+            microphone_started_at = session_diagnostics.get("microphone_track_started_at")
+            if not isinstance(microphone_started_at, (int, float)):
+                continue
+            now = loop.time()
+            last_audio_age_ms = audio_ingress_metrics.snapshot()["last_audio_age_ms"]
+            if last_audio_age_ms is None:
+                last_audio_age_ms = max(0, round((now - microphone_started_at) * 1000))
+            transition = watchdog.update(last_audio_age_ms, now_ms=round(now * 1000))
+            if transition is None:
+                continue
+            if transition == "stalled":
+                session_diagnostics["audio_ingress_stall_events"] += 1
+                record_diagnostic(
+                    "audio_ingress_stalled",
+                    severity="warning",
+                    code="audio_ingress_stalled",
+                    provider="transport",
+                    count=session_diagnostics["audio_ingress_stall_events"],
+                    duration_ms=min(int(last_audio_age_ms), 300_000),
+                )
+                try:
+                    await rtvi.send_server_message({
+                        "type": "repair.audio.ingress.stalled",
+                        "ageMs": int(last_audio_age_ms),
+                        "attempt": session_diagnostics["audio_ingress_stall_events"],
+                    })
+                except (RuntimeError, OSError):
+                    session_logger.warning("Could not notify browser about stalled microphone audio ingress")
+            else:
+                record_diagnostic(
+                    "audio_ingress_restored",
+                    code="audio_ingress_restored",
+                    provider="transport",
+                    count=session_diagnostics["audio_ingress_stall_events"],
+                )
+                try:
+                    await rtvi.send_server_message({"type": "repair.audio.ingress.restored"})
+                except (RuntimeError, OSError):
+                    session_logger.warning("Could not notify browser that microphone audio ingress recovered")
+
     # At this point the WebSocket transport, pipeline, worker, and RTVI
     # handlers all exist. The browser cannot race its one-shot client-ready
     # message against session construction. Accept immediately before the
@@ -2474,11 +2537,17 @@ RECOVERED SESSION SAFETY (highest priority):
         "Voice pipeline prepared; accepting browser WebSocket"
     )
     await websocket.accept()
+    audio_ingress_watchdog_task = asyncio.create_task(watch_audio_ingress())
     try:
         await runner.run()
         return True
     finally:
         llm_recovery_state["closing"] = True
+        audio_ingress_watchdog_task.cancel()
+        try:
+            await audio_ingress_watchdog_task
+        except asyncio.CancelledError:
+            pass
         record_diagnostic(
             "session_finished",
             code="runner_stopped",
