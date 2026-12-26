@@ -15,6 +15,8 @@ class VoiceDiagnosticsTests(unittest.TestCase):
             "websocket connection reset": "provider_network_error",
             "invalid request: unsupported model": "provider_invalid_request",
             "opaque provider payload": "provider_error",
+            "HTTP 503 service unavailable": "provider_temporarily_unavailable",
+            "Google API overloaded": "provider_temporarily_unavailable",
         }
         for raw, expected in cases.items():
             with self.subTest(raw=expected):
