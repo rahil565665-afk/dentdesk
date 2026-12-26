@@ -71,7 +71,7 @@ test('text-only receptionist mode authenticates the same session but requests no
   assert.match(source, /mediaManager:\s*selectedTextOnly\s*\?\s*createTextOnlyMediaManager\(\)\s*as never/);
   assert.match(source, /if \(selectedTextOnly\) \{\s*\/\/ The socket is open,[\s\S]*?voicePhaseRef\.current = 'connecting';\s*setStatus\('connecting'\);[\s\S]*?return;/);
   assert.match(source, /serverReadyRef\.current = true/);
-  assert.match(source, /!serverReadyRef\.current \|\| !content \|\| sendingText/);
+  assert.match(source, /!serverReadyRef\.current \|\| pendingFunctionCallIdsRef\.current\.size > 0 \|\| !content \|\| sendingText/);
   assert.match(source, /!serverReadyRef\.current \|\| !clientRef\.current \|\| textSmokeRef\.current\.running/);
   assert.match(source, /onBotLlmText:\s*\(data\)\s*=>/);
   assert.match(source, /Run 3-step text smoke test/);
@@ -98,7 +98,9 @@ test('text-only smoke sequence checks direct booking intent and calendar availab
   assert.match(smoke, /check those available consultation slots again/i);
   assert.equal((smoke.match(/do not book anything/gi) ?? []).length, 2);
   assert.match(source, /toolRequired/);
-  assert.match(source, /postToolResponseStarted/);
+  assert.match(source, /awaitingAssistantResponse/);
+  assert.match(source, /onLLMFunctionCallInProgress/);
+  assert.match(source, /onLLMFunctionCallStopped/);
   assert.match(source, /Text-only smoke test passed/);
 });
 
@@ -152,4 +154,40 @@ test('text smoke test correlates each step and calendar result with its active W
   assert.ok(source.includes('event: "step-sent"'));
   assert.ok(source.includes('event: "calendar-diagnostic-received"'));
   assert.ok(source.includes("voiceSessionIdRef.current ?? \"unavailable\""));
+});
+
+
+test('text smoke waits for Pipecat function calls to finish before advancing', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.ok(source.includes('onLLMFunctionCallInProgress: (data) =>'));
+  assert.ok(source.includes('onLLMFunctionCallStopped: (data) =>'));
+  assert.ok(source.includes('pendingFunctionCallIdsRef.current.add(data.tool_call_id)'));
+  assert.ok(source.includes('pendingFunctionCallIdsRef.current.delete(data.tool_call_id)'));
+  assert.ok(source.includes('pendingFunctionCallIdsRef.current.size > 0 || !smoke.awaitingAssistantResponse'));
+  assert.ok(source.includes('smoke.awaitingAssistantResponse = true'));
+  assert.ok(!source.includes('postToolResponseStarted'));
+});
+
+test('a fatal runtime error cancels the active text smoke timeout immediately', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.ok(source.includes('if (failure.fatal && selectedTextOnly && textSmokeRef.current.running)'));
+  assert.ok(source.includes('if (smoke.timeout !== null) window.clearTimeout(smoke.timeout)'));
+  assert.ok(source.includes('Smoke test stopped because the voice runtime reported a fatal session error.'));
+});
+
+
+test('manual messages and smoke restarts are blocked while a Pipecat function call is still running', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.ok(source.includes('pendingFunctionCallIdsRef.current.size > 0 || !content'));
+  assert.ok(source.includes('textSmokeRef.current.running || pendingFunctionCallIdsRef.current.size > 0'));
+  assert.ok(source.includes('disabled={!serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0'));
+  assert.ok(source.includes('if (pendingFunctionCallIdsRef.current.size > 0 || !smoke.awaitingAssistantResponse)'));
+});
+
+test('text-only fatal errors report a safe code to the active backend session', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.ok(source.includes('client.sendClientMessage("repair.client.runtime.error"'));
+  assert.ok(source.includes('code: failure.code'));
+  assert.ok(source.includes('pendingFunctionCalls: pendingFunctionCallIdsRef.current.size'));
+  assert.ok(source.includes('code: failure.code,'));
 });

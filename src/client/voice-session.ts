@@ -52,6 +52,8 @@ export interface VoiceErrorDetails {
   /** A message-text heuristic for diagnostics only; it must never tear down a live socket. */
   retryable: boolean;
   kind: VoiceErrorKind;
+  /** Stable, content-free error category for runtime diagnostics. */
+  code: string;
 }
 
 export interface VoiceResumeMessage { role: 'assistant' | 'user'; content: string; }
@@ -104,8 +106,16 @@ export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
     description = 'A voice service reported a temporary network issue. The active browser call is being kept open; it will reconnect automatically if the WebSocket actually drops.';
   }
   const fatal = data.fatal === true;
+  const code = /llm completion timeout/.test(normalized) ? 'llm_completion_timeout'
+    : /unauthorized|forbidden|authentication|api key|credential/.test(normalized) ? 'provider_auth_error'
+      : /rate.?limit|too many requests/.test(normalized) ? 'provider_rate_limit'
+        : /gemini|google.*(model|llm|generation)/.test(normalized) ? 'gemini_provider_error'
+          : /cartesia|text.to.speech|tts|speech output/.test(normalized) ? 'cartesia_provider_error'
+            : /websocket|network|transport|econnreset|econnaborted|socket hang up/.test(normalized) ? 'transport_error'
+              : /timeout|timed out|deadline exceeded/.test(normalized) ? 'provider_timeout'
+                : fatal ? 'fatal_runtime_error' : 'voice_service_error';
   if (fatal) description = 'The voice runtime reported a fatal session error. This test call cannot continue; start a new call after checking the firm’s voice connections.';
-  return { message: description, fatal, retryable, kind };
+  return { message: description, fatal, retryable, kind, code };
 }
 
 /** Preserve safe API failure details instead of replacing every token error with one generic message. */

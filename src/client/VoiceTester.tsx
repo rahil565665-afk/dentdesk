@@ -273,6 +273,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const textOnlyRef = useRef(false);
   const serverReadyRef = useRef(false);
   const transportConnectedRef = useRef(false);
+  const pendingFunctionCallIdsRef = useRef<Set<string>>(new Set());
   const textSmokeRef = useRef<{
     running: boolean;
     step: number;
@@ -280,7 +281,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     toolSeen: boolean;
     toolSucceeded: boolean;
     toolErrorCode: string | null;
-    postToolResponseStarted: boolean;
+    awaitingAssistantResponse: boolean;
     timeout: number | null;
   }>({
     running: false,
@@ -289,7 +290,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     toolSeen: false,
     toolSucceeded: false,
     toolErrorCode: null,
-    postToolResponseStarted: false,
+    awaitingAssistantResponse: false,
     timeout: null,
   });
   const endCallTimerRef = useRef<number | null>(null);
@@ -485,7 +486,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       toolSeen: false,
       toolSucceeded: false,
       toolErrorCode: null,
-      postToolResponseStarted: false,
+      awaitingAssistantResponse: false,
       timeout: null,
     };
     appendTranscript({ role: "system", text: message });
@@ -509,7 +510,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     smoke.toolSeen = false;
     smoke.toolSucceeded = false;
     smoke.toolErrorCode = null;
-    smoke.postToolResponseStarted = false;
+    smoke.awaitingAssistantResponse = true;
     const client = clientRef.current;
     if (!client || !textOnlyRef.current) {
       stopTextSmoke("Text-only smoke test stopped because the receptionist connection ended.", true);
@@ -554,7 +555,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   }
 
   function runTextSmokeTest() {
-    if (!textOnlyRef.current || !serverReadyRef.current || !clientRef.current || textSmokeRef.current.running) return;
+    if (!textOnlyRef.current || !serverReadyRef.current || !clientRef.current || textSmokeRef.current.running || pendingFunctionCallIdsRef.current.size > 0) return;
     textSmokeRef.current = {
       running: true,
       step: -1,
@@ -562,7 +563,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       toolSeen: false,
       toolSucceeded: false,
       toolErrorCode: null,
-      postToolResponseStarted: false,
+      awaitingAssistantResponse: false,
       timeout: null,
     };
     setError("");
@@ -573,7 +574,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   async function sendTextMessage() {
     const client = clientRef.current;
     const content = textDraft.trim();
-    if (!client || !textOnlyRef.current || !serverReadyRef.current || !content || sendingText) return;
+    if (!client || !textOnlyRef.current || !serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0 || !content || sendingText) return;
     setSendingText(true);
     setTextDraft("");
     setError("");
@@ -609,7 +610,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     setTextOnly(selectedTextOnly);
     setTextSmokeRunning(false);
     if (textSmokeRef.current.timeout !== null) window.clearTimeout(textSmokeRef.current.timeout);
-    textSmokeRef.current = { running: false, step: 0, toolRequired: false, toolSeen: false, toolSucceeded: false, toolErrorCode: null, postToolResponseStarted: false, timeout: null };
+    textSmokeRef.current = { running: false, step: 0, toolRequired: false, toolSeen: false, toolSucceeded: false, toolErrorCode: null, awaitingAssistantResponse: false, timeout: null };
+    pendingFunctionCallIdsRef.current.clear();
     const runId = ++startGenerationRef.current;
     const resumeMessages = options.resume
       ? buildVoiceResumeMessages(
@@ -872,11 +874,44 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             console.warn('[CounselDesk voice transport]', {
               event: 'rtvi-error',
               kind: failure.kind,
+              code: failure.code,
               fatal: failure.fatal,
               transportLikeMessage: failure.retryable,
               at: new Date().toISOString(),
             });
+            if (selectedTextOnly && clientRef.current === client) {
+              try {
+                client.sendClientMessage("repair.client.runtime.error", {
+                  code: failure.code,
+                  fatal: failure.fatal,
+                  smokeStep: textSmokeRef.current.running ? textSmokeRef.current.step + 1 : 0,
+                  pendingFunctionCalls: pendingFunctionCallIdsRef.current.size,
+                });
+              } catch {
+                // The transport may already be closed. Never block safe error handling.
+              }
+            }
             setError(failure.message);
+            if (failure.fatal && selectedTextOnly && textSmokeRef.current.running) {
+              const smoke = textSmokeRef.current;
+              if (smoke.timeout !== null) window.clearTimeout(smoke.timeout);
+              textSmokeRef.current = {
+                running: false,
+                step: smoke.step,
+                toolRequired: false,
+                toolSeen: false,
+                toolSucceeded: false,
+                toolErrorCode: null,
+                awaitingAssistantResponse: false,
+                timeout: null,
+              };
+              pendingFunctionCallIdsRef.current.clear();
+              setTextSmokeRunning(false);
+              appendTranscript({
+                role: 'system',
+                text: 'Smoke test stopped because the voice runtime reported a fatal session error.',
+              });
+            }
             clearTurnResponseTimer();
             if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
             endCallTimerRef.current = null;
@@ -964,9 +999,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             lastVoiceActivityRef.current = Date.now();
             logStartup('assistant-llm-started');
             if (selectedTextOnly) {
-              if (textSmokeRef.current.running && textSmokeRef.current.toolSeen) {
-                textSmokeRef.current.postToolResponseStarted = true;
-              }
               appendTranscript({ role: 'assistant', text: '' });
               voicePhaseRef.current = 'processing';
               setStatus('processing');
@@ -996,6 +1028,26 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               return [...rows, { role: 'assistant', text }];
             });
           },
+          onLLMFunctionCallInProgress: (data) => {
+            if (clientRef.current !== client || typeof data.tool_call_id !== 'string') return;
+            pendingFunctionCallIdsRef.current.add(data.tool_call_id);
+            console.info('[CounselDesk text smoke]', {
+              event: 'llm-function-call-in-progress',
+              sessionId: voiceSessionIdRef.current ?? 'unavailable',
+              pendingFunctionCalls: pendingFunctionCallIdsRef.current.size,
+              at: new Date().toISOString(),
+            });
+          },
+          onLLMFunctionCallStopped: (data) => {
+            if (clientRef.current !== client || typeof data.tool_call_id !== 'string') return;
+            pendingFunctionCallIdsRef.current.delete(data.tool_call_id);
+            console.info('[CounselDesk text smoke]', {
+              event: 'llm-function-call-stopped',
+              sessionId: voiceSessionIdRef.current ?? 'unavailable',
+              pendingFunctionCalls: pendingFunctionCallIdsRef.current.size,
+              at: new Date().toISOString(),
+            });
+          },
           onBotLlmStopped: () => {
             if (!selectedTextOnly) return;
             setTranscript((rows) => {
@@ -1004,19 +1056,33 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             });
             if (textSmokeRef.current.running) {
               const smoke = textSmokeRef.current;
-              if (!smoke.toolRequired) {
-                advanceTextSmoke();
-              } else if (smoke.toolSeen && smoke.postToolResponseStarted) {
-                if (smoke.toolSucceeded) {
-                  advanceTextSmoke();
-                } else {
-                  stopTextSmoke(
-                    "Smoke test step " + (smoke.step + 1) + " failed because the calendar lookup was not verified (" + (smoke.toolErrorCode ?? "calendar_unverified") + ").",
-                    true,
-                  );
-                }
+              // Pipecat emits bot-llm-stopped when the model finishes issuing
+              // a function call, before that call and its follow-up answer end.
+              if (pendingFunctionCallIdsRef.current.size > 0 || !smoke.awaitingAssistantResponse) {
+                console.info('[CounselDesk text smoke]', {
+                  event: 'assistant-response-ended-with-tool-pending',
+                  sessionId: voiceSessionIdRef.current ?? 'unavailable',
+                  pendingFunctionCalls: pendingFunctionCallIdsRef.current.size,
+                  step: smoke.step + 1,
+                  at: new Date().toISOString(),
+                });
+                return;
               }
-            } else {
+              smoke.awaitingAssistantResponse = false;
+              if (smoke.toolRequired && !smoke.toolSeen) {
+                stopTextSmoke(
+                  "Smoke test step " + (smoke.step + 1) + " failed because the assistant did not complete a verified calendar lookup.",
+                  true,
+                );
+              } else if (smoke.toolSeen && !smoke.toolSucceeded) {
+                stopTextSmoke(
+                  "Smoke test step " + (smoke.step + 1) + " failed because the calendar lookup was not verified (" + (smoke.toolErrorCode ?? "calendar_unverified") + ").",
+                  true,
+                );
+              } else {
+                advanceTextSmoke();
+              }
+            } else if (pendingFunctionCallIdsRef.current.size === 0 && !sessionFailed && voicePhaseRef.current !== 'error') {
               voicePhaseRef.current = 'listening';
               setStatus('listening');
             }
@@ -1223,7 +1289,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                   at: new Date().toISOString(),
                 });
               }
-              if (selectedTextOnly && textSmokeRef.current.running && textSmokeRef.current.toolRequired) {
+              if (selectedTextOnly && textSmokeRef.current.running) {
                 const smoke = textSmokeRef.current;
                 const status = typeof message.status === 'string' ? message.status : 'unknown';
                 smoke.toolSeen = true;
@@ -1526,7 +1592,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
 
   function stop() {
     if (textSmokeRef.current.timeout !== null) window.clearTimeout(textSmokeRef.current.timeout);
-    textSmokeRef.current = { running: false, step: 0, toolRequired: false, toolSeen: false, toolSucceeded: false, toolErrorCode: null, postToolResponseStarted: false, timeout: null };
+    textSmokeRef.current = { running: false, step: 0, toolRequired: false, toolSeen: false, toolSucceeded: false, toolErrorCode: null, awaitingAssistantResponse: false, timeout: null };
     setTextSmokeRunning(false);
     startGenerationRef.current += 1;
     startingRef.current = false;
@@ -1546,6 +1612,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     reconnectRequestedRef.current = false;
     const client = clientRef.current;
     clientRef.current = null;
+    pendingFunctionCallIdsRef.current.clear();
     setAudioClient(null);
     if (client) void client.disconnect().catch(() => {});
     textOnlyRef.current = false;
@@ -1641,13 +1708,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               }
             }}
             placeholder="Type what a caller would say…"
-            disabled={!serverReadyRef.current || sendingText || textSmokeRunning}
+            disabled={!serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0 || sendingText || textSmokeRunning}
           />
           <div className="voice-controls">
-            <button className="button primary" onClick={() => void sendTextMessage()} disabled={!serverReadyRef.current || !textDraft.trim() || sendingText || textSmokeRunning}>
+            <button className="button primary" onClick={() => void sendTextMessage()} disabled={!serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0 || !textDraft.trim() || sendingText || textSmokeRunning}>
               {sendingText ? 'Sending…' : 'Send message'}
             </button>
-            <button className="button secondary" onClick={runTextSmokeTest} disabled={!serverReadyRef.current || textSmokeRunning || sendingText}>
+            <button className="button secondary" onClick={runTextSmokeTest} disabled={!serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0 || textSmokeRunning || sendingText}>
               {textSmokeRunning ? 'Running smoke test…' : 'Run 3-step text smoke test'}
             </button>
           </div>

@@ -260,6 +260,9 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('"Browser text smoke step started (session=%s step=%d label=%s)"', handler)
         self.assertIn('"repair.tool.diagnostic.ack"', handler)
         self.assertIn('"Browser acknowledged calendar tool diagnostic (session=%s tool_call_id=%s status=%s smoke_step=%d)"', handler)
+        self.assertIn('"repair.client.runtime.error"', handler)
+        self.assertIn('"Browser reported voice runtime error (session=%s code=%s fatal=%s smoke_step=%d pending_function_calls=%d)"', handler)
+        self.assertIn('safe_code = raw_code if isinstance(raw_code, str) and raw_code in allowed_codes else "unknown_voice_error"', handler)
         self.assertIn('"Calendar tool diagnostic sent (session=%s tool_call_id=%s status=%s)"', source)
         self.assertIn("time_zone=%s calendar_configured=%s", source)
 

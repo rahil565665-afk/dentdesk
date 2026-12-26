@@ -1575,6 +1575,29 @@ RECOVERED SESSION SAFETY (highest priority):
                         safe_label,
                     )
             return
+        if message.type == "repair.client.runtime.error":
+            if text_only:
+                raw_code = data.get("code")
+                allowed_codes = {
+                    "llm_completion_timeout", "provider_auth_error", "provider_rate_limit",
+                    "gemini_provider_error", "cartesia_provider_error", "transport_error",
+                    "provider_timeout", "fatal_runtime_error", "voice_service_error",
+                }
+                safe_code = raw_code if isinstance(raw_code, str) and raw_code in allowed_codes else "unknown_voice_error"
+                fatal = data.get("fatal") is True
+                step = data.get("smokeStep")
+                safe_step = step if isinstance(step, int) and not isinstance(step, bool) and 1 <= step <= 3 else 0
+                pending_calls = data.get("pendingFunctionCalls")
+                safe_pending_calls = pending_calls if isinstance(pending_calls, int) and not isinstance(pending_calls, bool) and 0 <= pending_calls <= 32 else 0
+                session_logger.error(
+                    "Browser reported voice runtime error (session=%s code=%s fatal=%s smoke_step=%d pending_function_calls=%d)",
+                    session_id,
+                    safe_code,
+                    fatal,
+                    safe_step,
+                    safe_pending_calls,
+                )
+            return
         if message.type == "repair.tool.diagnostic.ack":
             if text_only:
                 raw_tool_call_id = data.get("toolCallId")
