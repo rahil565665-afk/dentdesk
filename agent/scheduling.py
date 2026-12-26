@@ -145,6 +145,98 @@ def build_availability_window(
         raise ValueError(f"Requested availability range must be positive and no longer than {max_days} days")
     return start, end
 
+
+def inspect_calcom_slot_response(raw_slots: Any) -> dict[str, int]:
+    """Return content-free shape metrics for a Cal.com date-keyed slot response."""
+    metrics = {
+        "date_bucket_count": 0,
+        "provider_slot_count": 0,
+        "parsed_slot_count": 0,
+        "missing_start_count": 0,
+        "missing_end_count": 0,
+        "invalid_datetime_count": 0,
+        "non_object_slot_count": 0,
+    }
+    if not isinstance(raw_slots, dict):
+        return metrics
+
+    metrics["date_bucket_count"] = len(raw_slots)
+    for day_slots in raw_slots.values():
+        if not isinstance(day_slots, list):
+            continue
+        for item in day_slots:
+            metrics["provider_slot_count"] += 1
+            if not isinstance(item, dict):
+                metrics["non_object_slot_count"] += 1
+                continue
+            start_value = item.get("start")
+            end_value = item.get("end")
+            if not isinstance(start_value, str) or not start_value.strip():
+                metrics["missing_start_count"] += 1
+                continue
+            if not isinstance(end_value, str) or not end_value.strip():
+                metrics["missing_end_count"] += 1
+                continue
+            start = parse_slot_datetime(start_value)
+            end = parse_slot_datetime(end_value)
+            if start is None or end is None or end <= start:
+                metrics["invalid_datetime_count"] += 1
+                continue
+            metrics["parsed_slot_count"] += 1
+    return metrics
+
+
+def filter_slots_to_working_hours_detailed(
+    raw_slots: Any,
+    *,
+    time_zone: str,
+    working_hours: dict[str, Any],
+    requested_start: datetime,
+    requested_end: datetime,
+    now: datetime,
+) -> tuple[list[tuple[datetime, datetime]], dict[str, int]]:
+    """Filter provider slots and count every rejection reason without logging caller data."""
+    shape = inspect_calcom_slot_response(raw_slots)
+    metrics = {
+        **shape,
+        "rejected_past_count": 0,
+        "rejected_range_count": 0,
+        "rejected_working_hours_count": 0,
+        "accepted_slot_count": 0,
+        "enabled_working_days": sum(
+            1
+            for day in _DAY_KEYS
+            if isinstance(working_hours, dict)
+            and isinstance(working_hours.get(day), dict)
+            and working_hours[day].get("enabled") is True
+        ),
+    }
+    if (
+        requested_start.tzinfo is None
+        or requested_end.tzinfo is None
+        or now.tzinfo is None
+        or requested_end <= requested_start
+    ):
+        return [], metrics
+
+    start_utc = requested_start.astimezone(timezone.utc)
+    end_utc = requested_end.astimezone(timezone.utc)
+    now_utc = now.astimezone(timezone.utc)
+    accepted: list[tuple[datetime, datetime]] = []
+    for start, end in extract_slot_ranges(raw_slots):
+        if start < now_utc:
+            metrics["rejected_past_count"] += 1
+        elif start < start_utc or end > end_utc:
+            metrics["rejected_range_count"] += 1
+        elif not slot_within_working_hours(start, end, time_zone, working_hours):
+            metrics["rejected_working_hours_count"] += 1
+        else:
+            accepted.append((start, end))
+
+    accepted.sort(key=lambda slot: slot[0])
+    metrics["accepted_slot_count"] = len(accepted)
+    return accepted, metrics
+
 def filter_slots_to_working_hours(
     raw_slots: Any,
     *,
