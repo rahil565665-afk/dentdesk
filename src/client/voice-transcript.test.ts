@@ -98,7 +98,9 @@ test('text-only smoke sequence checks direct booking intent and calendar availab
   assert.match(smoke, /check those available consultation slots again/i);
   assert.equal((smoke.match(/do not book anything/gi) ?? []).length, 2);
   assert.match(source, /toolRequired/);
-  assert.match(source, /postToolResponseStarted/);
+  assert.match(source, /awaitingAssistantResponse/);
+  assert.match(source, /onLLMFunctionCallStarted/);
+  assert.match(source, /onLLMFunctionCallStopped/);
   assert.match(source, /Text-only smoke test passed/);
 });
 
