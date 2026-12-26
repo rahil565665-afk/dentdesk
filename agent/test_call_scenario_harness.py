@@ -60,7 +60,7 @@ class CallScenarioHarnessTests(unittest.TestCase):
         call.caller("New York.")
         call.caller("Example Holdings.")
         call.caller("Yes, please check the next available time.")
-        call.caller("That time works.")
+        call.caller("That works.")
         self.assertEqual(call.state, "approval_pending")
         self.assertEqual(call.calendar.availability_reads, 1)
         self.assertEqual(call.calendar.bookings, [])
