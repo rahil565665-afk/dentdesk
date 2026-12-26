@@ -1,6 +1,7 @@
 /** Browser/server heartbeat policy for detecting half-open voice sockets quickly. */
 export const VOICE_HEARTBEAT_INTERVAL_MS = 5_000;
-export const VOICE_HEARTBEAT_TIMEOUT_MS = 15_000;
+export const VOICE_HEARTBEAT_TIMEOUT_MS = 30_000;
+export const VOICE_ACTIVITY_GRACE_MS = 20_000;
 export const MAX_AUTOMATIC_VOICE_RECOVERIES = 3;
 export const VOICE_RESPONSE_WARNING_MS = 30_000;
 
@@ -8,6 +9,21 @@ export function hasVoiceHeartbeatExpired(lastAckAt: number, now: number): boolea
   return !Number.isFinite(lastAckAt)
     || !Number.isFinite(now)
     || now - lastAckAt >= VOICE_HEARTBEAT_TIMEOUT_MS;
+}
+
+/**
+ * Do not tear down an otherwise active call solely because an application-level
+ * heartbeat acknowledgement was delayed. Real caller/assistant activity proves
+ * the transport is still carrying useful data; let that turn finish first.
+ */
+export function shouldRecoverFromHeartbeatTimeout(
+  lastAckAt: number,
+  lastVoiceActivityAt: number,
+  now: number,
+): boolean {
+  if (!hasVoiceHeartbeatExpired(lastAckAt, now)) return false;
+  if (!Number.isFinite(lastVoiceActivityAt)) return true;
+  return now - lastVoiceActivityAt >= VOICE_ACTIVITY_GRACE_MS;
 }
 
 /** Accept only a new acknowledgement for a heartbeat actually sent on this socket. */
