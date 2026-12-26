@@ -576,7 +576,12 @@ export async function runTenantIntegrationTests(
   const results: IntegrationTestResult[] = [];
   let cleanupRequired = false;
 
-  results.push(await runSupabaseCheck(dependencies.db, input.tenantId, runId));
+  try {
+    results.push(await runSupabaseCheck(dependencies.db, input.tenantId, runId));
+  } catch {
+    results.push(asTestResult('supabase', 'Firm database', 'failed',
+      'The active firm database could not be reached for the read/write check.', 0));
+  }
 
   if (input.geminiApiKey) {
     results.push(await runGeminiCheck(input.geminiApiKey, fetchImpl));
@@ -627,20 +632,25 @@ export async function runTenantIntegrationTests(
   }
 
   // Keep one non-sensitive completion marker in the active firm's own database.
-  const marker = await dependencies.db.from('dentdesk_audit_events').insert({
-    event_type: 'integration_test_run',
-    details: {
-      runId,
-      completedAt: new Date().toISOString(),
-      results: results.map((item) => ({
-        id: item.id,
-        status: item.status,
-        durationMs: item.durationMs,
-      })),
-      cleanupRequired,
-    },
-  });
-  if (marker.error) {
+  try {
+    const marker = await dependencies.db.from('dentdesk_audit_events').insert({
+      event_type: 'integration_test_run',
+      details: {
+        runId,
+        completedAt: new Date().toISOString(),
+        results: results.map((item) => ({
+          id: item.id,
+          status: item.status,
+          durationMs: item.durationMs,
+        })),
+        cleanupRequired,
+      },
+    });
+    if (marker.error) {
+      results.push(asTestResult('supabase', 'Firm test audit', 'failed',
+        'Provider checks finished, but the run summary could not be saved in this firm database.', 0));
+    }
+  } catch {
     results.push(asTestResult('supabase', 'Firm test audit', 'failed',
       'Provider checks finished, but the run summary could not be saved in this firm database.', 0));
   }
