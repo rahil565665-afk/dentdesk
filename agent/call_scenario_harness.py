@@ -243,7 +243,7 @@ def run_full_call_scenario() -> dict[str, Any]:
     prompt = call.system_prompt
     prompt_contract = {
         "uses_live_firm_local_date": "Current firm-local date and time:" in prompt,
-        "country_answer_is_not_reasked": "Do not ask for the country or code again" in prompt,
+        "country_answer_is_not_reasked": ("Do not ask for the country or code" in prompt and "again after it has been answered" in prompt),
         "booking_intent_survives_conflict_screening": "Do not abandon or interrupt that booking flow" in prompt,
         "demo_transfer_is_not_misrepresented": "Never say \"please hold while I transfer you\"" in prompt,
     }
