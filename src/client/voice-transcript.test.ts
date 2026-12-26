@@ -64,6 +64,19 @@ test('fatal live voice errors are reported and recover without replaying pending
   assert.ok(handler.includes('if (failure.fatal && pendingRef.current)'));
   assert.match(handler, /Smoke test stopped because the voice runtime reported a fatal session error/);
 });
+test('unusable live voice processors recover only when no approval is pending', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  const handler = source.split("if (message.type === 'repair.runtime.diagnostic')")[1]?.split(
+    "if (message.type === 'repair.stt.status')",
+  )[0] ?? '';
+  assert.ok(handler.includes('message.processorUsable === false'));
+  assert.ok(handler.includes('shouldRecoverFromFatalVoiceError(true, false, code)'));
+  assert.ok(handler.includes('reconnectRequestedRef.current = true'));
+  assert.ok(handler.includes('if (pendingRef.current)'));
+  assert.ok(handler.includes('if (selectedTextOnly)'));
+  assert.ok(handler.includes('No action was replayed'));
+});
+
 test('keeps the upstream Pipecat interruption-audio fix pinned', () => {
   const packageJson = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
     dependencies: Record<string, string>;
