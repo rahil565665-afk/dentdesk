@@ -134,9 +134,9 @@ def _restore_voice_context(context: LLMContext, raw_messages: Any) -> int:
     """Restore bounded caller/assistant text only; never accept client system prompts."""
     if not isinstance(raw_messages, list):
         return 0
-    restored = 0
     remaining = MAX_RESUMED_CONTEXT_CHARS
-    for item in raw_messages[-MAX_RESUMED_CONTEXT_MESSAGES:]:
+    newest_first: list[dict[str, str]] = []
+    for item in reversed(raw_messages[-MAX_RESUMED_CONTEXT_MESSAGES:]):
         if not isinstance(item, dict):
             continue
         role = item.get("role")
@@ -149,10 +149,11 @@ def _restore_voice_context(context: LLMContext, raw_messages: Any) -> int:
         if not text or remaining <= 0:
             continue
         text = text[: min(MAX_RESUMED_CONTEXT_MESSAGE_CHARS, remaining)]
-        context.add_message({"role": role, "content": text})
-        restored += 1
+        newest_first.append({"role": role, "content": text})
         remaining -= len(text)
-    return restored
+    for item in reversed(newest_first):
+        context.add_message(item)
+    return len(newest_first)
 
 
 def _voice_user_aggregator_params() -> LLMUserAggregatorParams:
