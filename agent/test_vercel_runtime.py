@@ -57,6 +57,10 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
             smoke_step=3,
             previous_window=None,
         ))
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        self.assertIn("except AvailabilityWindowError as range_error", source)
+        self.assertIn('{"start": previous_start, "end": previous_end}', source)
+        self.assertIn("last_successful_availability_window = (", source)
 
     def test_unverified_calendar_result_invalidates_every_earlier_slot_suggestion(self):
         result = unverified_calendar_result(
@@ -72,7 +76,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
 
     def test_text_only_prompt_makes_latest_calendar_result_authoritative(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
-        self.assertIn("the newest tool result is authoritative", source)
+        self.assertIn("The newest tool result is authoritative", source)
         self.assertIn("all earlier availability results are stale", source)
         self.assertIn("For a repeat request, repeat the exact previous date range", source)
         self.assertIn("omit both bounds again", source)
