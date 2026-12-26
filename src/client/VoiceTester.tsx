@@ -204,7 +204,7 @@ function BotAudioOutput({
   return <audio ref={audioRef} autoPlay playsInline aria-hidden="true" />;
 }
 
-function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false): string {
+function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false, textOnly = false): string {
   const url = new URL(agentUrl, window.location.origin);
   if (url.origin !== window.location.origin || url.pathname !== '/api/voice') {
     throw new Error('The voice runtime must use this application’s Vercel deployment.');
@@ -215,6 +215,8 @@ function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false): s
   if (url.searchParams.get('tenant_id') !== tenantId) url.searchParams.set('tenant_id', tenantId);
   if (resume) url.searchParams.set('resume', '1');
   else url.searchParams.delete('resume');
+  if (textOnly) url.searchParams.set('text_only', '1');
+  else url.searchParams.delete('text_only');
   return url.toString();
 }
 export function VoiceTester({ tenant }: { tenant: Company }) {
@@ -230,6 +232,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const [pending, setPending] = useState<Pending | null>(null);
   const [error, setError] = useState('');
   const [microphoneIssue, setMicrophoneIssue] = useState('');
+  const [textOnly, setTextOnly] = useState(false);
+  const [textDraft, setTextDraft] = useState('');
+  const [sendingText, setSendingText] = useState(false);
+  const [sttStatus, setSttStatus] = useState<{ provider: string; state: string; errorCode: string | null } | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [audioClient, setAudioClient] = useState<PipecatClient | null>(null);
   const clientRef = useRef<PipecatClient | null>(null);
@@ -262,6 +268,24 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const assistantOutputSeenRef = useRef<Set<string>>(new Set());
   const microphoneStartRequestedRef = useRef(false);
   const microphoneReadyRef = useRef(false);
+  const textOnlyRef = useRef(false);
+  const serverReadyRef = useRef(false);
+  const transportConnectedRef = useRef(false);
+  const textSmokeRef = useRef<{
+    running: boolean;
+    step: number;
+    toolRequired: boolean;
+    toolSeen: boolean;
+    postToolResponseStarted: boolean;
+    timeout: number | null;
+  }>({
+    running: false,
+    step: 0,
+    toolRequired: false,
+    toolSeen: false,
+    postToolResponseStarted: false,
+    timeout: null,
+  });
   const endCallTimerRef = useRef<number | null>(null);
   const turnResponseTimerRef = useRef<number | null>(null);
   const voiceTokenRef = useRef<{ token: string; expiresAt: number } | null>(null);
@@ -277,6 +301,11 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       signal,
     });
     const payload = await response.json().catch(() => null) as (VoiceTokenResponse & { error?: string; message?: string }) | null;
+    console.info('[CounselDesk voice startup]', {
+      stage: 'voice-token-response-received',
+      status: response.status,
+      at: new Date().toISOString(),
+    });
     if (!response.ok) throw new Error(getVoiceAuthorizationError(response.status, payload));
     if (!payload || typeof payload.token !== 'string' || !payload.token || !Number.isFinite(payload.expiresInSeconds)) {
       throw new Error('The voice authorization response was invalid. Reload the dashboard and try again.');
@@ -400,8 +429,11 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     turnResponseTimerRef.current = null;
   }
 
-  async function start(options: { resume?: boolean } = {}) {
+  async function start(options: { resume?: boolean; textOnly?: boolean } = {}) {
     if (startingRef.current || clientRef.current) return;
+    const selectedTextOnly = options.textOnly ?? textOnlyRef.current;
+    textOnlyRef.current = selectedTextOnly;
+    setTextOnly(selectedTextOnly);
     const runId = ++startGenerationRef.current;
     const resumeMessages = options.resume
       ? buildVoiceResumeMessages(
@@ -420,6 +452,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     resumeAckTimerRef.current = null;
     reconnectRequestedRef.current = false;
     voiceSessionIdRef.current = null;
+    serverReadyRef.current = false;
+    transportConnectedRef.current = false;
+    setSttStatus(null);
     setError('');
     if (!resumeSession) {
       setTranscript([]);
@@ -455,8 +490,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     let websocketConnectAttempted = false;
     runAbortRef.current = runController;
     try {
-      const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id, resumeSession);
+      const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id, resumeSession, selectedTextOnly);
       const startupStartedAt = performance.now();
+      console.info('[CounselDesk voice startup]', { stage: 'start-requested', mode: selectedTextOnly ? 'text-only' : 'voice', at: new Date().toISOString() });
       const logStartup = (stage: string) => {
         console.info('[CounselDesk voice startup]', {
           stage,
@@ -482,24 +518,30 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         enableCam: false,
         callbacks: {
           onTransportStateChanged: (transportState) => {
-            console.info('[CounselDesk voice transport]', { event: 'state-changed', state: transportState, at: new Date().toISOString() });
+            console.info('[CounselDesk voice transport]', { event: 'state-changed', state: transportState, elapsedMs: Math.round(performance.now() - startupStartedAt), at: new Date().toISOString() });
             if (transportState === 'connecting' || transportState === 'connected' || transportState === 'authenticating') setStatus('connecting');
             else if (transportState === 'ready') {
-              const ready = microphoneReadyRef.current;
+              const ready = selectedTextOnly || microphoneReadyRef.current;
               voicePhaseRef.current = ready ? 'listening' : 'connecting';
               setStatus(ready ? 'listening' : 'connecting');
             }
           },
           onConnected: () => {
+            transportConnectedRef.current = true;
+            logStartup('websocket-connected');
+            if (selectedTextOnly) {
+              voicePhaseRef.current = 'listening';
+              setStatus('listening');
+              console.info('[CounselDesk voice devices]', { event: 'microphone-not-requested-text-mode', at: new Date().toISOString() });
+              return;
+            }
             setStatus('connecting');
-            // The WebSocket and bot audio player are ready before requesting
-            // microphone permission. This keeps browser permission prompts out
-            // of the server connection and first-greeting critical path.
+            // WebSocket readiness and microphone readiness are distinct stages.
             if (!microphoneStartRequestedRef.current) {
               microphoneStartRequestedRef.current = true;
               try {
                 client.enableMic(true);
-                console.info('[CounselDesk voice devices]', { event: 'microphone-enable-requested', at: new Date().toISOString() });
+                console.info('[CounselDesk voice devices]', { event: 'microphone-enable-requested', elapsedMs: Math.round(performance.now() - startupStartedAt), at: new Date().toISOString() });
               } catch (cause) {
                 const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
                 console.warn('[CounselDesk voice devices]', { event: 'microphone-enable-threw', errorName });
@@ -582,7 +624,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                     canStart,
                     at: new Date().toISOString(),
                   });
-                  if (canStart) void start({ resume: true });
+                  if (canStart) void start({ resume: true, textOnly: textOnlyRef.current });
                 }, delayMs);
                 return;
               }
@@ -630,7 +672,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               return;
             }
             recoveryAttemptsRef.current = 0;
-            const ready = microphoneReadyRef.current;
+            serverReadyRef.current = true;
+            logStartup('bot-ready');
+            const ready = selectedTextOnly || microphoneReadyRef.current;
             voicePhaseRef.current = ready ? 'listening' : 'connecting';
             setError('');
             setStatus(ready ? 'listening' : 'connecting');
