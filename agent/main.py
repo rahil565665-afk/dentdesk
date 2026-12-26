@@ -233,17 +233,17 @@ def _safe_interrupted_assistant_question(raw_messages: Any) -> str | None:
         content = item.get("content")
         if not isinstance(content, str):
             return None
-        question = re.sub(r"\\s+", " ", content).strip()
+        question = re.sub(r"\s+", " ", content).strip()
         if not question or len(question) > 1_200 or not question.endswith("?"):
             return None
         # Never repeat text that claims an external operation has succeeded or
         # asks the user to accept a pending approval that was not restored.
         unsafe_claim = re.search(
-            r"\\b(?:successfully\\s+(?:booked|cancelled|canceled|rescheduled|submitted)|"
-            r"(?:appointment|consultation|booking|request)\\s+(?:has\\s+been|was|is)\\s+"
+            r"\b(?:successfully\s+(?:booked|cancelled|canceled|rescheduled|submitted)|"
+            r"(?:appointment|consultation|booking|request)\s+(?:has\s+been|was|is)\s+"
             r"(?:booked|confirmed|cancelled|canceled|rescheduled|submitted|saved)|"
-            r"(?:i|we)\\s+(?:have|\\'ve|just)\\s+"
-            r"(?:booked|confirmed|cancelled|canceled|rescheduled|submitted|transferred))\\b",
+            r"(?:i|we)\s+(?:have|'ve|just)\s+"
+            r"(?:booked|confirmed|cancelled|canceled|rescheduled|submitted|transferred))\b",
             question,
             flags=re.IGNORECASE,
         )
