@@ -711,14 +711,16 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('@stt.event_handler("on_turn_update")', session)
         self.assertIn('@stt.event_handler("on_turn_end")', session)
         self.assertIn("audio_ingress_metrics.snapshot()", session)
-        self.assertIn("class VoiceAudioIngressDiagnosticsProcessor", source)
-        processor = source.split("class VoiceAudioIngressDiagnosticsProcessor", 1)[1].split(
-            "\n\ndef _opening_greeting",
-            1,
+        self.assertIn("class VoiceAudioIngressObserver(BaseObserver)", source)
+        observer = source.split("class VoiceAudioIngressObserver", 1)[1].split(
+            "class VoicePipelineDiagnosticsObserver", 1
         )[0]
-        self.assertIn("classify_voice_provider_error", processor)
-        self.assertNotIn("frame.audio.decode", processor)
-        self.assertNotIn("transcript,", processor)
+        self.assertIn("async def on_push_frame", observer)
+        self.assertIn("isinstance(data.frame, InputAudioRawFrame)", observer)
+        self.assertIn("except Exception as exc", observer)
+        self.assertNotIn("frame.audio.decode", observer)
+        self.assertNotIn("transcript,", observer)
+        self.assertNotIn("VoiceAudioIngressDiagnosticsProcessor", source)
 
 
     def test_text_only_caller_input_is_queued_as_a_real_user_context_frame(self):
@@ -759,6 +761,21 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('"llm_context_dispatched"', source)
         self.assertIn("self._record_event(", source)
         self.assertNotIn('diagnostics_logger.info("Caller transcript:', source)
+
+    def test_booking_tool_accepts_e164_callback_and_passes_verified_slot_to_calcom(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        booking = source.split("async def create_booking(params: FunctionCallParams)", 1)[1].split(
+            "async def reschedule_booking", 1
+        )[0]
+        schemas = source.split('name="book_initial_consultation"', 1)[1].split(
+            'name="reschedule_consultation"', 1
+        )[0]
+        self.assertIn('"prospective_client_phone"', schemas)
+        self.assertIn('_clean_phone(params.arguments.get("prospective_client_phone"))', booking)
+        self.assertIn('start=slot[0]', booking)
+        self.assertIn('phone_number=phone', booking)
+        self.assertIn('"attendeePhone": phone', booking)
+        self.assertIn('re.fullmatch(r"\\+[1-9]\\d{7,14}"', source)
 
     def test_empty_speech_recognition_turn_prompts_the_caller_to_repeat_without_closing_session(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
