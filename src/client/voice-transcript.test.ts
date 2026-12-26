@@ -88,7 +88,7 @@ test('voice startup diagnostics separate token, WebSocket, server-ready and micr
 
 test('text-only smoke sequence checks direct booking intent and calendar availability without booking actions', () => {
   const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
-  const smoke = source.split('const textSmokePrompts = [', 1)[1]?.split('];', 1)[0] ?? '';
+  const smoke = source.split('const textSmokePrompts = [')[1]?.split('];', 1)[0] ?? '';
   assert.match(smoke, /book a consultation/i);
   assert.match(smoke, /available next week/i);
   assert.match(smoke, /check those available consultation slots again/i);
