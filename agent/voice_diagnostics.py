@@ -98,11 +98,6 @@ class VoiceDiagnosticJournal:
             self._events.clear()
         return events
 
-    def restore(self, events: list[dict[str, Any]]) -> None:
-        """Restore a drained batch after a failed persistence attempt without losing newer events."""
-        restored = [dict(event) for event in events if isinstance(event, dict)]
-        self._events = (restored + self._events)[-self.max_events:]
-
 
 class VoiceAudioIngressMetrics:
     """Count audio ingress metadata only; never retain or inspect PCM samples."""
