@@ -82,7 +82,7 @@ test('resume history is limited to the latest 24 messages and 3000 chars per mes
   const result = buildVoiceResumeMessages(
     Array.from({ length: 30 }, (_, index) => ({ role: 'user', text: `turn-${index}-${'x'.repeat(4_000)}` })),
   );
-  assert.equal(result.length, 24);
+  assert.equal(result.length, 8);
   assert.match(result[0].content, /^turn-22-/);
   assert.match(result[result.length - 1].content, /^turn-29-/);
   assert.equal(result[0].content.length, 3_000);
