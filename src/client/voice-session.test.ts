@@ -6,6 +6,8 @@ import {
   getVoiceConnectError,
   getVoiceErrorDetails,
   hasVoiceHeartbeatExpired,
+  shouldRecoverFromHeartbeatTimeout,
+  VOICE_ACTIVITY_GRACE_MS,
   isFreshVoiceHeartbeatAck,
   MAX_AUTOMATIC_VOICE_RECOVERIES,
   VOICE_HEARTBEAT_INTERVAL_MS,
@@ -14,11 +16,11 @@ import {
   shouldReportUnexpectedDisconnect,
 } from './voice-session.js';
 
-test('voice heartbeat checks run every five seconds and recover after fifteen seconds without an ack', () => {
+test('voice heartbeat checks run every five seconds and use a thirty-second acknowledgement threshold', () => {
   assert.equal(VOICE_HEARTBEAT_INTERVAL_MS, 5_000);
-  assert.equal(VOICE_HEARTBEAT_TIMEOUT_MS, 15_000);
-  assert.equal(hasVoiceHeartbeatExpired(10_000, 24_999), false);
-  assert.equal(hasVoiceHeartbeatExpired(10_000, 25_000), true);
+  assert.equal(VOICE_HEARTBEAT_TIMEOUT_MS, 30_000);
+  assert.equal(hasVoiceHeartbeatExpired(10_000, 39_999), false);
+  assert.equal(hasVoiceHeartbeatExpired(10_000, 40_000), true);
 });
 
 test('voice heartbeat rejects invalid timestamps as expired instead of waiting indefinitely', () => {
@@ -142,4 +144,13 @@ test('resume history is limited to the latest 24 messages and 3000 chars per mes
   assert.match(result[result.length - 1].content, /^turn-29-/);
   assert.equal(result[0].content.length, 3_000);
   assert.equal(result.reduce((sum, item) => sum + item.content.length, 0) <= 24_000, true);
+});
+
+test('heartbeat timeout defers recovery while caller or assistant activity is recent', () => {
+  const now = 100_000;
+  const lastAck = now - VOICE_HEARTBEAT_TIMEOUT_MS - 1;
+  assert.equal(VOICE_ACTIVITY_GRACE_MS, 20_000);
+  assert.equal(shouldRecoverFromHeartbeatTimeout(lastAck, now - 1_000, now), false);
+  assert.equal(shouldRecoverFromHeartbeatTimeout(lastAck, now - VOICE_ACTIVITY_GRACE_MS - 1, now), true);
+  assert.equal(shouldRecoverFromHeartbeatTimeout(now - 1_000, now - 90_000, now), false);
 });

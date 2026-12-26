@@ -14,6 +14,7 @@ from main import (
     APP, ApprovalGate, HUMAN_RESPONSE_PAUSE_SECONDS, _booking_status, _finish_call_is_authorized,
     _opening_greeting, _restore_voice_context, _tenant_signing_secret, _voice_claims_from_token,
     _voice_user_aggregator_params,
+    _instrument_websocket_lifecycle,
 )
 from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 from supabase_config import (
@@ -213,8 +214,13 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         open_slots_schema = schemas.split('name="open_consultation_slots"', 1)[1].split(
             'name="book_initial_consultation"', 1
         )[0]
-        self.assertIn("asyncio.wait_for", handler)
-        self.assertIn("timeout=9.0", handler)
+        self.assertIn("get_open_consultation_slots", handler)
+        self.assertIn("timeout_seconds=9.0", handler)
+        availability = Path(__file__).with_name("availability.py").read_text(encoding="utf-8")
+        self.assertIn("asyncio.wait_for", availability)
+        self.assertIn("timeout=timeout_seconds", availability)
+        self.assertIn("calendar_slot_schema_mismatch", availability)
+        self.assertIn("calendar_working_hours_mismatch", availability)
         self.assertIn('error_code="calendar_timeout"', handler)
         self.assertIn('error_code="calendar_internal_error"', handler)
         self.assertIn('"repair.tool.diagnostic"', source)
@@ -464,6 +470,35 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("/health", http_paths)
         self.assertIn("/api/voice", http_paths)
         self.assertIn("/api/voice/health", http_paths)
+
+
+
+    def test_websocket_lifecycle_diagnostics_distinguish_peer_disconnect_from_server_close(self):
+        class FakeWebSocket:
+            def __init__(self):
+                self.receive_message = {"type": "websocket.disconnect", "code": 1006}
+                self.sent = []
+
+            async def _receive(self):
+                return self.receive_message
+
+            async def _send(self, message):
+                self.sent.append(message)
+
+        async def run():
+            socket = FakeWebSocket()
+            _instrument_websocket_lifecycle(socket)
+            peer = await socket._receive()
+            await socket._send({"type": "websocket.close", "code": 1011})
+            return socket, peer
+
+        with self.assertLogs("voice.transport", level="WARNING") as captured:
+            socket, peer = asyncio.run(run())
+        self.assertEqual(peer["code"], 1006)
+        self.assertEqual(socket.sent[0]["code"], 1011)
+        logs = "\n".join(captured.output)
+        self.assertIn("WebSocket peer disconnected (close_code=1006", logs)
+        self.assertIn("WebSocket server sent close (close_code=1011", logs)
 
 
 if __name__ == "__main__":
