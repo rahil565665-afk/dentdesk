@@ -119,6 +119,23 @@ class VoiceDiagnosticsTests(unittest.TestCase):
         self.assertEqual(journal.snapshot()[0]["stage"], "llm_context_dispatched")
 
 
+    def test_tts_provider_failover_is_a_supported_content_free_session_event(self):
+        journal = VoiceDiagnosticJournal("0123456789abcdef")
+        event = journal.record(
+            "tts_provider_failover",
+            severity="warning",
+            code="cartesia_zero_audio",
+            provider="gemini",
+            processor="ServiceSwitcher",
+            count=2,
+        )
+        self.assertIsNotNone(event)
+        self.assertEqual(event["stage"], "tts_provider_failover")
+        self.assertEqual(event["provider"], "gemini")
+        self.assertEqual(event["code"], "cartesia_zero_audio")
+        self.assertNotIn("text", event)
+        self.assertNotIn("transcript", event)
+
     def test_calendar_rejection_is_a_supported_content_free_session_event(self):
         journal = VoiceDiagnosticJournal("c933bee78de63453")
         event = journal.record(
