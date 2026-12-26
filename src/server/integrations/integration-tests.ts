@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import WebSocket from 'ws';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { recordAppointment, updateAppointmentStatus } from './supabase.js';
 
@@ -6,7 +7,7 @@ type JsonRecord = Record<string, unknown>;
 type TestStatus = 'passed' | 'failed' | 'skipped';
 
 export interface IntegrationTestResult {
-  id: 'supabase' | 'gemini' | 'cartesia' | 'calcom' | 'booking';
+  id: 'supabase' | 'gemini' | 'cartesia' | 'cartesia_stt' | 'calcom' | 'booking';
   label: string;
   status: TestStatus;
   message: string;
@@ -41,12 +42,26 @@ interface IntegrationTestDependencies {
   now?: () => Date;
   recordAppointmentImpl?: typeof recordAppointment;
   updateAppointmentStatusImpl?: typeof updateAppointmentStatus;
+  sttWebSocketFactory?: CartesiaSttWebSocketFactory;
 }
 
 interface CalcomSlot {
   start: string;
   end: string;
 }
+
+interface CartesiaSttSocket {
+  readyState: number;
+  send(data: Buffer | string): void;
+  close(): void;
+  on(event: 'message', listener: (data: unknown) => void): this;
+  on(event: 'error' | 'close', listener: (data?: unknown) => void): this;
+}
+
+type CartesiaSttWebSocketFactory = (
+  url: string,
+  options: { headers: Record<string, string>; handshakeTimeout: number },
+) => CartesiaSttSocket;
 
 const CALCOM_BASE_URL = 'https://api.cal.com/v2';
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -273,11 +288,13 @@ async function runCartesiaCheck(
   apiKey: string,
   voiceId: string,
   fetchImpl: typeof fetch,
-): Promise<IntegrationTestResult> {
+): Promise<{ result: IntegrationTestResult; audio?: Uint8Array }> {
   const started = performance.now();
   if (!voiceId) {
-    return asTestResult('cartesia', 'Cartesia speech output', 'skipped',
-      'A Cartesia voice ID is not configured for this firm.', elapsed(started));
+    return {
+      result: asTestResult('cartesia', 'Cartesia speech output', 'skipped',
+        'A Cartesia voice ID is not configured for this firm.', elapsed(started)),
+    };
   }
   try {
     const controller = new AbortController();
@@ -304,25 +321,164 @@ async function runCartesiaCheck(
       clearTimeout(timeout);
     }
     if (!response.ok) {
-      return asTestResult('cartesia', 'Cartesia speech output', 'failed',
-        `Cartesia returned HTTP ${response.status}. Check the saved API key and voice ID.`,
-        elapsed(started), { httpStatus: response.status });
+      return {
+        result: asTestResult('cartesia', 'Cartesia speech output', 'failed',
+          `Cartesia returned HTTP ${response.status}. Check the saved API key and voice ID.`,
+          elapsed(started), { httpStatus: response.status }),
+      };
     }
-    const audio = await response.arrayBuffer();
+    const audio = new Uint8Array(await response.arrayBuffer());
     if (!audio.byteLength) {
-      return asTestResult('cartesia', 'Cartesia speech output', 'failed',
-        'Cartesia accepted the request but returned an empty audio stream.', elapsed(started));
+      return {
+        result: asTestResult('cartesia', 'Cartesia speech output', 'failed',
+          'Cartesia accepted the request but returned an empty audio stream.', elapsed(started)),
+      };
     }
-    return asTestResult('cartesia', 'Cartesia speech output', 'passed',
-      'Cartesia generated a short test audio stream; the audio was discarded.', elapsed(started),
-      { audioBytes: audio.byteLength });
+    return {
+      result: asTestResult('cartesia', 'Cartesia speech output', 'passed',
+        'Cartesia generated a short synthetic PCM audio stream; the audio was kept only in memory for the STT check.',
+        elapsed(started), { audioBytes: audio.byteLength }),
+      audio,
+    };
   } catch (error) {
-    return asTestResult('cartesia', 'Cartesia speech output', 'failed',
-      error instanceof Error && error.name === 'AbortError'
-        ? 'Cartesia did not respond within 20 seconds.'
-        : 'Cartesia could not be reached from the voice application.',
-      elapsed(started));
+    return {
+      result: asTestResult('cartesia', 'Cartesia speech output', 'failed',
+        error instanceof Error && error.name === 'AbortError'
+          ? 'Cartesia did not respond within 20 seconds.'
+          : 'Cartesia could not be reached from the voice application.',
+        elapsed(started)),
+    };
   }
+}
+
+async function runCartesiaSttCheck(
+  apiKey: string,
+  audio: Uint8Array | undefined,
+  webSocketFactory?: CartesiaSttWebSocketFactory,
+): Promise<IntegrationTestResult> {
+  const started = performance.now();
+  if (!audio?.byteLength) {
+    return asTestResult('cartesia_stt', 'Cartesia Ink-2 speech recognition', 'skipped',
+      'The TTS check did not produce synthetic audio, so STT was not exercised.', elapsed(started));
+  }
+
+  const params = new URLSearchParams({
+    model: 'ink-2',
+    encoding: 'pcm_s16le',
+    sample_rate: '16000',
+    turn_end_timeout_ms: '640',
+  });
+  const url = `wss://api.cartesia.ai/stt/turns/websocket?${params.toString()}`;
+  const createSocket = webSocketFactory ?? ((target, options) =>
+    new WebSocket(target, options) as unknown as CartesiaSttSocket);
+
+  return await new Promise<IntegrationTestResult>((resolve) => {
+    let socket: CartesiaSttSocket;
+    let finished = false;
+    let connected = false;
+    let sending = false;
+    let offset = 0;
+    let silenceChunks = 8;
+    const chunkBytes = 2_560; // 80 ms of 16 kHz, 16-bit mono PCM.
+    const controller = new AbortController();
+    const timeout = setTimeout(() => finish(
+      'failed',
+      'Cartesia Ink-2 did not complete the STT test within 20 seconds.',
+    ), 20_000);
+
+    const finish = (
+      status: TestStatus,
+      message: string,
+      details?: Record<string, string | number | boolean>,
+    ) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timeout);
+      controller.abort();
+      try { socket?.close(); } catch { /* The socket may already be closed. */ }
+      resolve(asTestResult('cartesia_stt', 'Cartesia Ink-2 speech recognition', status, message,
+        elapsed(started), details));
+    };
+
+    const pumpAudio = () => {
+      if (finished || !connected || sending) return;
+      sending = true;
+      try {
+        if (offset < audio.length) {
+          const end = Math.min(audio.length, offset + chunkBytes);
+          const chunk = Buffer.from(audio.subarray(offset, end));
+          // Keep PCM frames aligned to 16-bit samples.
+          socket.send(chunk.length % 2 === 0 ? chunk : chunk.subarray(0, chunk.length - 1));
+          offset = end;
+          sending = false;
+          setTimeout(pumpAudio, 80);
+          return;
+        }
+        if (silenceChunks > 0) {
+          socket.send(Buffer.alloc(chunkBytes));
+          silenceChunks -= 1;
+          sending = false;
+          setTimeout(pumpAudio, 80);
+          return;
+        }
+        socket.send(JSON.stringify({ type: 'close' }));
+        sending = false;
+      } catch {
+        finish('failed', 'Cartesia STT could not accept the synthetic audio stream.');
+      }
+    };
+
+    try {
+      socket = createSocket(url, {
+        headers: {
+          'X-API-Key': apiKey,
+          'Cartesia-Version': '2026-03-01',
+        },
+        handshakeTimeout: 12_000,
+      });
+      socket.on('message', (raw) => {
+        if (finished) return;
+        let message: JsonRecord;
+        try {
+          const text = typeof raw === 'string'
+            ? raw
+            : Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw ?? '');
+          message = record(JSON.parse(text));
+        } catch {
+          return;
+        }
+        const type = safeString(message.type);
+        if (type === 'connected') {
+          connected = true;
+          pumpAudio();
+          return;
+        }
+        if (type === 'error') {
+          const rawCode = safeString(message.error_code);
+          const code = /^[a-z0-9_]{1,64}$/i.test(rawCode) ? rawCode : 'provider_error';
+          finish('failed', `Cartesia Ink-2 STT returned provider error ${code}.`);
+          return;
+        }
+        if (type === 'turn.end') {
+          const transcript = safeString(message.transcript);
+          if (!transcript) {
+            finish('failed', 'Cartesia Ink-2 accepted the audio but returned an empty final transcript.');
+            return;
+          }
+          finish('passed', 'Cartesia Ink-2 connected and transcribed the synthetic speech.', {
+            transcriptChars: transcript.length,
+            model: 'ink-2',
+          });
+        }
+      });
+      socket.on('error', () => finish('failed', 'Cartesia Ink-2 STT WebSocket connection failed.'));
+      socket.on('close', () => {
+        if (!finished) finish('failed', 'Cartesia Ink-2 closed the STT connection before returning a final transcript.');
+      });
+    } catch {
+      finish('failed', 'Cartesia Ink-2 STT WebSocket could not be opened.');
+    }
+  });
 }
 
 async function runCalcomAvailabilityCheck(
@@ -591,9 +747,17 @@ export async function runTenantIntegrationTests(
   }
 
   if (input.cartesiaApiKey) {
-    results.push(await runCartesiaCheck(input.cartesiaApiKey, input.cartesiaVoiceId ?? '', fetchImpl));
+    const tts = await runCartesiaCheck(input.cartesiaApiKey, input.cartesiaVoiceId ?? '', fetchImpl);
+    results.push(tts.result);
+    results.push(await runCartesiaSttCheck(
+      input.cartesiaApiKey,
+      tts.audio,
+      dependencies.sttWebSocketFactory,
+    ));
   } else {
     results.push(asTestResult('cartesia', 'Cartesia speech output', 'skipped',
+      'No Cartesia API key is configured for this firm.', 0));
+    results.push(asTestResult('cartesia_stt', 'Cartesia Ink-2 speech recognition', 'skipped',
       'No Cartesia API key is configured for this firm.', 0));
   }
 
