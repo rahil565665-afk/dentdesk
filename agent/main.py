@@ -44,7 +44,8 @@ from pipecat.workers.runner import WorkerRunner
 
 if __package__:
     from .calcom import CalComClient, CalComError
-    from .scheduling import build_availability_window, filter_slots_to_working_hours, find_exact_available_slot
+    from .availability import get_open_consultation_slots
+    from .scheduling import find_exact_available_slot
     from .supabase_config import (
         TenantConfigError,
         reset_bridge_context,
@@ -58,7 +59,8 @@ if __package__:
     )
 else:
     from calcom import CalComClient, CalComError
-    from scheduling import build_availability_window, filter_slots_to_working_hours, find_exact_available_slot
+    from availability import get_open_consultation_slots
+    from scheduling import find_exact_available_slot
     from supabase_config import (
         TenantConfigError,
         reset_bridge_context,
@@ -701,6 +703,7 @@ async def _run_session(
         duration_ms: int,
         error_code: str | None = None,
         slot_count: int | None = None,
+        slot_metrics: dict[str, int] | None = None,
     ) -> None:
         diagnostic = {
             "type": "repair.tool.diagnostic",
@@ -714,6 +717,16 @@ async def _run_session(
             diagnostic["errorCode"] = error_code
         if slot_count is not None:
             diagnostic["slotCount"] = slot_count
+        if slot_metrics:
+            for key in (
+                "date_bucket_count", "provider_slot_count", "parsed_slot_count",
+                "missing_start_count", "missing_end_count", "invalid_datetime_count",
+                "non_object_slot_count", "rejected_past_count", "rejected_range_count",
+                "rejected_working_hours_count", "enabled_working_days",
+            ):
+                value = slot_metrics.get(key)
+                if isinstance(value, int):
+                    diagnostic[key] = value
         try:
             await worker.rtvi.send_server_message(diagnostic)
         except (RuntimeError, OSError):
@@ -743,64 +756,34 @@ async def _run_session(
         )
         try:
             now = datetime.now(timezone.utc)
-            start, end = build_availability_window(
-                arguments.get("start"),
-                arguments.get("end"),
+            availability_result, slot_metrics = await get_open_consultation_slots(
+                require_cal(),
+                arguments,
                 time_zone=zone_name,
+                working_hours=clinic.get("working_hours") if isinstance(clinic.get("working_hours"), dict) else {},
                 now=now,
+                timeout_seconds=9.0,
             )
-            # Keep a slow or half-open provider request from holding the live
-            # conversation indefinitely. The Pipecat deadline is a final guard.
-            provider_data = await asyncio.wait_for(
-                require_cal().available_slots(start, end, zone_name),
-                timeout=9.0,
-            )
-            raw_slots = provider_data if isinstance(provider_data, dict) else None
-            if not isinstance(raw_slots, dict):
-                raise CalComError(
-                    "Cal.com returned an unsupported availability response",
-                    code="calendar_invalid_response",
-                )
-            working_hours = clinic.get("working_hours") if isinstance(clinic.get("working_hours"), dict) else {}
-            allowed_slots = filter_slots_to_working_hours(
-                raw_slots,
-                time_zone=zone_name,
-                working_hours=working_hours,
-                requested_start=start,
-                requested_end=end,
-                now=now,
-            )
-            slots = [
-                {
-                    "start": slot_start.astimezone(ZoneInfo(zone_name)).isoformat(),
-                    "end": slot_end.astimezone(ZoneInfo(zone_name)).isoformat(),
-                    "timeZone": zone_name,
-                }
-                for slot_start, slot_end in allowed_slots[:20]
-            ]
             duration_ms = round((asyncio.get_running_loop().time() - started) * 1000)
             tool_logger.info(
-                "Calendar tool completed (session=%s tool_call_id=%s status=ok elapsed_ms=%d slot_count=%d)",
+                "Calendar tool completed (session=%s tool_call_id=%s status=ok elapsed_ms=%d provider_slots=%d parsed_slots=%d rejected_by_hours=%d rejected_by_range=%d slot_count=%d)",
                 session_id,
                 tool_call_id,
                 duration_ms,
-                len(slots),
+                slot_metrics["provider_slot_count"],
+                slot_metrics["parsed_slot_count"],
+                slot_metrics["rejected_working_hours_count"],
+                slot_metrics["rejected_range_count"],
+                len(availability_result["availability"]),
             )
             await emit_calendar_tool_diagnostic(
                 tool_call_id=tool_call_id,
                 status="succeeded",
                 duration_ms=duration_ms,
-                slot_count=len(slots),
+                slot_count=len(availability_result["availability"]),
+                slot_metrics=slot_metrics,
             )
-            await params.result_callback({
-                "ok": True,
-                "availability": slots,
-                "source": "calcom_live_calendar",
-                "bookable": True,
-                "timeZone": zone_name,
-                "windowStart": start.isoformat(),
-                "windowEnd": end.isoformat(),
-            })
+            await params.result_callback(availability_result)
         except (asyncio.TimeoutError, TimeoutError):
             duration_ms = round((asyncio.get_running_loop().time() - started) * 1000)
             tool_logger.warning(
