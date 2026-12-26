@@ -1121,6 +1121,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onBotLlmStarted: () => {
             lastVoiceActivityRef.current = Date.now();
+            llmRetryInProgressRef.current = false;
             logStartup('assistant-llm-started');
             if (selectedTextOnly) {
               appendTranscript({ role: 'assistant', text: '' });
@@ -1138,6 +1139,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onBotLlmText: (data) => {
             if (!data.text?.trim()) return;
+            llmRetryInProgressRef.current = false;
             if (!firstAssistantTextLogged) {
               firstAssistantTextLogged = true;
               logStartup('first-assistant-llm-text');
@@ -1174,6 +1176,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onBotLlmStopped: () => {
             if (!selectedTextOnly) return;
+            if (llmRetryInProgressRef.current) {
+              setTranscript((rows) => {
+                const last = rows[rows.length - 1];
+                return last?.role === 'assistant' && !last.text.trim() ? rows.slice(0, -1) : rows;
+              });
+              return;
+            }
             setTranscript((rows) => {
               const last = rows[rows.length - 1];
               return last?.role === 'assistant' && !last.text.trim() ? rows.slice(0, -1) : rows;
@@ -1214,6 +1223,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           onBotOutput: (data) => {
             lastVoiceActivityRef.current = Date.now();
             if (selectedTextOnly) return;
+            llmRetryInProgressRef.current = false;
             if (!data.text?.trim()) return;
             const segmentId = data.segment_id ?? null;
             const outputType = data.output_type ?? 'unknown';
@@ -1281,6 +1291,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (!firstAssistantSpeechLogged) {
               firstAssistantSpeechLogged = true;
               logStartup('first-assistant-speech');
+              recordStartupMetric('first_assistant_speech');
             }
             botSpeakingRef.current = true;
             callerInterruptingRef.current = false;
@@ -1312,6 +1323,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (rawMessageType !== 'repair.active.ack') lastVoiceActivityRef.current = Date.now();
             const message = data as {
               type?: unknown;
+              action?: unknown;
+              message?: unknown;
               sequence?: unknown;
               messageCount?: unknown;
               callLogId?: unknown;
@@ -1363,6 +1376,27 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               enabled_working_days?: unknown;
             };
 
+            if (message.type === 'repair.llm.recovery') {
+              const recoveryMessage = typeof message.message === 'string' ? message.message : '';
+              if (message.action === 'retry') {
+                llmRetryInProgressRef.current = true;
+                setError('The assistant encountered a temporary generation issue and is retrying this response.');
+                appendTranscript({ role: 'system', text: 'The assistant is retrying the current response.' });
+                if (textSmokeRef.current.running) {
+                  textSmokeRef.current.awaitingAssistantResponse = true;
+                }
+              } else if (message.action === 'fallback') {
+                llmRetryInProgressRef.current = false;
+                clearTurnResponseTimer();
+                if (recoveryMessage) {
+                  appendTranscript({ role: 'assistant', text: recoveryMessage });
+                  setError(recoveryMessage);
+                }
+                if (textSmokeRef.current.running) {
+                  stopTextSmoke('The assistant could not complete this call turn after a guarded retry. Review the transcript and run the scenario again.', true);
+                }
+              }
+            }
             if (message.type === 'repair.text.input.accepted') {
               console.info('[CounselDesk voice diagnostics]', {
                 event: 'text-input-accepted',
