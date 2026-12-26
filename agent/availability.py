@@ -57,19 +57,21 @@ async def get_open_consultation_slots(
     )
 
     if metrics["provider_slot_count"] > 0 and metrics["parsed_slot_count"] == 0:
-        raise CalComError(
-            "Cal.com returned slot records, but their start/end fields did not match the supported range response. Availability could not be verified.",
-            code="calendar_slot_schema_mismatch",
-        )
+        return {
+            "ok": False,
+            "errorCode": "calendar_slot_schema_mismatch",
+            "message": "Cal.com returned slot records, but their start/end fields did not match the supported range response. Availability could not be verified.",
+        }, metrics
     if (
         metrics["parsed_slot_count"] > 0
         and not allowed_slots
         and metrics["rejected_working_hours_count"] == metrics["parsed_slot_count"]
     ):
-        raise CalComError(
-            "Cal.com returned available times, but none matched the firm's configured consultation hours. A staff member must verify the schedule.",
-            code="calendar_working_hours_mismatch",
-        )
+        return {
+            "ok": False,
+            "errorCode": "calendar_working_hours_mismatch",
+            "message": "Cal.com returned available times, but none matched the firm's configured consultation hours. A staff member must verify the schedule.",
+        }, metrics
 
     zone = ZoneInfo(time_zone)
     slots = [
