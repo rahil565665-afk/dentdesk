@@ -299,6 +299,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const voiceTokenRef = useRef<{ token: string; expiresAt: number } | null>(null);
   const voiceTokenPromiseRef = useRef<Promise<VoiceTokenResponse> | null>(null);
   const voiceWarmupPromiseRef = useRef<Promise<void> | null>(null);
+  const llmRetryInProgressRef = useRef(false);
 
   async function fetchVoiceToken(signal: AbortSignal): Promise<VoiceTokenResponse> {
     const startedAt = performance.now();
@@ -378,11 +379,11 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   useEffect(() => {
     const healthController = new AbortController();
     const tokenController = new AbortController();
+    let cancelled = false;
+    let refreshTimer: number | null = null;
     const timeout = window.setTimeout(() => healthController.abort(), 10_000);
-    // Warm both the Python WebSocket function and tenant-scoped authorization
-    // while the operator is viewing the voice test screen. Keep the warm-up
-    // promise so Start can avoid racing a cold health request against a second
-    // cold WebSocket invocation.
+    // Warm the Python worker while this screen is open; authorization is also
+    // refreshed before expiry so Start never waits on a stale three-minute token.
     const healthStartedAt = performance.now();
     const warmup = fetch('/api/voice', {
       method: 'GET',
@@ -399,9 +400,31 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       if (!response.ok) throw new Error(`Voice runtime warm-up failed (HTTP ${response.status})`);
     }).catch(() => {}).finally(() => window.clearTimeout(timeout));
     voiceWarmupPromiseRef.current = warmup;
-    // The short-lived token stays only in component memory and is reused only while valid.
-    void getVoiceToken(tokenController.signal).catch(() => {});
+
+    const scheduleRefresh = (delayMs: number) => {
+      if (cancelled) return;
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        void fetchVoiceToken(tokenController.signal)
+          .then(() => {
+            const expiresAt = voiceTokenRef.current?.expiresAt ?? Date.now() + 60_000;
+            scheduleRefresh(Math.max(5_000, expiresAt - Date.now() - 30_000));
+          })
+          .catch(() => scheduleRefresh(30_000));
+      }, Math.max(1_000, delayMs));
+    };
+
+    // The short-lived token remains in memory only. Keep renewing it while the
+    // dashboard is open, 30 seconds before expiry, with a slow retry on errors.
+    void getVoiceToken(tokenController.signal).then(() => {
+      const expiresAt = voiceTokenRef.current?.expiresAt ?? Date.now() + 60_000;
+      scheduleRefresh(Math.max(5_000, expiresAt - Date.now() - 30_000));
+    }).catch(() => scheduleRefresh(30_000));
+
     return () => {
+      cancelled = true;
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
       window.clearTimeout(timeout);
       healthController.abort();
       tokenController.abort();
