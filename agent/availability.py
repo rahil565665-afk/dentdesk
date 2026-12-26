@@ -59,7 +59,6 @@ async def get_open_consultation_slots(
     if raw_slots and (
         metrics["invalid_date_bucket_count"] > 0
         or metrics["non_array_bucket_count"] > 0
-        or metrics["provider_slot_count"] > metrics["parsed_slot_count"]
     ):
         return {
             "ok": False,
@@ -68,7 +67,10 @@ async def get_open_consultation_slots(
         }, metrics
 
     if metrics["provider_slot_count"] > 0 and not allowed_slots:
-        if metrics["rejected_working_hours_count"] == metrics["parsed_slot_count"]:
+        if metrics["provider_slot_count"] > metrics["parsed_slot_count"]:
+            error_code = "calendar_slot_schema_mismatch"
+            message = "Cal.com returned slot records that could not all be reconciled to valid start/end times. Availability could not be verified."
+        elif metrics["rejected_working_hours_count"] == metrics["parsed_slot_count"]:
             error_code = "calendar_working_hours_mismatch"
             message = "Cal.com returned available times, but none matched the firm's configured consultation hours. A staff member must verify the schedule."
         elif metrics["rejected_past_count"] == metrics["parsed_slot_count"]:
