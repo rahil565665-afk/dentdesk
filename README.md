@@ -139,6 +139,19 @@ The safe suite does not create, cancel, or change calendar bookings. It records 
 
 The test endpoint requires the authenticated dashboard session, same-origin request, and owner/manager role. It reads provider secrets from the active firm's encrypted integration rows; keys never go to the browser or appear in test results. Concurrent test runs for the same tenant are rejected. Provider calls use bounded timeouts, and the Cartesia audio sample and transcript are not persisted.
 
+### Automated offline legal-intake call rehearsal
+
+The repository now includes a deterministic text-call simulator that replays an end-to-end scripted consultation scenario against the production intake prompt, E.164 phone normalization, and Gemini retry-safety policy. It covers: direct booking intent; the caller volunteering their email with their name; a national phone number followed by the explicit country answer **America**; normalization to E.164 and one read-back confirmation; conflict-screening names; a read-only availability lookup; the exact-slot confirmation; and a separate explicit approval before the simulated booking is written.
+
+The simulator uses a fake calendar and synthetic contact data. It makes **zero Gemini, Cartesia, Supabase, or Cal.com requests**, creates no real appointment, sends no email/webhook, and does not use a firm's saved credentials. Its booking count and approval state are asserted in CI, along with retry guards that prevent retrying after partial assistant output, while a tool is active, or while an approval/write is pending.
+
+Run it locally with:
+
+```bash
+python agent/call_scenario_harness.py
+```
+
+CI runs the same scenario and its regression tests automatically through `python -m unittest discover -s agent -p 'test_*.py'`. This simulator verifies deterministic control flow and safety contracts; it does not claim to benchmark the actual Gemini model, browser microphone, network, or live provider response time. Production startup milestones are recorded separately (token, WebSocket, bot-ready, microphone, and first assistant speech) so cold-start delays can be isolated from provider latency.
 A passing provider test checks the individual integration boundary; it does not replace a complete browser-call, microphone, tool-approval, webhook, or cross-tenant security test.
 
 ## Validation and release
