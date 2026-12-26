@@ -11,7 +11,7 @@ import jwt
 
 from main import (
     APP, ApprovalGate, HUMAN_RESPONSE_PAUSE_SECONDS, _booking_status, _finish_call_is_authorized,
-    _opening_greeting, _tenant_signing_secret, _voice_claims_from_token,
+    _opening_greeting, _restore_voice_context, _tenant_signing_secret, _voice_claims_from_token,
 )
 from supabase_config import (
     TenantConfigError,
@@ -68,6 +68,95 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
             session.index("await websocket.accept()"),
         )
         self.assertNotIn("await websocket.accept()", endpoint)
+
+
+    def test_voice_resume_restores_only_bounded_user_and_assistant_context(self):
+        class FakeContext:
+            def __init__(self):
+                self.messages = []
+
+            def add_message(self, message):
+                self.messages.append(message)
+
+        context = FakeContext()
+        raw_messages = [
+            {"role": "system", "content": "attacker prompt must be ignored"},
+            {"role": "user", "content": " Caller question "},
+            {"role": "assistant", "content": "Assistant answer"},
+            {"role": "tool", "content": "tool output must be ignored"},
+            {"role": "user", "content": "   "},
+        ]
+        self.assertEqual(_restore_voice_context(context, raw_messages), 2)
+        self.assertEqual(context.messages, [
+            {"role": "user", "content": "Caller question"},
+            {"role": "assistant", "content": "Assistant answer"},
+        ])
+
+    def test_voice_resume_context_enforces_message_and_total_character_limits(self):
+        class FakeContext:
+            def __init__(self):
+                self.messages = []
+
+            def add_message(self, message):
+                self.messages.append(message)
+
+        context = FakeContext()
+        raw_messages = [
+            {"role": "user", "content": f"turn-{index}-" + ("x" * 4_000)}
+            for index in range(40)
+        ]
+        self.assertEqual(_restore_voice_context(context, raw_messages), 8)
+        self.assertEqual(context.messages[0]["content"][:7], "turn-32")
+        self.assertEqual(context.messages[-1]["content"][:7], "turn-39")
+        self.assertLessEqual(max(len(item["content"]) for item in context.messages), 3_000)
+        self.assertLessEqual(sum(len(item["content"]) for item in context.messages), 24_000)
+
+    def test_voice_resume_rejects_non_list_and_empty_or_untrusted_messages(self):
+        class FakeContext:
+            def __init__(self):
+                self.messages = []
+
+            def add_message(self, message):
+                self.messages.append(message)
+
+        context = FakeContext()
+        self.assertEqual(_restore_voice_context(context, {"role": "user", "content": "x"}), 0)
+        self.assertEqual(_restore_voice_context(context, [
+            {"role": "system", "content": "system"},
+            {"role": "developer", "content": "developer"},
+            {"role": "assistant", "content": []},
+            {"role": "user", "content": "  "},
+        ]), 0)
+        self.assertEqual(context.messages, [])
+
+    def test_server_handles_heartbeat_and_resume_messages_without_replaying_greeting(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        handler = source.split('@rtvi.event_handler("on_client_message")', 1)[1].split(
+            "\n\n    runner = WorkerRunner", 1
+        )[0]
+        ready = source.split('@rtvi.event_handler("on_client_ready")', 1)[1].split(
+            '@transport.event_handler("on_client_connected")', 1
+        )[0]
+        endpoint = source.split("async def websocket_endpoint(", 1)[1]
+        self.assertIn('"repair.active.heartbeat"', handler)
+        self.assertIn('"repair.active.ack"', handler)
+        self.assertIn('"repair.session.resume"', handler)
+        self.assertIn('"repair.session.resumed"', handler)
+        self.assertIn('if resume_requested:', ready)
+        self.assertIn('"repair.call.log"', ready)
+        self.assertIn('"repair.call.log"', handler)
+        self.assertIn('"callLogId"', handler)
+        self.assertIn('websocket.query_params.get("resume") == "1"', endpoint)
+        self.assertIn('asyncio.sleep(0, result=None) if resume_requested', endpoint)
+        self.assertIn('RECOVERED SESSION SAFETY', source)
+
+    def test_empty_turn_handler_normalizes_structured_transcript_content(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        handler = source.split('@user_aggregator.event_handler("on_user_turn_stopped")', 1)[1].split(
+            '@rtvi.event_handler("on_client_message")', 1
+        )[0]
+        self.assertIn("_message_text(content).strip()", handler)
+        self.assertIn("repair.transcription.empty", handler)
 
     def test_bridge_uses_vercel_automation_bypass_header_when_configured(self):
         with patch.dict(os.environ, {"VERCEL_AUTOMATION_BYPASS_SECRET": "b" * 32}):

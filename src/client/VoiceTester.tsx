@@ -3,13 +3,17 @@ import { PipecatClient, RTVIEvent } from '@pipecat-ai/client-js';
 import { ProtobufFrameSerializer, WebSocketTransport } from '@pipecat-ai/websocket-transport';
 import { AudioLines, Check, CircleStop, Headphones, Mic, MicOff, Phone, ShieldAlert, X } from 'lucide-react';
 import type { Company, VoiceStatus } from './types.js';
-import { getVoiceAuthorizationError, getVoiceConnectError, getVoiceErrorDetails, shouldReportUnexpectedDisconnect } from './voice-session.js';
+import { buildVoiceResumeMessages, getVoiceAuthorizationError, getVoiceConnectError, getVoiceErrorDetails, shouldReportUnexpectedDisconnect } from './voice-session.js';
 
 interface Transcript { role: 'assistant' | 'user' | 'system'; text: string; }
 interface Pending { approvalId: string; summary: string; }
 interface VoiceTokenResponse { token: string; expiresInSeconds: number; }
 
 const TURN_RESPONSE_TIMEOUT_MS = 35_000;
+const VOICE_CONNECTION_ROLLOVER_MS = 240_000;
+const HEARTBEAT_INTERVAL_MS = 20_000;
+const HEARTBEAT_TIMEOUT_MS = 70_000;
+const MAX_AUTOMATIC_RECOVERIES = 2;
 
 function BotAudioOutput({
   client,
@@ -101,7 +105,7 @@ function BotAudioOutput({
   return <audio ref={audioRef} autoPlay playsInline aria-hidden="true" />;
 }
 
-function makeWebSocketUrl(agentUrl: string, tenantId: string): string {
+function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false): string {
   const url = new URL(agentUrl, window.location.origin);
   if (url.origin !== window.location.origin || url.pathname !== '/api/voice') {
     throw new Error('The voice runtime must use this application’s Vercel deployment.');
@@ -110,6 +114,8 @@ function makeWebSocketUrl(agentUrl: string, tenantId: string): string {
   else if (url.protocol === 'http:') url.protocol = 'ws:';
   else throw new Error('The Vercel voice runtime URL must use HTTP or HTTPS.');
   if (url.searchParams.get('tenant_id') !== tenantId) url.searchParams.set('tenant_id', tenantId);
+  if (resume) url.searchParams.set('resume', '1');
+  else url.searchParams.delete('resume');
   return url.toString();
 }
 export function VoiceTester({ tenant }: { tenant: Company }) {
@@ -121,6 +127,20 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const [audioClient, setAudioClient] = useState<PipecatClient | null>(null);
   const clientRef = useRef<PipecatClient | null>(null);
   const heartbeatRef = useRef<number | null>(null);
+  const recoveryTimerRef = useRef<number | null>(null);
+  const rolloverTimerRef = useRef<number | null>(null);
+  const resumeAckTimerRef = useRef<number | null>(null);
+  const reconnectRequestedRef = useRef(false);
+  const recoveryAttemptsRef = useRef(0);
+  const lastHeartbeatAckRef = useRef(0);
+  const pendingRef = useRef<Pending | null>(pending);
+  const callLogIdRef = useRef<string | null>(null);
+  const voicePhaseRef = useRef<VoiceStatus>('idle');
+  const botSpeakingRef = useRef(false);
+  const callerInterruptingRef = useRef(false);
+  const conversationRef = useRef<Transcript[]>(transcript);
+  conversationRef.current = transcript;
+  pendingRef.current = pending;
   const runAbortRef = useRef<AbortController | null>(null);
   const startingRef = useRef(false);
   const transcriptRef = useRef<HTMLDivElement | null>(null);
@@ -215,6 +235,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
     if (turnResponseTimerRef.current !== null) window.clearTimeout(turnResponseTimerRef.current);
     if (botAudioPlaybackWarningRef.current !== null) window.clearTimeout(botAudioPlaybackWarningRef.current);
+    if (recoveryTimerRef.current !== null) window.clearTimeout(recoveryTimerRef.current);
+    if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
+    if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
     const client = clientRef.current;
     clientRef.current = null;
     if (client) void client.disconnect().catch(() => {});
@@ -254,10 +277,38 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     turnResponseTimerRef.current = null;
   }
 
-  async function start() {
+  async function start(options: { resume?: boolean } = {}) {
     if (startingRef.current || clientRef.current) return;
+    const resumeMessages = options.resume
+      ? buildVoiceResumeMessages(
+        userDraftRef.current && conversationRef.current[conversationRef.current.length - 1]?.role === 'user'
+          ? conversationRef.current.slice(0, -1)
+          : conversationRef.current,
+      )
+      : [];
+    const resumeSession = options.resume === true && resumeMessages.length > 0;
     clearTurnResponseTimer();
-    setError(''); setTranscript([]); setElapsed(0); setPending(null); setStatus('connecting');
+    if (recoveryTimerRef.current !== null) window.clearTimeout(recoveryTimerRef.current);
+    recoveryTimerRef.current = null;
+    if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
+    rolloverTimerRef.current = null;
+    if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
+    resumeAckTimerRef.current = null;
+    reconnectRequestedRef.current = false;
+    setError('');
+    if (!resumeSession) {
+      setTranscript([]);
+      conversationRef.current = [];
+      setElapsed(0);
+      callLogIdRef.current = null;
+      recoveryAttemptsRef.current = 0;
+    }
+    setPending(null);
+    pendingRef.current = null;
+    voicePhaseRef.current = 'connecting';
+    setStatus('connecting');
+    botSpeakingRef.current = false;
+    callerInterruptingRef.current = false;
     userDraftRef.current = false; lastUserEventRef.current = null; outputSegmentRef.current = null;
     if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
     endCallTimerRef.current = null;
@@ -273,7 +324,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     let websocketConnectAttempted = false;
     runAbortRef.current = runController;
     try {
-      const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id);
+      const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id, resumeSession);
 
       // Create and initialize the media manager directly from the Start gesture.
       // This opens/resumes the browser AudioContext before network awaits, avoiding
@@ -297,41 +348,148 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (clientRef.current !== client) return;
             if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
             heartbeatRef.current = null;
+            if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
+            rolloverTimerRef.current = null;
+            if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
+            resumeAckTimerRef.current = null;
             if (botAudioPlaybackWarningRef.current !== null) window.clearTimeout(botAudioPlaybackWarningRef.current);
             botAudioPlaybackWarningRef.current = null;
-            if (clientRef.current === client) clientRef.current = null;
+            clientRef.current = null;
             setAudioClient(null);
-            setPending(null);
             const wasIntentionalEnd = intentionalEnd;
             intentionalEnd = false;
             if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
             endCallTimerRef.current = null;
             clearTurnResponseTimer();
+            const shouldRecover = reconnectRequestedRef.current
+              || shouldReportUnexpectedDisconnect(wasIntentionalEnd, runController.signal.aborted, sessionFailed);
+            reconnectRequestedRef.current = false;
+            if (shouldRecover && !runController.signal.aborted && !sessionFailed) {
+              if (voicePhaseRef.current !== 'listening') {
+                setError('The connection ended during an active turn. Your transcript is preserved; repeat the last request in a new call so no booking or other action is accidentally duplicated.');
+                voicePhaseRef.current = 'error';
+                setStatus('error');
+                setPending(null);
+                pendingRef.current = null;
+                return;
+              }
+              if (pendingRef.current) {
+                setError('The connection ended while an approval was still pending. The pending action was not carried into a new session; review the firm activity and start a new test call.');
+                voicePhaseRef.current = 'error';
+                setStatus('error');
+                setPending(null);
+                pendingRef.current = null;
+                return;
+              }
+              if (recoveryAttemptsRef.current < MAX_AUTOMATIC_RECOVERIES) {
+                recoveryAttemptsRef.current += 1;
+                const attempt = recoveryAttemptsRef.current;
+                setError('The voice connection was interrupted. Reconnecting and restoring the conversation…');
+                voicePhaseRef.current = 'connecting';
+                setStatus('connecting');
+                recoveryTimerRef.current = window.setTimeout(() => {
+                  recoveryTimerRef.current = null;
+                  if (!runAbortRef.current?.signal.aborted && !clientRef.current && !startingRef.current) {
+                    void start({ resume: true });
+                  }
+                }, Math.min(800 * attempt, 2_400));
+                return;
+              }
+              setError('The voice connection could not be restored after two attempts. Your transcript is still visible; start a new call to continue.');
+              voicePhaseRef.current = 'error';
+              setStatus('error');
+              setPending(null);
+              pendingRef.current = null;
+              return;
+            }
+            setPending(null);
+            pendingRef.current = null;
+            voicePhaseRef.current = 'disconnected';
             setStatus((current) => current === 'error' ? 'error' : 'disconnected');
             if (shouldReportUnexpectedDisconnect(wasIntentionalEnd, runController.signal.aborted, sessionFailed)) {
-              setError('The voice connection ended unexpectedly. This can be caused by microphone permissions, a provider outage, the firm database connection, or network instability. Check the connection status and start a new session.');
+              setError('The voice connection ended unexpectedly. Your transcript is still visible; start a new call to continue.');
             }
           },
-          onBotReady: () => { clearTurnResponseTimer(); setError(''); setStatus('listening'); },
+          onBotReady: () => {
+            clearTurnResponseTimer();
+            if (resumeSession) {
+              voicePhaseRef.current = 'connecting';
+              setStatus('connecting');
+              setError('Restoring the previous conversation…');
+              if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
+              resumeAckTimerRef.current = window.setTimeout(() => {
+                resumeAckTimerRef.current = null;
+                if (clientRef.current !== client) return;
+                sessionFailed = true;
+                setError('The new voice session connected, but the previous conversation could not be restored. Start a new call to continue.');
+                voicePhaseRef.current = 'error';
+                setStatus('error');
+                if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
+                heartbeatRef.current = null;
+                if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
+                rolloverTimerRef.current = null;
+                clientRef.current = null;
+                setAudioClient(null);
+                void client.disconnect().catch(() => {});
+              }, 15_000);
+              client.sendClientMessage('repair.session.resume', {
+                messages: resumeMessages,
+                callLogId: callLogIdRef.current,
+              });
+              return;
+            }
+            recoveryAttemptsRef.current = 0;
+            voicePhaseRef.current = 'listening';
+            setError('');
+            setStatus('listening');
+          },
           onError: (message) => {
             const failure = getVoiceErrorDetails(message);
             setError(failure.message);
-            setPending(null);
             clearTurnResponseTimer();
             if (botAudioPlaybackWarningRef.current !== null) window.clearTimeout(botAudioPlaybackWarningRef.current);
             botAudioPlaybackWarningRef.current = null;
             if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
             endCallTimerRef.current = null;
-            if (failure.fatal) {
+            if (failure.retryable && pendingRef.current) {
               sessionFailed = true;
+              setError('The connection was interrupted during an approval. No pending action was submitted by reconnecting; review the firm activity before starting a new call.');
+              voicePhaseRef.current = 'error';
+              setStatus('error');
+              setPending(null);
+              pendingRef.current = null;
               if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
               heartbeatRef.current = null;
+              if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
+              rolloverTimerRef.current = null;
+              if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
+              resumeAckTimerRef.current = null;
+              if (clientRef.current === client) clientRef.current = null;
+              setAudioClient(null);
+              void client.disconnect().catch(() => {});
+            } else if (failure.retryable) {
+              reconnectRequestedRef.current = true;
+              setStatus('connecting');
+              if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
+              heartbeatRef.current = null;
+              void client.disconnect().catch(() => {});
+            } else if (failure.fatal) {
+              sessionFailed = true;
+              setPending(null);
+              pendingRef.current = null;
+              if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
+              heartbeatRef.current = null;
+              voicePhaseRef.current = 'error';
               setStatus('error');
+              if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
+              rolloverTimerRef.current = null;
+              if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
+              resumeAckTimerRef.current = null;
               if (clientRef.current === client) clientRef.current = null;
               setAudioClient(null);
               void client?.disconnect().catch(() => {});
             } else {
-              // A non-fatal Pipecat provider/LLM error ends the turn, not the transport.
+              // A provider/LLM turn failure does not by itself end the WebSocket.
               setStatus('listening');
             }
           },
@@ -343,7 +501,18 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (deviceError.devices?.includes('mic')) {
               sessionFailed = true;
               setError(deviceError.message || 'Microphone access failed. Allow microphone permission in your browser, select a working microphone, and restart the test.');
+              voicePhaseRef.current = 'error';
               setStatus('error');
+              clearTurnResponseTimer();
+              if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
+              heartbeatRef.current = null;
+              if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
+              rolloverTimerRef.current = null;
+              if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
+              resumeAckTimerRef.current = null;
+              if (clientRef.current === client) clientRef.current = null;
+              setAudioClient(null);
+              void client.disconnect().catch(() => {});
             }
           },
           onBotOutput: (data) => {
@@ -371,6 +540,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               endCallTimerRef.current = null;
             }
             setError('');
+            voicePhaseRef.current = 'processing';
+            if (botSpeakingRef.current) callerInterruptingRef.current = true;
             setStatus('processing');
           },
           // client-js 1.15.0 exposes onRemoteAudioLevel for playback output metering.
@@ -394,6 +565,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 setError('The assistant generated speech, but this browser is not detecting speaker output. Check the selected output device, system volume, and whether this browser tab is muted.');
               }
             }, 3000);
+            botSpeakingRef.current = true;
+            callerInterruptingRef.current = false;
+            voicePhaseRef.current = 'speaking';
             setStatus('speaking');
           },
           onBotStoppedSpeaking: () => {
@@ -407,15 +581,19 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 }
               }, 800);
             }
-            setStatus('listening');
+            botSpeakingRef.current = false;
+            if (callerInterruptingRef.current) {
+              voicePhaseRef.current = 'processing';
+              setStatus('processing');
+            } else {
+              voicePhaseRef.current = 'listening';
+              setStatus('listening');
+            }
             if (intentionalEnd) {
               if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
               endCallTimerRef.current = window.setTimeout(() => {
                 endCallTimerRef.current = null;
-                const activeClient = clientRef.current;
-                clientRef.current = null;
-                if (activeClient) void activeClient.disconnect().catch(() => {});
-                setStatus('disconnected');
+                stop();
               }, 3500);
             }
           },
@@ -423,6 +601,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (!data || typeof data !== 'object') return;
             const message = data as {
               type?: unknown;
+              messageCount?: unknown;
+              callLogId?: unknown;
               approvalId?: unknown;
               operation?: unknown;
               summary?: unknown;
@@ -434,8 +614,40 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               calendarBooked?: unknown;
               dashboardSaved?: unknown;
             };
+            if (message.type === 'repair.active.ack') {
+              lastHeartbeatAckRef.current = Date.now();
+            }
+            if (message.type === 'repair.call.log' && typeof message.callLogId === 'string'
+              && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(message.callLogId)) {
+              callLogIdRef.current = message.callLogId;
+            }
+            if (message.type === 'repair.session.resumed') {
+              if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
+              resumeAckTimerRef.current = null;
+              recoveryAttemptsRef.current = 0;
+              setError('');
+              voicePhaseRef.current = 'listening';
+              setStatus('listening');
+              appendTranscript({ role: 'system', text: 'Connection restored. The previous conversation has been resumed.' });
+            }
+            if (message.type === 'repair.session.resume.failed') {
+              if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
+              resumeAckTimerRef.current = null;
+              sessionFailed = true;
+              setError('The connection was restored, but the previous conversation could not be recovered. Start a new call to continue.');
+              voicePhaseRef.current = 'error';
+              setStatus('error');
+              if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
+              heartbeatRef.current = null;
+              if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
+              rolloverTimerRef.current = null;
+              if (clientRef.current === client) clientRef.current = null;
+              setAudioClient(null);
+              void client.disconnect().catch(() => {});
+            }
             if (message.type === 'repair.transcription.empty') {
               clearTurnResponseTimer();
+              voicePhaseRef.current = 'listening';
               setStatus('listening');
               const feedback = 'I couldn’t make out clear speech. Please repeat after the receptionist finishes speaking; headphones can help prevent speaker echo.';
               setError(feedback);
@@ -444,13 +656,19 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (message.type === 'repair.approval.request' && typeof message.approvalId === 'string' && typeof message.operation === 'string' && message.summary && typeof message.summary === 'object') {
               const details = message.summary as Record<string, unknown>;
               const readable = Object.entries(details).map(([key, value]) => `${key.replaceAll(/([A-Z])/g, ' $1').replaceAll('_', ' ')}: ${String(value)}`).join('\n');
-              setPending({ approvalId: message.approvalId, summary: `${message.operation.replaceAll('_', ' ')}\n${readable}` });
+              const nextPending = { approvalId: message.approvalId, summary: `${message.operation.replaceAll('_', ' ')}\n${readable}` };
+              pendingRef.current = nextPending;
+              setPending(nextPending);
             }
             if (message.type === 'repair.approval.received') {
               appendTranscript({ role: 'system', text: message.accepted === true ? 'Approval received. Processing the booking request…' : 'The approval could not be matched to an active request. No booking was submitted.' });
             }
             if (message.type === 'repair.approval.expired' && typeof message.approvalId === 'string') {
-              setPending((current) => current?.approvalId === message.approvalId ? null : current);
+              setPending((current) => {
+                const next = current?.approvalId === message.approvalId ? null : current;
+                pendingRef.current = next;
+                return next;
+              });
               appendTranscript({ role: 'system', text: 'The consultation approval request expired. No calendar change was made.' });
             }
             if (message.type === 'repair.booking.result') {
@@ -470,10 +688,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               endCallTimerRef.current = window.setTimeout(() => {
                 if (!intentionalEnd) return;
                 endCallTimerRef.current = null;
-                const activeClient = clientRef.current;
-                clientRef.current = null;
-                if (activeClient) void activeClient.disconnect().catch(() => {});
-                setStatus('disconnected');
+                stop();
               }, 30_000);
             }
             if (message.type === 'repair.escalation.requested') {
@@ -488,6 +703,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       });
       clientRef.current = client;
       setAudioClient(client);
+      voicePhaseRef.current = 'connecting';
       setStatus('connecting');
       // Initialize media from the Start gesture while authorization is already
       // being fetched or reused from the screen's non-blocking prewarm.
@@ -501,21 +717,67 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         return;
       }
       websocketConnectAttempted = true;
+      if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
+      const maybeRollover = () => {
+        rolloverTimerRef.current = null;
+        if (clientRef.current !== client) return;
+        if (pendingRef.current) {
+          setError('This browser connection is approaching its hosting time limit while an approval is pending. Complete or decline the approval; do not rely on the connection remaining open.');
+          return;
+        }
+        // Never cut off a caller or interrupt an assistant/tool turn for a planned
+        // rollover. Retry the check until the conversation reaches a safe boundary.
+        if (voicePhaseRef.current !== 'listening') {
+          rolloverTimerRef.current = window.setTimeout(maybeRollover, 5_000);
+          return;
+        }
+        reconnectRequestedRef.current = true;
+        setError('Refreshing the voice connection before the hosting time limit; your conversation will be restored…');
+        // Keep the phase at the safe listening boundary until onDisconnected
+        // decides whether this planned rollover can be resumed.
+        setStatus('connecting');
+        void client.disconnect().catch(() => {});
+      };
+      rolloverTimerRef.current = window.setTimeout(maybeRollover, VOICE_CONNECTION_ROLLOVER_MS);
+      lastHeartbeatAckRef.current = Date.now();
       await client.connect({ wsUrl: websocketUrl, token: tokenData.token });
       if (runController.signal.aborted) {
         if (clientRef.current === client) clientRef.current = null;
         await client.disconnect().catch(() => {});
       } else if (clientRef.current === client) {
         heartbeatRef.current = window.setInterval(() => {
-          if (clientRef.current === client) client.sendClientMessage('repair.active.heartbeat', { at: Date.now() });
-        }, 25_000);
+          if (clientRef.current !== client) return;
+          if (Date.now() - lastHeartbeatAckRef.current > HEARTBEAT_TIMEOUT_MS) {
+            reconnectRequestedRef.current = true;
+            setError('The voice server stopped responding. Reconnecting and restoring the conversation…');
+            setStatus('connecting');
+            if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
+            heartbeatRef.current = null;
+            void client.disconnect().catch(() => {});
+            return;
+          }
+          try {
+            client.sendClientMessage('repair.active.heartbeat', { at: Date.now() });
+          } catch {
+            reconnectRequestedRef.current = true;
+            setStatus('connecting');
+            void client.disconnect().catch(() => {});
+          }
+        }, HEARTBEAT_INTERVAL_MS);
       }
     } catch (cause) {
       if (!runController.signal.aborted) {
         sessionFailed = true;
         const connectError = websocketConnectAttempted ? getVoiceConnectError(cause) : null;
         setError(connectError ?? (cause instanceof Error ? cause.message : 'Could not start the voice test. Please try again.'));
+        voicePhaseRef.current = 'error';
         setStatus('error');
+        if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
+        heartbeatRef.current = null;
+        if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
+        rolloverTimerRef.current = null;
+        if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
+        resumeAckTimerRef.current = null;
         const client = clientRef.current;
         clientRef.current = null;
         setAudioClient(null);
@@ -537,12 +799,21 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     clearTurnResponseTimer();
     if (botAudioPlaybackWarningRef.current !== null) window.clearTimeout(botAudioPlaybackWarningRef.current);
     botAudioPlaybackWarningRef.current = null;
+    if (recoveryTimerRef.current !== null) window.clearTimeout(recoveryTimerRef.current);
+    recoveryTimerRef.current = null;
+    if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
+    rolloverTimerRef.current = null;
+    if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
+    resumeAckTimerRef.current = null;
+    reconnectRequestedRef.current = false;
     const client = clientRef.current;
     clientRef.current = null;
     setAudioClient(null);
     if (client) void client.disconnect().catch(() => {});
+    voicePhaseRef.current = 'disconnected';
     setStatus('disconnected');
     setPending(null);
+    pendingRef.current = null;
   }
 
   function decide(approved: boolean) {
@@ -552,6 +823,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     }
     if (!approved) appendTranscript({ role: 'system', text: 'Consultation action was not approved. No change was made.' });
     setPending(null);
+    pendingRef.current = null;
   }
 
   const live = !['idle', 'disconnected', 'error'].includes(status);
@@ -574,7 +846,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       <div className="voice-timer">{minutes}:{seconds}</div>
       <p className="voice-caption">{status === 'idle' ? 'Your microphone is off until you begin a test call.' : status === 'waking' ? 'Checking the shared voice runtime.' : status === 'listening' ? 'Briefly describe the legal help you are seeking. Do not share confidential matter details before conflict screening.' : status === 'speaking' ? 'Listen to the response, or speak to interrupt.' : status === 'transfer_requested' ? 'A handoff event has been recorded for firm staff. No phone transfer occurred.' : status === 'disconnected' ? 'The test session has ended.' : statusLabel[status] + '…'}</p>
       {visibleError && <div className="alert error voice-error">{visibleError}</div>}
-      {live && elapsed >= 240 && <div className="alert voice-error">This deployment is on Vercel Hobby. The current WebSocket session limit is approximately five minutes; finish or save the current interaction before the connection closes.</div>}
+      {live && elapsed >= 240 && <div className="alert voice-error">This browser connection is being refreshed before its hosting time limit. CounselDesk will restore the visible conversation automatically unless an approval is pending.</div>}
       <div className="voice-controls">{live ? <button className="button danger" onClick={stop}><CircleStop size={17} /> End test call</button> : <button className="button primary" onClick={() => void start()}><Phone size={16} /> Start browser test</button>}</div>
       <div className="audio-privacy"><ShieldAlert size={14} /> Audio streams live and is not recorded.</div>
     </section>

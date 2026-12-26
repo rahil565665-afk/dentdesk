@@ -3,7 +3,28 @@ export function shouldReportUnexpectedDisconnect(intentionallyEnded: boolean, re
   return !intentionallyEnded && !requestAborted && !sessionFailed;
 }
 
-export interface VoiceErrorDetails { message: string; fatal: boolean; }
+export interface VoiceErrorDetails { message: string; fatal: boolean; retryable: boolean; }
+
+export interface VoiceResumeMessage { role: 'assistant' | 'user'; content: string; }
+
+/** Keep only recent conversational text when a short-lived voice socket is replaced. */
+export function buildVoiceResumeMessages(
+  transcript: Array<{ role: string; text: string }>,
+): VoiceResumeMessage[] {
+  const candidates = transcript
+    .filter((item) => (item.role === 'assistant' || item.role === 'user') && typeof item.text === 'string' && item.text.trim())
+    .slice(-24);
+  let remaining = 24_000;
+  const newestFirst: VoiceResumeMessage[] = [];
+  for (const item of candidates.reverse()) {
+    if (remaining <= 0) break;
+    const text = item.text.trim().slice(0, Math.min(3_000, remaining));
+    if (!text) continue;
+    newestFirst.push({ role: item.role as 'assistant' | 'user', content: text });
+    remaining -= text.length;
+  }
+  return newestFirst.reverse();
+}
 
 /** Convert provider errors to safe, actionable text without exposing raw payloads. */
 export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
@@ -15,6 +36,7 @@ export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
     : typeof data.message === 'string' ? data.message
       : typeof message.message === 'string' ? message.message : '';
   const normalized = rawError.toLowerCase();
+  const retryable = /websocket|transport|network|econnreset|econnaborted|socket hang up|connection (?:closed|lost|reset|failed)|failed to connect/.test(normalized);
   let description = 'A voice-service error occurred. You can keep the session open and try speaking again.';
   if (/llm completion timeout|gemini|google.*(model|llm|generation)|model.*(timeout|unavailable)/.test(normalized)) {
     description = 'The assistant model did not respond in time. Please try again. If this repeats, check the firm’s Gemini connection and provider availability.';
@@ -25,7 +47,7 @@ export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
   } else if (/websocket|transport|connection|network/.test(normalized)) {
     description = 'The voice connection encountered a network problem. Please try again.';
   }
-  return { message: description, fatal: data.fatal === true };
+  return { message: description, fatal: data.fatal === true || retryable, retryable };
 }
 
 /** Preserve safe API failure details instead of replacing every token error with one generic message. */

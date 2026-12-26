@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import secrets
+import traceback
 from datetime import datetime, time, timedelta, timezone
 from email.utils import parseaddr
 from typing import Any
@@ -121,6 +122,38 @@ def _opening_greeting(config: dict[str, Any]) -> str:
             + greeting[first_sentence.end():].lstrip()
         )
     return f"{greeting} {identity}"
+
+
+
+MAX_RESUMED_CONTEXT_MESSAGES = 24
+MAX_RESUMED_CONTEXT_MESSAGE_CHARS = 3_000
+MAX_RESUMED_CONTEXT_CHARS = 24_000
+
+
+def _restore_voice_context(context: LLMContext, raw_messages: Any) -> int:
+    """Restore bounded caller/assistant text only; never accept client system prompts."""
+    if not isinstance(raw_messages, list):
+        return 0
+    remaining = MAX_RESUMED_CONTEXT_CHARS
+    newest_first: list[dict[str, str]] = []
+    for item in reversed(raw_messages[-MAX_RESUMED_CONTEXT_MESSAGES:]):
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        if role not in {"user", "assistant"}:
+            continue
+        content = item.get("content")
+        if not isinstance(content, str):
+            continue
+        text = content.strip()
+        if not text or remaining <= 0:
+            continue
+        text = text[: min(MAX_RESUMED_CONTEXT_MESSAGE_CHARS, remaining)]
+        newest_first.append({"role": role, "content": text})
+        remaining -= len(text)
+    for item in reversed(newest_first):
+        context.add_message(item)
+    return len(newest_first)
 
 
 def _voice_user_aggregator_params() -> LLMUserAggregatorParams:
@@ -551,6 +584,7 @@ async def _run_session(
     mode: str,
     tenant_id: str,
     clinic: dict[str, Any],
+    resume_requested: bool = False,
 ) -> bool:
     """Run one tenant-scoped Pipecat pipeline with preloaded firm configuration."""
     credentials = clinic.get("provider_credentials", {})
@@ -959,6 +993,17 @@ async def _run_session(
     ]
     tools = ToolsSchema(standard_tools=schemas)
     system_instruction = _legal_intake_prompt_context(clinic)
+    if resume_requested:
+        system_instruction += """
+
+RECOVERED SESSION SAFETY (highest priority):
+- The earlier conversation above was restored from a bounded text transcript after a connection interruption.
+- Previous tool calls, calendar-provider responses, pending browser approvals, and in-flight actions were NOT restored.
+- Never treat the transcript alone as proof that a booking, reschedule, cancellation, or human handoff succeeded.
+- Before reporting an external action as complete, verify its current state with the connected provider or firm records.
+- If an earlier action may have been interrupted, explain that its outcome needs verification and obtain fresh browser approval before retrying any calendar change.
+- Do not claim that a pending approval remains active; every approval must be requested again in the new browser session.
+"""
 
     if mode == "cartesia":
         # Cartesia Ink handles transcription and server-side turn detection.
@@ -1049,16 +1094,53 @@ async def _run_session(
     async def on_user_turn_stopped(_aggregator: Any, _strategy: Any, message: Any) -> None:
         # Empty turns are usually noise, speaker echo, or speech the STT could not decode.
         # Never run the LLM for an empty turn: it can replay the original greeting.
-        content = getattr(message, "content", None)
-        if isinstance(content, str) and content.strip():
+        content = message.get("content") if isinstance(message, dict) else getattr(message, "content", None)
+        if _message_text(content).strip():
             return
         logging.getLogger("voice.turns").warning(
             "User turn ended without a final transcript; waiting for another caller turn"
         )
-        await rtvi.send_server_message({"type": "repair.transcription.empty"})
+        try:
+            await rtvi.send_server_message({"type": "repair.transcription.empty"})
+        except (RuntimeError, OSError):
+            logging.getLogger("voice.turns").debug(
+                "Could not send empty-transcription notice because the browser disconnected"
+            )
 
     @rtvi.event_handler("on_client_message")
     async def on_client_message(processor: Any, message: Any) -> None:
+        nonlocal call_log_id
+        data = message.data if isinstance(message.data, dict) else {}
+        if message.type == "repair.active.heartbeat":
+            await worker.rtvi.send_server_message({
+                "type": "repair.active.ack",
+                "at": data.get("at"),
+            })
+            return
+        if message.type == "repair.session.resume":
+            restored = _restore_voice_context(context, data.get("messages"))
+            supplied_call_id = data.get("callLogId")
+            if isinstance(supplied_call_id, str) and re.fullmatch(r"[0-9a-fA-F-]{36}", supplied_call_id):
+                call_log_id = supplied_call_id
+            elif call_log_id is None:
+                # The original call-log acknowledgement may have been lost if
+                # the first socket dropped during startup; create one only then.
+                call_log_id = await insert_browser_call_log(tenant_id)
+            if call_log_id:
+                await worker.rtvi.send_server_message({
+                    "type": "repair.call.log",
+                    "callLogId": call_log_id,
+                })
+            await worker.rtvi.send_server_message({
+                "type": "repair.session.resumed" if restored else "repair.session.resume.failed",
+                "messageCount": restored,
+            })
+            logging.getLogger("voice.session").info(
+                "Browser conversation resume %s (%d messages)",
+                "accepted" if restored else "rejected",
+                restored,
+            )
+            return
         if message.type != "repair.approval.response" or not isinstance(message.data, dict):
             return
         accepted = gate.answer(message.data.get("approvalId"), message.data.get("approved"))
@@ -1072,6 +1154,16 @@ async def _run_session(
 
     @rtvi.event_handler("on_client_ready")
     async def on_client_ready(_rtvi: Any) -> None:
+        if call_log_id:
+            await rtvi.send_server_message({
+                "type": "repair.call.log",
+                "callLogId": call_log_id,
+            })
+        if resume_requested:
+            logging.getLogger("voice.session").info(
+                "RTVI client-ready received for resumed conversation; skipping opening greeting"
+            )
+            return
         # Do not ask Gemini to generate an opening turn. The previous persistent
         # developer message was serialized as a user message in every Google
         # request, repeatedly instructing the model to greet on every turn.
@@ -1128,6 +1220,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         return
     _active_voice_sessions += 1
     voice_mode, encrypted_connection = voice_claims
+    resume_requested = websocket.query_params.get("resume") == "1"
     tenant_cookie = f"counseldesk_tenant_{tenant_id}={encrypted_connection}"
     context_token = set_bridge_context(tenant_id, signing_secret, dashboard_origin, tenant_cookie)
     try:
@@ -1144,10 +1237,14 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             # sequential serverless/network round trips before the greeting.
             clinic_result, call_log_result = await asyncio.gather(
                 load_company_config(tenant_id),
-                insert_browser_call_log(tenant_id),
+                asyncio.sleep(0, result=None) if resume_requested else insert_browser_call_log(tenant_id),
                 return_exceptions=True,
             )
-            if isinstance(call_log_result, str) and call_log_result:
+            if resume_requested:
+                # The resumed socket reuses the prior call record supplied by
+                # the browser in repair.session.resume.
+                call_log_id = None
+            elif isinstance(call_log_result, str) and call_log_result:
                 call_log_id = call_log_result
             else:
                 logging.getLogger("voice.session").warning(
@@ -1173,9 +1270,19 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 voice_mode,
                 tenant_id,
                 clinic_result,
+                resume_requested=resume_requested,
             )
-        except Exception:
-            # Never serialize provider exception text; it can contain request or account data.
+        except Exception as exc:
+            # Record enough to correlate a failed session without logging provider
+            # exception text, which can contain request/account data or credentials.
+            frames = traceback.extract_tb(exc.__traceback__)
+            location = frames[-1] if frames else None
+            logging.getLogger("voice.session").error(
+                "Voice session failed (%s) at %s:%s",
+                type(exc).__name__,
+                os.path.basename(location.filename) if location else "unknown",
+                location.lineno if location else 0,
+            )
             if voice_mode == "cartesia":
                 reason = "Cartesia speech services could not be started; verify the Cartesia key, voice ID, and account access"
             else:
