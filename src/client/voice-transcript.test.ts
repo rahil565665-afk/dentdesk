@@ -68,7 +68,12 @@ test('text-only receptionist mode authenticates the same session but requests no
   assert.match(source, /text_only/);
   assert.match(source, /start\(\{ textOnly: true \}\)/);
   assert.match(source, /client\.sendText\(content,\s*\{\s*run_immediately:\s*true,\s*audio_response:\s*false/s);
-  assert.match(source, /if \(selectedTextOnly\) \{\s*voicePhaseRef\.current = 'listening';\s*setStatus\('listening'\);[\s\S]*?return;/);
+  assert.match(source, /mediaManager:\s*selectedTextOnly\s*\?\s*createTextOnlyMediaManager\(\)\s*as never/);
+  assert.match(source, /connectionTimeoutMs:\s*selectedTextOnly\s*\?\s*15_000\s*:\s*30_000/);
+  assert.match(source, /if \(selectedTextOnly\) \{\s*\/\/ The socket is open,[\s\S]*?voicePhaseRef\.current = 'connecting';\s*setStatus\('connecting'\);[\s\S]*?return;/);
+  assert.match(source, /serverReadyRef\.current = true/);
+  assert.match(source, /!serverReadyRef\.current \|\| !content \|\| sendingText/);
+  assert.match(source, /!serverReadyRef\.current \|\| !clientRef\.current \|\| textSmokeRef\.current\.running/);
   assert.match(source, /onBotLlmText:\s*\(data\)\s*=>/);
   assert.match(source, /Run 3-step text smoke test/);
   assert.match(source, /Please do not book anything/);
@@ -96,4 +101,29 @@ test('text-only smoke sequence checks direct booking intent and calendar availab
   assert.match(source, /toolRequired/);
   assert.match(source, /postToolResponseStarted/);
   assert.match(source, /Text-only smoke test passed/);
+});
+
+
+test('text-only mode uses a no-op media manager and waits for bot-ready before sending text', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.match(source, /createTextOnlyMediaManager\(\)/);
+  assert.match(source, /serverReadyRef\.current/);
+  assert.match(source, /disabled=\{!serverReadyRef\.current/);
+  assert.match(source, /connectionTimeoutMs:\s*selectedTextOnly\s*\?\s*15_000/);
+});
+
+test('text-only mode does not initialize browser audio or microphone media', async () => {
+  const { createTextOnlyMediaManager } = await import('./text-only-media-manager.js');
+  const manager = createTextOnlyMediaManager();
+  await manager.initialize();
+  await manager.connect();
+  assert.deepEqual(await manager.getAllMics(), []);
+  assert.deepEqual(await manager.getAllCams(), []);
+  assert.deepEqual(await manager.getAllSpeakers(), []);
+  assert.equal(manager.isMicEnabled, false);
+  assert.equal(manager.isCamEnabled, false);
+  assert.equal(manager.mediaSupport.mic, false);
+  assert.equal(manager.mediaSupport.cam, false);
+  assert.equal(manager.mediaSupport.screenShare, false);
+  await manager.disconnect();
 });
