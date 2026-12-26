@@ -46,7 +46,7 @@ from pipecat.workers.runner import WorkerRunner
 if __package__:
     from .calcom import CalComClient, CalComError
     from .availability import get_open_consultation_slots
-    from .scheduling import find_exact_available_slot
+    from .scheduling import AvailabilityWindowError, find_exact_available_slot
     from .voice_diagnostics import VoiceAudioIngressMetrics, VoiceDiagnosticJournal, classify_voice_provider_error
     from .supabase_config import (
         TenantConfigError,
@@ -63,7 +63,7 @@ if __package__:
 else:
     from calcom import CalComClient, CalComError
     from availability import get_open_consultation_slots
-    from scheduling import find_exact_available_slot
+    from scheduling import AvailabilityWindowError, find_exact_available_slot
     from voice_diagnostics import VoiceAudioIngressMetrics, VoiceDiagnosticJournal, classify_voice_provider_error
     from supabase_config import (
         TenantConfigError,
@@ -960,12 +960,25 @@ async def _run_session(
             )
             await params.result_callback({
                 "ok": False,
+                "verified": False,
                 "errorCode": "calendar_timeout",
                 "message": "The connected calendar did not respond within nine seconds. Availability could not be verified. Offer a staff callback or ask to check another time; never guess or claim an appointment is available.",
             })
         except (ValueError, CalComError) as exc:
             duration_ms = round((asyncio.get_running_loop().time() - started) * 1000)
-            error_code = exc.code if isinstance(exc, CalComError) else "calendar_invalid_request"
+            error_code = (
+                exc.code
+                if isinstance(exc, CalComError)
+                else exc.code if isinstance(exc, AvailabilityWindowError)
+                else "calendar_invalid_request"
+            )
+            record_diagnostic(
+                "calendar_request_rejected",
+                severity="error",
+                code=error_code,
+                provider="calcom",
+                duration_ms=duration_ms,
+            )
             tool_logger.warning(
                 "Calendar tool failed (session=%s tool_call_id=%s error_code=%s exception_type=%s elapsed_ms=%d)",
                 session_id,
@@ -982,8 +995,15 @@ async def _run_session(
             )
             await params.result_callback({
                 "ok": False,
+                "verified": False,
                 "errorCode": error_code,
-                "message": str(exc),
+                "message": (
+                    "The most recent live calendar lookup failed and availability is NOT verified. "
+                    "Treat every earlier availability result in this conversation as stale. "
+                    "Do not repeat or claim any previously listed time is currently available. "
+                    "Tell the caller that the calendar could not be rechecked and offer to retry "
+                    "with a valid date range or have firm staff confirm availability."
+                ),
             })
         except Exception as exc:
             # Never log tool arguments, caller details, or provider response bodies.
@@ -1267,8 +1287,8 @@ async def _run_session(
                 "firm's timezone. Never invent or infer availability."
             ),
             properties={
-                "start": {"type": "string", "description": "Optional ISO-8601 date or timezone-aware datetime for the beginning of a caller-specified range."},
-                "end": {"type": "string", "description": "Optional ISO-8601 date or timezone-aware datetime for the end of a caller-specified range; date-only end dates are inclusive."},
+                "start": {"type": "string", "description": "Optional ISO-8601 date or datetime for the beginning of a caller-specified range. A datetime without an offset is interpreted in the firm's configured timezone."},
+                "end": {"type": "string", "description": "Optional ISO-8601 date or datetime for the end of a caller-specified range. A datetime without an offset is interpreted in the firm's configured timezone; date-only end dates are inclusive."},
             },
             required=[],
             handler=open_consultation_slots,
@@ -1324,6 +1344,8 @@ AUTHENTICATED TEXT-ONLY TEST MODE (highest priority):
 - Never claim that an appointment is booked.
 - Do not request or submit approval for a booking, reschedule, cancellation, handoff, or call-ending action.
 - Only open_consultation_slots is available in this mode. If asked to change or book anything, explain that the test cannot make calendar changes.
+- The newest calendar-tool result is authoritative. If its result has ok=false, all earlier availability results are stale; say that availability could not be verified. Never repeat earlier slot suggestions or claim that the live calendar was confirmed after a failed lookup.
+- For a repeat request, recheck the exact same date range as the immediately preceding successful lookup. If that lookup used the default range, omit both start and end again.
 """
     if resume_requested:
         system_instruction += """
