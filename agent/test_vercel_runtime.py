@@ -131,7 +131,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
     def test_server_handles_heartbeat_and_resume_messages_without_replaying_greeting(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
         handler = source.split('@rtvi.event_handler("on_client_message")', 1)[1].split(
-            '\\n\\n    runner = WorkerRunner', 1
+            "\n\n    runner = WorkerRunner", 1
         )[0]
         ready = source.split('@rtvi.event_handler("on_client_ready")', 1)[1].split(
             '@transport.event_handler("on_client_connected")', 1
