@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timezone
 
 from calcom import CalComClient, CalComError
