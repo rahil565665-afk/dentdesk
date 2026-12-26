@@ -159,7 +159,7 @@ test('text smoke test correlates each step and calendar result with its active W
 
 test('text smoke waits for Pipecat function calls to finish before advancing', () => {
   const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
-  assert.ok(source.includes('onLLMFunctionCallStarted: (data) =>'));
+  assert.ok(source.includes('onLLMFunctionCallInProgress: (data) =>'));
   assert.ok(source.includes('onLLMFunctionCallStopped: (data) =>'));
   assert.ok(source.includes('pendingFunctionCallIdsRef.current.add(data.tool_call_id)'));
   assert.ok(source.includes('pendingFunctionCallIdsRef.current.delete(data.tool_call_id)'));
