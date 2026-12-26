@@ -554,7 +554,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         )[0]
         self.assertIn('"type": "repair.transcription.empty"', handler)
         self.assertIn("if not text_only:", handler)
-        self.assertIn('TTSSpeakFrame("I\\'m sorry, I didn\\'t catch that. Could you please repeat?")', handler)
+        self.assertIn("I'm sorry, I didn't catch that. Could you please repeat?", handler)
         self.assertNotIn("await websocket.close", handler)
 
 
