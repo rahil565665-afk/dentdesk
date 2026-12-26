@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import {
   buildVoiceResumeMessages,
   getMicrophoneRecoveryDelayMs,
+  chooseMicrophoneDeviceId,
   getVoiceTokenRefreshDelayMs,
   VOICE_TOKEN_REFRESH_BEFORE_EXPIRY_MS,
   VOICE_TOKEN_REFRESH_RETRY_MS,
@@ -57,6 +58,16 @@ test('voice token refresh is scheduled thirty seconds before expiry with a minim
   assert.equal(getVoiceTokenRefreshDelayMs(now + 180_000, now), 150_000);
   assert.equal(getVoiceTokenRefreshDelayMs(now + 20_000, now), 5_000);
   assert.equal(getVoiceTokenRefreshDelayMs(Number.NaN, now), VOICE_TOKEN_REFRESH_RETRY_MS);
+});
+
+test('microphone re-acquisition retries the current device, then cycles through alternatives', () => {
+  const devices = [{ deviceId: 'mic-a' }, { deviceId: 'mic-b' }, { deviceId: 'mic-c' }];
+  assert.equal(chooseMicrophoneDeviceId(devices, 'mic-a', 1), 'mic-a');
+  assert.equal(chooseMicrophoneDeviceId(devices, 'mic-a', 2), 'mic-b');
+  assert.equal(chooseMicrophoneDeviceId(devices, 'mic-a', 3), 'mic-c');
+  assert.equal(chooseMicrophoneDeviceId(devices, 'missing-mic', 1), 'mic-a');
+  assert.equal(chooseMicrophoneDeviceId([], 'preferred-mic', 1), 'preferred-mic');
+  assert.equal(chooseMicrophoneDeviceId([], null, 1), 'default');
 });
 
 test('microphone recovery uses bounded backoff and stops after three attempts', () => {

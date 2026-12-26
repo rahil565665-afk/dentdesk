@@ -8,6 +8,7 @@ import {
   buildVoiceResumeMessages,
   createTransportReadyMessageQueue,
   getMicrophoneRecoveryDelayMs,
+  chooseMicrophoneDeviceId,
   getVoiceTokenRefreshDelayMs,
   VOICE_TOKEN_REFRESH_RETRY_MS,
   getVoiceAuthorizationError,
@@ -262,6 +263,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const voicePhaseRef = useRef<VoiceStatus>('idle');
   const botSpeakingRef = useRef(false);
   const callerInterruptingRef = useRef(false);
+  const interruptedAssistantSpeechRef = useRef(false);
   const conversationRef = useRef<Transcript[]>(transcript);
   conversationRef.current = transcript;
   pendingRef.current = pending;
@@ -652,6 +654,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       )
       : [];
     const resumeSession = options.resume === true && resumeMessages.length > 0;
+    const repeatInterruptedAssistantSpeech = resumeSession
+      && interruptedAssistantSpeechRef.current
+      && !selectedTextOnly;
     clearTurnResponseTimer();
     if (recoveryTimerRef.current !== null) window.clearTimeout(recoveryTimerRef.current);
     recoveryTimerRef.current = null;
@@ -697,9 +702,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     let microphoneRecoveryAttempts = 0;
     let microphoneRecoveryTimer: number | null = null;
     let ingressMicRestartAttempts = 0;
-    let ingressMicRestartInProgress = false;
-    let ingressMicRestartTimer: number | null = null;
-    let ingressMicRestartGuardTimer: number | null = null;
+    let microphoneReacquireInProgress = false;
+    let microphoneReacquireGuardTimer: number | null = null;
     let intentionalEnd = false;
     let sessionFailed = false;
     let websocketConnectAttempted = false;
@@ -747,6 +751,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       // autoplay policies that can otherwise leave incoming TTS silent.
       let requestMicrophoneStart: (() => void) | null = null;
       let scheduleMicrophoneRecovery: (() => void) | null = null;
+      let reacquireMicrophoneInput: ((reason: string, attempt: number) => Promise<void>) | null = null;
       let restartMicrophoneForIngressStall: (() => void) | null = null;
       const client = new PipecatClient({
         transport: new WebSocketTransport({
@@ -813,11 +818,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             });
             if (microphoneRecoveryTimer !== null) window.clearTimeout(microphoneRecoveryTimer);
             microphoneRecoveryTimer = null;
-            if (ingressMicRestartTimer !== null) window.clearTimeout(ingressMicRestartTimer);
-            ingressMicRestartTimer = null;
-            if (ingressMicRestartGuardTimer !== null) window.clearTimeout(ingressMicRestartGuardTimer);
-            ingressMicRestartGuardTimer = null;
-            ingressMicRestartInProgress = false;
+            if (microphoneReacquireGuardTimer !== null) window.clearTimeout(microphoneReacquireGuardTimer);
+            microphoneReacquireGuardTimer = null;
+            microphoneReacquireInProgress = false;
             if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
             heartbeatRef.current = null;
             if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
@@ -829,6 +832,20 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             setAudioClient(null);
             const wasIntentionalEnd = intentionalEnd;
             intentionalEnd = false;
+            if (!wasIntentionalEnd
+              && !runController.signal.aborted
+              && !sessionFailed
+              && !pendingRef.current
+              && !selectedTextOnly
+              && botSpeakingRef.current
+              && !callerInterruptingRef.current) {
+              interruptedAssistantSpeechRef.current = true;
+              console.warn('[CounselDesk voice transcript]', {
+                event: 'assistant-speech-interrupted-by-transport',
+                sessionId: voiceSessionIdRef.current ?? 'unavailable',
+                at: new Date().toISOString(),
+              });
+            }
             if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
             endCallTimerRef.current = null;
             clearTurnResponseTimer();
@@ -922,6 +939,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               client.sendClientMessage('repair.session.resume', {
                 messages: resumeMessages,
                 callLogId: callLogIdRef.current,
+                repeatInterruptedAssistantSpeech,
               });
               return;
             }
@@ -1101,6 +1119,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (!participant?.local || track.kind !== 'audio') return;
             microphoneReadyRef.current = true;
             microphoneRecoveryAttempts = 0;
+            ingressMicRestartAttempts = 0;
+            microphoneReacquireInProgress = false;
+            if (microphoneReacquireGuardTimer !== null) window.clearTimeout(microphoneReacquireGuardTimer);
+            microphoneReacquireGuardTimer = null;
             if (microphoneRecoveryTimer !== null) window.clearTimeout(microphoneRecoveryTimer);
             microphoneRecoveryTimer = null;
             setMicrophoneIssue('');
@@ -1116,7 +1138,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             microphoneReadyRef.current = false;
             if (clientRef.current === client && !runController.signal.aborted) {
               setMicrophoneIssue('The microphone input stopped. Reconnecting the microphone input…');
-              if (!ingressMicRestartInProgress) scheduleMicrophoneRecovery?.();
+              if (!microphoneReacquireInProgress) scheduleMicrophoneRecovery?.();
               if (voicePhaseRef.current === 'listening') {
                 voicePhaseRef.current = 'connecting';
                 setStatus('connecting');
@@ -1321,6 +1343,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           onBotStoppedSpeaking: () => {
             lastVoiceActivityRef.current = Date.now();
             botSpeakingRef.current = false;
+            interruptedAssistantSpeechRef.current = false;
             if (callerInterruptingRef.current) {
               voicePhaseRef.current = 'processing';
               setStatus('processing');
@@ -1520,12 +1543,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               }
             }
             if (message.type === 'repair.audio.ingress.restored') {
-              ingressMicRestartInProgress = false;
+              microphoneReacquireInProgress = false;
               ingressMicRestartAttempts = 0;
-              if (ingressMicRestartTimer !== null) window.clearTimeout(ingressMicRestartTimer);
-              ingressMicRestartTimer = null;
-              if (ingressMicRestartGuardTimer !== null) window.clearTimeout(ingressMicRestartGuardTimer);
-              ingressMicRestartGuardTimer = null;
+              if (microphoneReacquireGuardTimer !== null) window.clearTimeout(microphoneReacquireGuardTimer);
+              microphoneReacquireGuardTimer = null;
               setMicrophoneIssue('');
               console.info('[CounselDesk voice devices]', {
                 event: 'server-audio-ingress-restored',
@@ -1655,6 +1676,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
               resumeAckTimerRef.current = null;
               recoveryAttemptsRef.current = 0;
+              interruptedAssistantSpeechRef.current = false;
               setError('');
               const ready = selectedTextOnly || microphoneReadyRef.current;
               serverReadyRef.current = true;
@@ -1770,8 +1792,63 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           scheduleMicrophoneRecovery?.();
         }
       };
+      reacquireMicrophoneInput = async (reason: string, attempt: number) => {
+        if (runController.signal.aborted || clientRef.current !== client || microphoneReacquireInProgress) return;
+        microphoneReacquireInProgress = true;
+        setMicrophoneIssue('The microphone audio stopped reaching the receptionist. Re-acquiring the input device…');
+        console.warn('[CounselDesk voice devices]', {
+          event: 'microphone-device-reacquisition-started',
+          reason,
+          attempt,
+          at: new Date().toISOString(),
+        });
+        try {
+          let devices: MediaDeviceInfo[] = [];
+          try {
+            devices = await client.getAllMics();
+          } catch (cause) {
+            const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
+            console.warn('[CounselDesk voice devices]', { event: 'microphone-enumeration-failed', errorName, attempt });
+          }
+          const selectedMic = client.selectedMic;
+          const preferredDeviceId = selectedMic && typeof (selectedMic as MediaDeviceInfo).deviceId === 'string'
+            ? (selectedMic as MediaDeviceInfo).deviceId
+            : null;
+          const deviceId = chooseMicrophoneDeviceId(devices, preferredDeviceId, attempt);
+          // Toggling alone can preserve an ended/stalled capture track. Ask Daily
+          // to acquire the selected input again, then restart Pipecat recording.
+          try {
+            client.enableMic(false);
+            client.updateMic(deviceId);
+          } catch (cause) {
+            const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
+            console.warn('[CounselDesk voice devices]', { event: 'microphone-device-switch-failed', errorName, attempt });
+          }
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 450));
+          if (runController.signal.aborted || clientRef.current !== client) {
+            microphoneReacquireInProgress = false;
+            return;
+          }
+          await Promise.resolve(client.enableMic(true));
+          console.info('[CounselDesk voice devices]', {
+            event: 'microphone-device-reacquisition-requested',
+            reason,
+            attempt,
+            at: new Date().toISOString(),
+          });
+        } catch (cause) {
+          const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
+          console.warn('[CounselDesk voice devices]', { event: 'microphone-device-reacquisition-failed', errorName, attempt });
+          setMicrophoneIssue('The microphone could not be re-acquired. Checking the input again…');
+        }
+        if (microphoneReacquireGuardTimer !== null) window.clearTimeout(microphoneReacquireGuardTimer);
+        microphoneReacquireGuardTimer = window.setTimeout(() => {
+          microphoneReacquireGuardTimer = null;
+          microphoneReacquireInProgress = false;
+        }, 8_000);
+      };
       restartMicrophoneForIngressStall = () => {
-        if (selectedTextOnly || runController.signal.aborted || clientRef.current !== client || ingressMicRestartInProgress) return;
+        if (selectedTextOnly || runController.signal.aborted || clientRef.current !== client || microphoneReacquireInProgress) return;
         if (ingressMicRestartAttempts >= 3) {
           const message = 'Microphone audio is still not reaching the receptionist after three recovery attempts. Reconnecting the voice session…';
           setMicrophoneIssue(message);
@@ -1785,55 +1862,24 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           return;
         }
         ingressMicRestartAttempts += 1;
-        ingressMicRestartInProgress = true;
-        setMicrophoneIssue('Microphone audio stopped reaching the receptionist. Restarting the input…');
-        console.warn('[CounselDesk voice devices]', {
-          event: 'server-requested-microphone-restart',
-          attempt: ingressMicRestartAttempts,
-          at: new Date().toISOString(),
-        });
-        try {
-          client.enableMic(false);
-        } catch (cause) {
-          const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
-          console.warn('[CounselDesk voice devices]', { event: 'microphone-disable-for-restart-failed', errorName });
-        }
-        if (ingressMicRestartTimer !== null) window.clearTimeout(ingressMicRestartTimer);
-        ingressMicRestartTimer = window.setTimeout(() => {
-          ingressMicRestartTimer = null;
-          if (runController.signal.aborted || clientRef.current !== client) {
-            ingressMicRestartInProgress = false;
-            return;
-          }
-          try {
-            client.enableMic(true);
-          } catch (cause) {
-            const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
-            console.warn('[CounselDesk voice devices]', { event: 'microphone-enable-after-ingress-restart-failed', errorName });
-          }
-          if (ingressMicRestartGuardTimer !== null) window.clearTimeout(ingressMicRestartGuardTimer);
-          ingressMicRestartGuardTimer = window.setTimeout(() => {
-            ingressMicRestartGuardTimer = null;
-            ingressMicRestartInProgress = false;
-          }, 8_000);
-        }, 350);
+        void reacquireMicrophoneInput?.('server-audio-ingress-stalled', ingressMicRestartAttempts);
       };
       scheduleMicrophoneRecovery = () => {
         if (microphoneRecoveryTimer !== null || runController.signal.aborted || clientRef.current !== client) return;
         if (microphoneRecoveryAttempts >= 3) {
-          setMicrophoneIssue('The microphone could not be reconnected after three attempts. Check browser permission and the selected input device, then restart the call.');
+          setMicrophoneIssue('The microphone could not be reconnected after three attempts. Checking for a usable input device…');
           return;
         }
         const delayMs = getMicrophoneRecoveryDelayMs(microphoneRecoveryAttempts);
         if (delayMs === null) {
-          setMicrophoneIssue('The microphone could not be reconnected after three attempts. Check browser permission and the selected input device, then restart the call.');
+          setMicrophoneIssue('The microphone could not be reconnected after three attempts. Checking for a usable input device…');
           return;
         }
         microphoneRecoveryAttempts += 1;
         console.warn('[CounselDesk voice devices]', { event: 'microphone-recovery-scheduled', attempt: microphoneRecoveryAttempts, delayMs, at: new Date().toISOString() });
         microphoneRecoveryTimer = window.setTimeout(() => {
           microphoneRecoveryTimer = null;
-          requestMicrophoneStart?.();
+          void reacquireMicrophoneInput?.('microphone-track-stopped', microphoneRecoveryAttempts);
         }, delayMs);
       };
 

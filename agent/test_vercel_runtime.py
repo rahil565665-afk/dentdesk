@@ -12,7 +12,7 @@ from loguru import logger as pipecat_logger
 
 from main import (
     APP, ApprovalGate, HUMAN_RESPONSE_PAUSE_SECONDS, _booking_status, _finish_call_is_authorized,
-    _opening_greeting, _claim_client_ready, _legal_intake_prompt_context, _restore_voice_context, _tenant_signing_secret, _voice_claims_from_token,
+    _opening_greeting, _claim_client_ready, _legal_intake_prompt_context, _restore_voice_context, _safe_interrupted_assistant_question, _tenant_signing_secret, _voice_claims_from_token,
     _voice_user_aggregator_params,
     _instrument_websocket_lifecycle,
     VoiceAudioIngressObserver, VoiceAudioIngressMetrics, VoicePipelineDiagnosticsObserver,
@@ -258,6 +258,27 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertNotIn("await websocket.accept()", endpoint)
 
 
+    def test_interrupted_assistant_question_replay_only_returns_safe_questions(self):
+        self.assertEqual(
+            _safe_interrupted_assistant_question([
+                {"role": "user", "content": "I need an appointment."},
+                {"role": "assistant", "content": "Would you prefer another available time?"},
+            ]),
+            "Would you prefer another available time?",
+        )
+        self.assertIsNone(_safe_interrupted_assistant_question([
+            {"role": "assistant", "content": "Your consultation has been confirmed?"},
+        ]))
+        self.assertIsNone(_safe_interrupted_assistant_question([
+            {"role": "assistant", "content": "Your appointment was successfully booked?"},
+        ]))
+        self.assertIsNone(_safe_interrupted_assistant_question([
+            {"role": "assistant", "content": "Here are the available times."},
+        ]))
+        self.assertIsNone(_safe_interrupted_assistant_question([
+            {"role": "assistant", "content": "x" * 1_201 + "?"},
+        ]))
+
     def test_voice_resume_restores_only_bounded_user_and_assistant_context(self):
         class FakeContext:
             def __init__(self):
@@ -339,6 +360,9 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('"sequence": sequence', handler)
         self.assertIn('"repair.session.resume"', handler)
         self.assertIn('"repair.session.resumed"', handler)
+        self.assertIn("repeatInterruptedAssistantSpeech", handler)
+        self.assertIn("_safe_interrupted_assistant_question(data.get(\"messages\"))", handler)
+        self.assertIn("TTSSpeakFrame(\"The connection briefly interrupted.", handler)
         self.assertIn('if resume_requested:', ready)
         self.assertIn('"repair.call.log"', ready)
         self.assertIn('"repair.call.log"', handler)
