@@ -751,6 +751,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       // autoplay policies that can otherwise leave incoming TTS silent.
       let requestMicrophoneStart: (() => void) | null = null;
       let scheduleMicrophoneRecovery: (() => void) | null = null;
+      let reacquireMicrophoneInput: ((reason: string, attempt: number) => Promise<void>) | null = null;
       let restartMicrophoneForIngressStall: (() => void) | null = null;
       const client = new PipecatClient({
         transport: new WebSocketTransport({
@@ -1342,6 +1343,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           onBotStoppedSpeaking: () => {
             lastVoiceActivityRef.current = Date.now();
             botSpeakingRef.current = false;
+            interruptedAssistantSpeechRef.current = false;
             if (callerInterruptingRef.current) {
               voicePhaseRef.current = 'processing';
               setStatus('processing');
