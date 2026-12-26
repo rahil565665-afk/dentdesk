@@ -52,10 +52,25 @@ test('does not replace unrelated startup or provider errors with websocket guida
   assert.equal(getVoiceConnectError(new Error('Microphone permission denied')), null);
 });
 
-test('marks WebSocket/network errors as recoverable transport failures', () => {
+test('treats network-like provider errors as non-fatal diagnostics, not a reason to close the browser socket', () => {
   const result = getVoiceErrorDetails({ data: { error: 'The voice connection encountered a network problem', fatal: false } });
   assert.equal(result.retryable, true);
+  assert.equal(result.fatal, false);
+  assert.equal(result.kind, 'transport');
+  assert.match(result.message, /active browser call is being kept open/i);
+});
+
+test('only an explicit fatal flag marks a Pipecat callback error fatal', () => {
+  const result = getVoiceErrorDetails({ data: { error: 'provider connection closed', fatal: true } });
   assert.equal(result.fatal, true);
+  assert.equal(result.retryable, true);
+  assert.match(result.message, /fatal session error/i);
+});
+
+test('classifies speech provider network failures separately from browser transport failures', () => {
+  const result = getVoiceErrorDetails({ data: { error: 'Cartesia websocket connection failed', fatal: false } });
+  assert.equal(result.kind, 'speech');
+  assert.equal(result.fatal, false);
 });
 
 test('does not reconnect the transport for an ordinary Gemini turn timeout', () => {
