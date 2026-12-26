@@ -305,6 +305,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     console.info('[CounselDesk voice startup]', {
       stage: 'voice-token-response-received',
       status: response.status,
+      elapsedMs: Math.round(performance.now() - startedAt),
       at: new Date().toISOString(),
     });
     if (!response.ok) throw new Error(getVoiceAuthorizationError(response.status, payload));
@@ -348,12 +349,19 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     // while the operator is viewing the voice test screen. Keep the warm-up
     // promise so Start can avoid racing a cold health request against a second
     // cold WebSocket invocation.
+    const healthStartedAt = performance.now();
     const warmup = fetch('/api/voice', {
       method: 'GET',
       credentials: 'same-origin',
       headers: { Accept: 'application/json' },
       signal: healthController.signal,
     }).then((response) => {
+      console.info('[CounselDesk voice startup]', {
+        stage: 'runtime-health-warmup-complete',
+        status: response.status,
+        elapsedMs: Math.round(performance.now() - healthStartedAt),
+        at: new Date().toISOString(),
+      });
       if (!response.ok) throw new Error(`Voice runtime warm-up failed (HTTP ${response.status})`);
     }).catch(() => {}).finally(() => window.clearTimeout(timeout));
     voiceWarmupPromiseRef.current = warmup;
@@ -847,7 +855,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (!participant?.local || track.kind !== 'audio') return;
             microphoneReadyRef.current = true;
             setMicrophoneIssue('');
-            console.info('[CounselDesk voice devices]', { event: 'microphone-track-started', readyState: track.readyState, at: new Date().toISOString() });
+            console.info('[CounselDesk voice devices]', { event: 'microphone-track-started', readyState: track.readyState, elapsedMs: Math.round(performance.now() - startupStartedAt), at: new Date().toISOString() });
             if (clientRef.current === client && voicePhaseRef.current === 'connecting' && !botSpeakingRef.current) {
               voicePhaseRef.current = 'listening';
               setStatus('listening');
@@ -897,6 +905,17 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               at: new Date().toISOString(),
             });
           },
+          onBotLlmText: (data) => {
+            if (!selectedTextOnly || !data.text?.trim()) return;
+            const text = data.text;
+            setTranscript((rows) => {
+              const last = rows[rows.length - 1];
+              if (last?.role === 'assistant') {
+                return [...rows.slice(0, -1), { role: 'assistant', text: last.text + text }];
+              }
+              return [...rows, { role: 'assistant', text }];
+            });
+          },
           onBotLlmStopped: () => {
             if (!selectedTextOnly) return;
             if (textSmokeRef.current.running) {
@@ -911,6 +930,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onBotOutput: (data) => {
             lastVoiceActivityRef.current = Date.now();
+            if (selectedTextOnly) return;
             if (!data.text?.trim()) return;
             const segmentId = data.segment_id ?? null;
             const outputType = data.output_type ?? 'unknown';
