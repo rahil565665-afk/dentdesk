@@ -231,3 +231,22 @@ test('startup metrics cannot send from onConnected before client.connect resolve
   assert.ok(connectCall >= 0, 'the awaited connect call must exist');
   assert.ok(readyGate > connectCall, 'startup metrics must be released only after connect resolves');
 });
+
+
+test('voice transcript uses only the canonical UserInput event, not the deprecated duplicate stream', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.match(source, /onUserInput:\s*\(data\)\s*=>\s*handleUserTranscript\(data, client\)/);
+  assert.doesNotMatch(source, /onUserTranscript:\s*\(data\)/);
+});
+
+test('server-detected microphone ingress stalls force a bounded local microphone restart', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  const handler = source.split("if (message.type === 'repair.audio.ingress.stalled')")[1]?.split(
+    "if (message.type === 'repair.audio.ingress.restored')",
+  )[0] ?? '';
+  assert.match(handler, /restartMicrophoneForIngressStall\?\./);
+  assert.match(source, /client\.enableMic\(false\)/);
+  assert.match(source, /client\.enableMic\(true\)/);
+  assert.match(source, /ingressMicRestartAttempts >= 3/);
+  assert.match(source, /repair\.audio\.ingress\.restored/);
+});

@@ -696,6 +696,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     const runController = new AbortController();
     let microphoneRecoveryAttempts = 0;
     let microphoneRecoveryTimer: number | null = null;
+    let ingressMicRestartAttempts = 0;
+    let ingressMicRestartInProgress = false;
+    let ingressMicRestartTimer: number | null = null;
+    let ingressMicRestartGuardTimer: number | null = null;
     let intentionalEnd = false;
     let sessionFailed = false;
     let websocketConnectAttempted = false;
@@ -743,6 +747,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       // autoplay policies that can otherwise leave incoming TTS silent.
       let requestMicrophoneStart: (() => void) | null = null;
       let scheduleMicrophoneRecovery: (() => void) | null = null;
+      let restartMicrophoneForIngressStall: (() => void) | null = null;
       const client = new PipecatClient({
         transport: new WebSocketTransport({
           serializer: new ProtobufFrameSerializer(),
@@ -808,6 +813,11 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             });
             if (microphoneRecoveryTimer !== null) window.clearTimeout(microphoneRecoveryTimer);
             microphoneRecoveryTimer = null;
+            if (ingressMicRestartTimer !== null) window.clearTimeout(ingressMicRestartTimer);
+            ingressMicRestartTimer = null;
+            if (ingressMicRestartGuardTimer !== null) window.clearTimeout(ingressMicRestartGuardTimer);
+            ingressMicRestartGuardTimer = null;
+            ingressMicRestartInProgress = false;
             if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
             heartbeatRef.current = null;
             if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
@@ -1083,10 +1093,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               setStatus(ready ? 'listening' : 'connecting');
             }
           },
-          // The server emits both modern user-input and the deprecated transcript event.
-          // Handle both with de-duplication so the caller's text stays visible across versions.
+          // Render only the canonical RTVI UserInput stream. The legacy
+          // UserTranscript event is a separate, deprecated message and duplicates
+          // the same Cartesia turn in current Pipecat clients.
           onUserInput: (data) => handleUserTranscript(data, client),
-          onUserTranscript: (data) => handleUserTranscript(data, client),
           onTrackStarted: (track, participant) => {
             if (!participant?.local || track.kind !== 'audio') return;
             microphoneReadyRef.current = true;
@@ -1106,7 +1116,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             microphoneReadyRef.current = false;
             if (clientRef.current === client && !runController.signal.aborted) {
               setMicrophoneIssue('The microphone input stopped. Reconnecting the microphone input…');
-              scheduleMicrophoneRecovery?.();
+              if (!ingressMicRestartInProgress) scheduleMicrophoneRecovery?.();
               if (voicePhaseRef.current === 'listening') {
                 voicePhaseRef.current = 'connecting';
                 setStatus('connecting');
@@ -1370,6 +1380,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               status?: unknown;
               durationMs?: unknown;
               errorCode?: unknown;
+              ageMs?: unknown;
+              attempt?: unknown;
               slotCount?: unknown;
               date_bucket_count?: unknown;
               invalid_date_bucket_count?: unknown;
@@ -1495,6 +1507,30 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               } else {
                 setError("Voice runtime diagnostic: " + code + " (" + stage + ").");
               }
+            }
+            if (message.type === 'repair.audio.ingress.stalled') {
+              if (!selectedTextOnly) {
+                console.warn('[CounselDesk voice devices]', {
+                  event: 'server-audio-ingress-stalled',
+                  ageMs: typeof message.ageMs === 'number' ? message.ageMs : null,
+                  attempt: typeof message.attempt === 'number' ? message.attempt : null,
+                  at: new Date().toISOString(),
+                });
+                restartMicrophoneForIngressStall?.();
+              }
+            }
+            if (message.type === 'repair.audio.ingress.restored') {
+              ingressMicRestartInProgress = false;
+              ingressMicRestartAttempts = 0;
+              if (ingressMicRestartTimer !== null) window.clearTimeout(ingressMicRestartTimer);
+              ingressMicRestartTimer = null;
+              if (ingressMicRestartGuardTimer !== null) window.clearTimeout(ingressMicRestartGuardTimer);
+              ingressMicRestartGuardTimer = null;
+              setMicrophoneIssue('');
+              console.info('[CounselDesk voice devices]', {
+                event: 'server-audio-ingress-restored',
+                at: new Date().toISOString(),
+              });
             }
             if (message.type === 'repair.stt.status') {
               const nextStatus = {
@@ -1733,6 +1769,54 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           console.warn('[CounselDesk voice devices]', { event: 'microphone-enable-threw', errorName, attempt: microphoneRecoveryAttempts + 1 });
           scheduleMicrophoneRecovery?.();
         }
+      };
+      restartMicrophoneForIngressStall = () => {
+        if (selectedTextOnly || runController.signal.aborted || clientRef.current !== client || ingressMicRestartInProgress) return;
+        if (ingressMicRestartAttempts >= 3) {
+          const message = 'Microphone audio is still not reaching the receptionist after three recovery attempts. Reconnecting the voice session…';
+          setMicrophoneIssue(message);
+          if (!pendingRef.current) {
+            reconnectRequestedRef.current = true;
+            setError(message);
+            voicePhaseRef.current = 'connecting';
+            setStatus('connecting');
+            void client.disconnect().catch(() => {});
+          }
+          return;
+        }
+        ingressMicRestartAttempts += 1;
+        ingressMicRestartInProgress = true;
+        setMicrophoneIssue('Microphone audio stopped reaching the receptionist. Restarting the input…');
+        console.warn('[CounselDesk voice devices]', {
+          event: 'server-requested-microphone-restart',
+          attempt: ingressMicRestartAttempts,
+          at: new Date().toISOString(),
+        });
+        try {
+          client.enableMic(false);
+        } catch (cause) {
+          const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
+          console.warn('[CounselDesk voice devices]', { event: 'microphone-disable-for-restart-failed', errorName });
+        }
+        if (ingressMicRestartTimer !== null) window.clearTimeout(ingressMicRestartTimer);
+        ingressMicRestartTimer = window.setTimeout(() => {
+          ingressMicRestartTimer = null;
+          if (runController.signal.aborted || clientRef.current !== client) {
+            ingressMicRestartInProgress = false;
+            return;
+          }
+          try {
+            client.enableMic(true);
+          } catch (cause) {
+            const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
+            console.warn('[CounselDesk voice devices]', { event: 'microphone-enable-after-ingress-restart-failed', errorName });
+          }
+          if (ingressMicRestartGuardTimer !== null) window.clearTimeout(ingressMicRestartGuardTimer);
+          ingressMicRestartGuardTimer = window.setTimeout(() => {
+            ingressMicRestartGuardTimer = null;
+            ingressMicRestartInProgress = false;
+          }, 8_000);
+        }, 350);
       };
       scheduleMicrophoneRecovery = () => {
         if (microphoneRecoveryTimer !== null || runController.signal.aborted || clientRef.current !== client) return;

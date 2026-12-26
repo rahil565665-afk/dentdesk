@@ -38,7 +38,7 @@ class VoiceDiagnosticJournal:
         "calendar_request_rejected", "websocket_disconnected", "session_finished",
         "client_runtime_error", "stt_provider_connected", "stt_provider_disconnected",
         "stt_provider_error", "tts_provider_connected", "tts_provider_disconnected",
-        "tts_provider_error",
+        "tts_provider_error", "audio_ingress_stalled", "audio_ingress_restored",
     }
 
     def __init__(self, session_id: str, *, max_events: int = 80) -> None:
@@ -151,3 +151,48 @@ class VoiceAudioIngressMetrics:
             "audio_channels": self.channels,
             "last_audio_age_ms": last_age_ms,
         }
+
+
+class AudioIngressWatchdog:
+    """Detect a stalled browser microphone stream without confusing silence with missing frames."""
+
+    def __init__(
+        self,
+        *,
+        stalled_after_ms: int = 12_000,
+        recovered_below_ms: int = 2_000,
+        repeat_after_ms: int = 20_000,
+    ) -> None:
+        self.stalled_after_ms = max(1_000, int(stalled_after_ms))
+        self.recovered_below_ms = max(0, min(int(recovered_below_ms), self.stalled_after_ms - 1))
+        self.repeat_after_ms = max(1_000, int(repeat_after_ms))
+        self._active = False
+        self._last_notification_at_ms: int | None = None
+
+    def update(self, audio_age_ms: int | None, *, now_ms: int) -> str | None:
+        """Return 'stalled' or 'restored' only when the ingress state changes or needs a retry."""
+        if not isinstance(now_ms, int) or isinstance(now_ms, bool) or now_ms < 0:
+            raise ValueError("now_ms must be a non-negative integer")
+        valid_age = (
+            isinstance(audio_age_ms, int)
+            and not isinstance(audio_age_ms, bool)
+            and audio_age_ms >= 0
+        )
+        stale = not valid_age or audio_age_ms >= self.stalled_after_ms
+        if stale:
+            should_notify = (
+                not self._active
+                or self._last_notification_at_ms is None
+                or now_ms - self._last_notification_at_ms >= self.repeat_after_ms
+            )
+            self._active = True
+            if should_notify:
+                self._last_notification_at_ms = now_ms
+                return "stalled"
+            return None
+
+        if self._active and audio_age_ms <= self.recovered_below_ms:
+            self._active = False
+            self._last_notification_at_ms = None
+            return "restored"
+        return None

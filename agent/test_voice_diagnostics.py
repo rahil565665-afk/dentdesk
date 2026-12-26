@@ -3,7 +3,7 @@
 import unittest
 from types import SimpleNamespace
 
-from voice_diagnostics import VoiceAudioIngressMetrics, VoiceDiagnosticJournal, classify_voice_provider_error
+from voice_diagnostics import AudioIngressWatchdog, VoiceAudioIngressMetrics, VoiceDiagnosticJournal, classify_voice_provider_error
 
 
 class VoiceDiagnosticsTests(unittest.TestCase):
@@ -61,6 +61,28 @@ class VoiceDiagnosticsTests(unittest.TestCase):
             "last_audio_age_ms": None,
         })
 
+
+    def test_audio_ingress_watchdog_distinguishes_silence_from_missing_frames_and_recovers(self):
+        watchdog = AudioIngressWatchdog(
+            stalled_after_ms=12_000,
+            recovered_below_ms=2_000,
+            repeat_after_ms=20_000,
+        )
+        self.assertIsNone(watchdog.update(0, now_ms=1_000))
+        self.assertIsNone(watchdog.update(11_999, now_ms=2_000))
+        self.assertEqual(watchdog.update(12_000, now_ms=3_000), "stalled")
+        self.assertIsNone(watchdog.update(18_000, now_ms=5_000))
+        self.assertIsNone(watchdog.update(25_000, now_ms=22_999))
+        self.assertEqual(watchdog.update(32_000, now_ms=23_000), "stalled")
+        self.assertIsNone(watchdog.update(4_000, now_ms=24_000))
+        self.assertEqual(watchdog.update(1_000, now_ms=25_000), "restored")
+        self.assertIsNone(watchdog.update(0, now_ms=26_000))
+
+    def test_audio_ingress_watchdog_flags_a_track_that_never_delivers_its_first_frame(self):
+        watchdog = AudioIngressWatchdog(stalled_after_ms=12_000)
+        self.assertEqual(watchdog.update(None, now_ms=1_000), "stalled")
+        self.assertIsNone(watchdog.update(None, now_ms=2_000))
+        self.assertEqual(watchdog.update(0, now_ms=3_000), "restored")
 
     def test_diagnostic_journal_keeps_only_allowlisted_content_free_metadata(self):
         journal = VoiceDiagnosticJournal("0123456789abcdef", max_events=2)
