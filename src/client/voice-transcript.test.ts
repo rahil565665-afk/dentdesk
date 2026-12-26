@@ -44,7 +44,7 @@ test('unexpected disconnects can recover during speaking or processing but never
   assert.ok(disconnected.length > 0);
   assert.doesNotMatch(disconnected, /voicePhaseRef\.current\s*!==\s*'listening'/);
   assert.match(disconnected, /if\s*\(pendingRef\.current\)/);
-  assert.match(disconnected, /start\(\{\s*resume:\s*true\s*\}\)/);
+  assert.match(disconnected, /start\(\{\s*resume:\s*true,\s*textOnly:\s*textOnlyRef\.current\s*\}\)/);
 });
 
 test('assistant output deduplication resets at each LLM response and suppresses duplicate events', () => {
