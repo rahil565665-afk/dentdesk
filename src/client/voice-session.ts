@@ -18,6 +18,26 @@ export function getMicrophoneRecoveryDelayMs(attempt: number): number | null {
   return MICROPHONE_RECOVERY_DELAYS_MS[attempt] ?? null;
 }
 
+/**
+ * Choose a real input device to reacquire after capture stops delivering audio.
+ * First retry the current device; subsequent retries try other enumerated mics.
+ */
+export function chooseMicrophoneDeviceId(
+  devices: readonly { deviceId: string }[],
+  preferredDeviceId: string | null | undefined,
+  attempt: number,
+): string {
+  const ids = devices.map((device) => device.deviceId).filter((id): id is string => Boolean(id));
+  const preferredAvailable = Boolean(preferredDeviceId && ids.includes(preferredDeviceId));
+  if (preferredAvailable && attempt <= 1) return preferredDeviceId!;
+  const alternatives = ids.filter((id) => id !== preferredDeviceId && id !== 'default');
+  if (attempt >= 2 && alternatives.length > 0) {
+    return alternatives[(attempt - 2) % alternatives.length]!;
+  }
+  if (preferredAvailable) return preferredDeviceId!;
+  return ids[0] ?? preferredDeviceId ?? 'default';
+}
+
 export function hasVoiceHeartbeatExpired(lastAckAt: number, now: number): boolean {
   return !Number.isFinite(lastAckAt)
     || !Number.isFinite(now)
