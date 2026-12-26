@@ -430,6 +430,16 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     runAbortRef.current = runController;
     try {
       const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id, resumeSession);
+      const startupStartedAt = performance.now();
+      const logStartup = (stage: string) => {
+        console.info('[CounselDesk voice startup]', {
+          stage,
+          elapsedMs: Math.round(performance.now() - startupStartedAt),
+          at: new Date().toISOString(),
+        });
+      };
+      let firstAssistantOutputLogged = false;
+      let firstAssistantSpeechLogged = false;
 
       // Create and initialize the media manager directly from the Start gesture.
       // This opens/resumes the browser AudioContext before network awaits, avoiding
@@ -675,6 +685,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               textLength: data.text.length,
               at: new Date().toISOString(),
             });
+            if (!firstAssistantOutputLogged) {
+              firstAssistantOutputLogged = true;
+              logStartup('first-assistant-output');
+            }
             clearTurnResponseTimer();
             setError('');
             const sameSegment = segmentId === null || segmentId === outputSegmentRef.current;
@@ -704,6 +718,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           onBotStartedSpeaking: () => {
             clearTurnResponseTimer();
             setError('');
+            if (!firstAssistantSpeechLogged) {
+              firstAssistantSpeechLogged = true;
+              logStartup('first-assistant-speech');
+            }
             botSpeakingRef.current = true;
             callerInterruptingRef.current = false;
             voicePhaseRef.current = 'speaking';
@@ -835,15 +853,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       setAudioClient(client);
       voicePhaseRef.current = 'connecting';
       setStatus('connecting');
-      const startupStartedAt = performance.now();
-      const logStartup = (stage: string) => {
-        console.info('[CounselDesk voice startup]', {
-          stage,
-          elapsedMs: Math.round(performance.now() - startupStartedAt),
-          at: new Date().toISOString(),
-        });
-      };
-
       // Do not await the health warm-up or microphone permission. With both
       // media options disabled at construction, client.connect() can establish
       // the WebSocket and remote audio player first. The microphone is enabled
