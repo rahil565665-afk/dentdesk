@@ -609,7 +609,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("VoicePipelineDiagnosticsProcessor", source)
         self.assertIn("await record_voice_diagnostics(diagnostic_journal.snapshot())", session)
         self.assertIn('"VOICE_DIAGNOSTIC %s"', source)
-        self.assertIn("record_diagnostic(\"llm_context_dispatched\"", source)
+        self.assertIn('"llm_context_dispatched"', source)
+        self.assertIn("self._record_event(", source)
         self.assertNotIn('diagnostics_logger.info("Caller transcript:', source)
 
     def test_empty_speech_recognition_turn_prompts_the_caller_to_repeat_without_closing_session(self):
