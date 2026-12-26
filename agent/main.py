@@ -1584,7 +1584,7 @@ RECOVERED SESSION SAFETY (highest priority):
                     else "unavailable"
                 )
                 raw_status = data.get("status")
-                status = raw_status if raw_status in {"succeeded", "failed"} else "unknown"
+                status = raw_status if isinstance(raw_status, str) and raw_status in {"succeeded", "failed"} else "unknown"
                 step = data.get("step")
                 safe_step = step if isinstance(step, int) and not isinstance(step, bool) and 1 <= step <= 3 else 0
                 session_logger.info(
