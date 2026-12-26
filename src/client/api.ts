@@ -152,5 +152,6 @@ export const api = {
   updateIntegration: async (id: string, provider: string, values: Record<string, unknown>) => request<{ ok: boolean; provider: string; message: string }>(`/api/tenants/${encodeURIComponent(id)}/integrations`, { method: 'PUT', body: JSON.stringify({ provider, ...values }) }),
   deploymentStatus: async (id: string) => request<Record<string, unknown>>(`/api/tenants/${encodeURIComponent(id)}/deployment-status`),
   usage: async (id: string) => request<UsageSummary>(`/api/tenants/${encodeURIComponent(id)}/usage`),
+  voiceDiagnostics: async (id: string, limit = 100) => request<{ events: Array<{ id: string; event_type: string; details: Record<string, unknown>; created_at: string }> }>(`/api/tenants/${encodeURIComponent(id)}/voice-diagnostics?limit=${Math.max(1, Math.min(200, Math.trunc(limit)))}`),
   calls: async (id: string) => (await request<{ calls: any[] }>(`/api/tenants/${encodeURIComponent(id)}/calls`)).calls,
 };
