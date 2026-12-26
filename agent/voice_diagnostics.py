@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 
@@ -31,7 +32,8 @@ class VoiceDiagnosticJournal:
         "text_input_received", "text_input_queued", "text_input_rejected",
         "llm_context_dispatched", "llm_completion_timeout", "pipeline_error",
         "assistant_response_started", "assistant_response_stopped",
-        "function_calls_started", "websocket_disconnected", "session_finished",
+        "function_call_started", "function_call_stopped",
+        "websocket_disconnected", "session_finished",
     }
 
     def __init__(self, session_id: str, *, max_events: int = 80) -> None:
@@ -59,7 +61,7 @@ class VoiceDiagnosticJournal:
             return None
         event: dict[str, Any] = {
             "sessionId": self.session_id,
-            "at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
+            "at": datetime.now(timezone.utc).isoformat(),
             "stage": stage,
             "severity": severity,
         }
