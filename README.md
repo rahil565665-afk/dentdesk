@@ -122,8 +122,26 @@ The clinics' own Supabase projects and operational records are separate from tha
 
 Because there is no central registry, repeat the connection step on each browser/device that needs to access that clinic. Do not create or configure a shared Platform Supabase project.
 
-## Validation and release
+## Automated provider integration test lab
 
+Open a firm workspace and use **Provider Connections → Integration test lab**.
+
+The safe test suite uses the active firm's existing encrypted credentials server-side and performs:
+1. A read/write/read-back/cleanup probe against that firm's own Supabase workspace and audit table.
+2. A minimal Gemini text-generation request using the configured `GEMINI_TEXT_MODEL` (or the runtime default).
+3. A short synthetic Cartesia Sonic TTS request, with the resulting PCM kept only in memory.
+4. A Cartesia Ink-2 STT WebSocket test using that synthetic PCM, the same 16 kHz mono `pcm_s16le` format and the runtime's configured turn-end timeout.
+5. A read-only Cal.com availability lookup for the next seven days, in the firm's timezone and using its configured event selector.
+
+The safe suite does not create, cancel, or change calendar bookings. It records a single content-free `integration_test_run` audit event in the active firm's own Supabase project, containing only the run ID, check IDs, statuses, durations, and any cleanup-needed booking UIDs.
+
+**Run booking round-trip** is a separate, explicit action. It uses one future slot returned by Cal.com and synthetic contact details on `example.com`, creates one booking, records its metadata in the firm's `receptionist_appointments` table, cancels it immediately at Cal.com, and marks the local record cancelled. Cal.com may still send provider notifications or trigger configured webhooks. If Cal.com does not confirm cancellation, the UI reports the booking UID and the firm audit record retains it for follow-up. Only run this against a dedicated test event type/calendar.
+
+The test endpoint requires the authenticated dashboard session, same-origin request, and owner/manager role. It reads provider secrets from the active firm's encrypted integration rows; keys never go to the browser or appear in test results. Concurrent test runs for the same tenant are rejected. Provider calls use bounded timeouts, and the Cartesia audio sample and transcript are not persisted.
+
+A passing provider test checks the individual integration boundary; it does not replace a complete browser-call, microphone, tool-approval, webhook, or cross-tenant security test.
+
+## Validation and release
 CI runs TypeScript checks, Node integration tests, the Vite production build, Python dependency installation, Python compilation, Python unit tests, and an import check of the Vercel ASGI entrypoint.
 
 Before replacing the existing Production release:
