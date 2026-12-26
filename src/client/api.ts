@@ -107,7 +107,7 @@ export interface UsageSummary {
 }
 
 export interface IntegrationTestResult {
-  id: 'supabase' | 'gemini' | 'cartesia' | 'calcom' | 'booking';
+  id: 'supabase' | 'gemini' | 'cartesia' | 'cartesia_stt' | 'calcom' | 'booking';
   label: string;
   status: 'passed' | 'failed' | 'skipped';
   message: string;
