@@ -44,6 +44,19 @@ export function shouldReportUnexpectedDisconnect(intentionallyEnded: boolean, re
   return !intentionallyEnded && !requestAborted && !sessionFailed;
 }
 
+/**
+ * A fatal processor error ends the current Pipecat worker, but a fresh session
+ * can safely restore bounded text context when no approval/action is pending.
+ * Authentication failures are configuration errors and should not be retried.
+ */
+export function shouldRecoverFromFatalVoiceError(
+  fatal: boolean,
+  approvalPending: boolean,
+  code: string,
+): boolean {
+  return fatal && !approvalPending && code !== 'provider_auth_error';
+}
+
 export type VoiceErrorKind = 'model' | 'speech' | 'timeout' | 'transport' | 'other';
 
 export interface VoiceErrorDetails {
