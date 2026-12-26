@@ -22,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pipecat.adapters.llm.schemas.direct_function import tool_options
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
-from pipecat.frames.frames import LLMRunFrame, TTSSpeakFrame
+from pipecat.frames.frames import ErrorFrame, InputAudioRawFrame, LLMRunFrame, TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -46,6 +46,7 @@ if __package__:
     from .calcom import CalComClient, CalComError
     from .availability import get_open_consultation_slots
     from .scheduling import find_exact_available_slot
+    from .voice_diagnostics import VoiceAudioIngressMetrics, classify_voice_provider_error
     from .supabase_config import (
         TenantConfigError,
         reset_bridge_context,
@@ -61,6 +62,7 @@ else:
     from calcom import CalComClient, CalComError
     from availability import get_open_consultation_slots
     from scheduling import find_exact_available_slot
+    from voice_diagnostics import VoiceAudioIngressMetrics, classify_voice_provider_error
     from supabase_config import (
         TenantConfigError,
         reset_bridge_context,
@@ -93,6 +95,32 @@ class HumanResponsePacingProcessor(FrameProcessor):
         await super().process_frame(frame, direction)
         if isinstance(frame, LLMRunFrame) and direction == FrameDirection.DOWNSTREAM:
             await asyncio.sleep(HUMAN_RESPONSE_PAUSE_SECONDS)
+        await self.push_frame(frame, direction)
+
+
+class VoiceAudioIngressDiagnosticsProcessor(FrameProcessor):
+    """Observe audio counts and STT error frames without logging transcripts or PCM."""
+
+    def __init__(self, metrics: VoiceAudioIngressMetrics, session_id: str):
+        super().__init__()
+        self._metrics = metrics
+        self._session_id = session_id
+        self._logger = logging.getLogger("voice.stt")
+
+    async def process_frame(self, frame: Any, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        if direction == FrameDirection.DOWNSTREAM and isinstance(frame, InputAudioRawFrame):
+            self._metrics.record(frame)
+        elif isinstance(frame, ErrorFrame):
+            code = classify_voice_provider_error(getattr(frame, "error", ""))
+            fatal = getattr(frame, "fatal", False) is True
+            self._logger.warning(
+                "Speech pipeline error (session=%s error_code=%s fatal=%s; %s)",
+                self._session_id,
+                code,
+                fatal,
+                self._metrics.snapshot(),
+            )
         await self.push_frame(frame, direction)
 
 
@@ -651,12 +679,14 @@ async def _run_session(
     tenant_id: str,
     clinic: dict[str, Any],
     resume_requested: bool = False,
+    text_only: bool = False,
 ) -> bool:
     """Run one tenant-scoped Pipecat pipeline with preloaded firm configuration."""
     session_started_at = asyncio.get_running_loop().time()
     session_id = secrets.token_hex(8)
-    session_diagnostics = {"heartbeats": 0, "resume_messages": 0, "disconnects": 0}
+    session_diagnostics = {"heartbeats": 0, "resume_messages": 0, "disconnects": 0, "text_only": text_only}
     session_logger = logging.getLogger("voice.session")
+    stt_logger = logging.getLogger("voice.stt")
     tool_logger = logging.getLogger("voice.tools")
     credentials = clinic.get("provider_credentials", {})
     if not isinstance(credentials, dict):
@@ -689,10 +719,11 @@ async def _run_session(
         cal_error_code = exc.code
 
     session_logger.info(
-        "Voice session initialized (session=%s mode=%s resume=%s calendar_configured=%s calendar_config_error=%s calendar_tool=open_consultation_slots)",
+        "Voice session initialized (session=%s mode=%s resume=%s text_only=%s calendar_configured=%s calendar_config_error=%s calendar_tool=open_consultation_slots)",
         session_id,
         mode,
         resume_requested,
+        text_only,
         cal is not None,
         cal_error_code,
     )
@@ -1295,8 +1326,8 @@ RECOVERED SESSION SAFETY (highest priority):
     transport = FastAPIWebsocketTransport(
         websocket=websocket,
         params=FastAPIWebsocketParams(
-            audio_in_enabled=True,
-            audio_out_enabled=True,
+            audio_in_enabled=not text_only,
+            audio_out_enabled=not text_only,
             add_wav_header=False,
             serializer=ProtobufFrameSerializer(),
             allowed_origins=[_dashboard_origin()],
@@ -1308,18 +1339,118 @@ RECOVERED SESSION SAFETY (highest priority):
         user_params=_voice_user_aggregator_params(mode),
     )
     response_pacing = HumanResponsePacingProcessor()
-    pipeline = Pipeline([transport.input(), stt, user_aggregator, response_pacing, llm, tts, transport.output(), assistant_aggregator])
+    audio_ingress_metrics = VoiceAudioIngressMetrics()
+    audio_ingress = VoiceAudioIngressDiagnosticsProcessor(audio_ingress_metrics, session_id)
+    pipeline = Pipeline([transport.input(), audio_ingress, stt, user_aggregator, response_pacing, llm, tts, transport.output(), assistant_aggregator])
     worker = PipelineWorker(pipeline, params=PipelineParams(enable_metrics=False, enable_usage_metrics=False))
     rtvi = worker.rtvi
 
-    turn_diagnostics = {"turn": 0, "inferences": 0, "assistant_responses": 0}
+    turn_diagnostics = {"turn": 0, "inferences": 0, "assistant_responses": 0, "stt_updates": 0}
     turn_logger = logging.getLogger("voice.turns")
+    stt_diagnostics: dict[str, Any] = {
+        "provider": "cartesia_ink" if mode == "cartesia" else "gemini",
+        "state": "connecting",
+        "errorCode": None,
+        "lastTurnUpdateAt": 0.0,
+    }
+    session_diagnostics["client_ready"] = False
+
+    async def publish_stt_status() -> None:
+        if not session_diagnostics["client_ready"]:
+            return
+        try:
+            await worker.rtvi.send_server_message({
+                "type": "repair.stt.status",
+                "provider": stt_diagnostics["provider"],
+                "state": stt_diagnostics["state"],
+                "errorCode": stt_diagnostics["errorCode"],
+                "textOnly": text_only,
+            })
+        except (RuntimeError, OSError):
+            pass
+
+    @stt.event_handler("on_connected")
+    async def on_stt_connected(_service: Any) -> None:
+        stt_diagnostics["state"] = "connected"
+        stt_diagnostics["errorCode"] = None
+        stt_logger.info(
+            "Speech provider connected (session=%s provider=%s elapsed_ms=%d)",
+            session_id,
+            stt_diagnostics["provider"],
+            round((asyncio.get_running_loop().time() - session_started_at) * 1000),
+        )
+        await publish_stt_status()
+
+    @stt.event_handler("on_disconnected")
+    async def on_stt_disconnected(_service: Any) -> None:
+        stt_diagnostics["state"] = "reconnecting"
+        stt_logger.warning(
+            "Speech provider disconnected (session=%s provider=%s; %s)",
+            session_id,
+            stt_diagnostics["provider"],
+            audio_ingress_metrics.snapshot(),
+        )
+        await publish_stt_status()
+
+    @stt.event_handler("on_connection_error")
+    async def on_stt_connection_error(_service: Any, error: str) -> None:
+        error_code = classify_voice_provider_error(error)
+        stt_diagnostics["state"] = "reconnecting"
+        stt_diagnostics["errorCode"] = error_code
+        stt_logger.warning(
+            "Speech provider connection error (session=%s provider=%s error_code=%s; %s)",
+            session_id,
+            stt_diagnostics["provider"],
+            error_code,
+            audio_ingress_metrics.snapshot(),
+        )
+        await publish_stt_status()
+
+    if mode == "cartesia":
+        @stt.event_handler("on_turn_start")
+        async def on_stt_turn_start(_service: Any, transcript: str) -> None:
+            turn_logger.info(
+                "Speech turn started (session=%s transcript_chars=%d; %s)",
+                session_id,
+                len(transcript) if isinstance(transcript, str) else 0,
+                audio_ingress_metrics.snapshot(),
+            )
+
+        @stt.event_handler("on_turn_update")
+        async def on_stt_turn_update(_service: Any, transcript: str) -> None:
+            now = asyncio.get_running_loop().time()
+            turn_diagnostics["stt_updates"] += 1
+            if now - stt_diagnostics["lastTurnUpdateAt"] >= 1.0:
+                stt_diagnostics["lastTurnUpdateAt"] = now
+                turn_logger.info(
+                    "Speech partial transcript received (session=%s updates=%d transcript_chars=%d; %s)",
+                    session_id,
+                    turn_diagnostics["stt_updates"],
+                    len(transcript) if isinstance(transcript, str) else 0,
+                    audio_ingress_metrics.snapshot(),
+                )
+
+        @stt.event_handler("on_turn_end")
+        async def on_stt_turn_end(_service: Any, transcript: str) -> None:
+            turn_logger.info(
+                "Speech final transcript received (session=%s transcript_chars=%d updates=%d)",
+                session_id,
+                len(transcript) if isinstance(transcript, str) else 0,
+                turn_diagnostics["stt_updates"],
+            )
+            turn_diagnostics["stt_updates"] = 0
 
     @user_aggregator.event_handler("on_user_turn_started")
     async def on_user_turn_started(_aggregator: Any, _strategy: Any) -> None:
         turn_diagnostics["turn"] += 1
         turn_diagnostics["inferences"] = 0
-        turn_logger.info("Caller turn %d started", turn_diagnostics["turn"])
+        turn_logger.info(
+            "Caller turn %d started (session=%s stt_state=%s; %s)",
+            turn_diagnostics["turn"],
+            session_id,
+            stt_diagnostics["state"],
+            audio_ingress_metrics.snapshot(),
+        )
 
     @user_aggregator.event_handler("on_user_turn_inference_triggered")
     async def on_user_turn_inference_triggered(
@@ -1352,11 +1483,23 @@ RECOVERED SESSION SAFETY (highest priority):
             turn_diagnostics["turn"],
         )
         try:
-            await rtvi.send_server_message({"type": "repair.transcription.empty"})
+            await rtvi.send_server_message({
+                "type": "repair.transcription.empty",
+                "provider": stt_diagnostics["provider"],
+                "sttState": stt_diagnostics["state"],
+                **audio_ingress_metrics.snapshot(),
+            })
         except (RuntimeError, OSError):
             turn_logger.debug(
                 "Could not send empty-transcription notice because the browser disconnected"
             )
+        if not text_only:
+            # A failed/empty recognition turn must not leave the caller hearing
+            # nothing. This is a fixed, safe retry prompt; it does not trigger a
+            # second LLM turn or replay the firm's greeting.
+            await worker.queue_frames([
+                TTSSpeakFrame("I'm sorry, I didn't catch that. Could you please repeat?")
+            ])
 
     @assistant_aggregator.event_handler("on_assistant_turn_started")
     async def on_assistant_turn_started(_aggregator: Any) -> None:
@@ -1395,6 +1538,13 @@ RECOVERED SESSION SAFETY (highest priority):
                     round((asyncio.get_running_loop().time() - session_started_at) * 1000),
                     turn_diagnostics["turn"],
                     turn_diagnostics["assistant_responses"],
+                )
+            if session_diagnostics["heartbeats"] == 1 or session_diagnostics["heartbeats"] % 3 == 0:
+                session_logger.info(
+                    "Audio ingress snapshot (session=%s stt_state=%s; %s)",
+                    session_id,
+                    stt_diagnostics["state"],
+                    audio_ingress_metrics.snapshot(),
                 )
             await worker.rtvi.send_server_message({
                 "type": "repair.active.ack",
@@ -1443,6 +1593,7 @@ RECOVERED SESSION SAFETY (highest priority):
 
     @rtvi.event_handler("on_client_ready")
     async def on_client_ready(_rtvi: Any) -> None:
+        session_diagnostics["client_ready"] = True
         session_logger.info(
             "Browser client-ready received (elapsed_ms=%d; resume=%s)",
             round((asyncio.get_running_loop().time() - session_started_at) * 1000),
@@ -1467,20 +1618,29 @@ RECOVERED SESSION SAFETY (highest priority):
                 "finish_call",
             ],
         })
+        await publish_stt_status()
         if resume_requested:
             logging.getLogger("voice.session").info(
                 "RTVI client-ready received for resumed conversation; skipping opening greeting"
             )
             return
-        # Do not ask Gemini to generate an opening turn. The previous persistent
-        # developer message was serialized as a user message in every Google
-        # request, repeatedly instructing the model to greet on every turn.
-        # TTSSpeakFrame is one opening utterance; its text is committed to the
-        # assistant conversation history after it has been spoken.
+        greeting = _opening_greeting(clinic)
+        if text_only:
+            # Text test sessions still use the real LLM context and provider
+            # tools, but do not send audio frames or request a microphone.
+            context.add_message({"role": "assistant", "content": greeting})
+            await rtvi.send_server_message({
+                "type": "repair.text.mode.ready",
+                "greeting": greeting,
+            })
+            logging.getLogger("voice.session").info(
+                "Text-only receptionist session ready (session=%s)", session_id
+            )
+            return
         logging.getLogger("voice.session").info(
             "RTVI client-ready received; speaking the single opening greeting"
         )
-        await worker.queue_frames([TTSSpeakFrame(_opening_greeting(clinic))])
+        await worker.queue_frames([TTSSpeakFrame(greeting)])
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(_transport: Any, _client: Any) -> None:
@@ -1546,6 +1706,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     _active_voice_sessions += 1
     voice_mode, encrypted_connection = voice_claims
     resume_requested = websocket.query_params.get("resume") == "1"
+    text_only = websocket.query_params.get("text_only") == "1"
     tenant_cookie = f"counseldesk_tenant_{tenant_id}={encrypted_connection}"
     context_token = set_bridge_context(tenant_id, signing_secret, dashboard_origin, tenant_cookie)
     try:
@@ -1596,6 +1757,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 tenant_id,
                 clinic_result,
                 resume_requested=resume_requested,
+                text_only=text_only,
             )
         except Exception as exc:
             # Record enough to correlate a failed session without logging provider
