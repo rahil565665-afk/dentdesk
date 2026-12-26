@@ -422,6 +422,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 setError('The new voice session connected, but the previous conversation could not be restored. Start a new call to continue.');
                 voicePhaseRef.current = 'error';
                 setStatus('error');
+                if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
+                heartbeatRef.current = null;
+                if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
+                rolloverTimerRef.current = null;
                 clientRef.current = null;
                 setAudioClient(null);
                 void client.disconnect().catch(() => {});
@@ -569,10 +573,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
               endCallTimerRef.current = window.setTimeout(() => {
                 endCallTimerRef.current = null;
-                const activeClient = clientRef.current;
-                clientRef.current = null;
-                if (activeClient) void activeClient.disconnect().catch(() => {});
-                setStatus('disconnected');
+                stop();
               }, 3500);
             }
           },
@@ -610,6 +611,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               setError('The connection was restored, but the previous conversation could not be recovered. Start a new call to continue.');
               voicePhaseRef.current = 'error';
               setStatus('error');
+              if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
+              heartbeatRef.current = null;
+              if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
+              rolloverTimerRef.current = null;
               if (clientRef.current === client) clientRef.current = null;
               setAudioClient(null);
               void client.disconnect().catch(() => {});
@@ -657,10 +662,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               endCallTimerRef.current = window.setTimeout(() => {
                 if (!intentionalEnd) return;
                 endCallTimerRef.current = null;
-                const activeClient = clientRef.current;
-                clientRef.current = null;
-                if (activeClient) void activeClient.disconnect().catch(() => {});
-                setStatus('disconnected');
+                stop();
               }, 30_000);
             }
             if (message.type === 'repair.escalation.requested') {
@@ -705,7 +707,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         }
         reconnectRequestedRef.current = true;
         setError('Refreshing the voice connection before the hosting time limit; your conversation will be restored…');
-        voicePhaseRef.current = 'connecting';
+        // Keep the phase at the safe listening boundary until onDisconnected
+        // decides whether this planned rollover can be resumed.
         setStatus('connecting');
         void client.disconnect().catch(() => {});
       };
