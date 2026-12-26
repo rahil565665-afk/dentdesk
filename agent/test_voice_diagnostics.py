@@ -3,7 +3,7 @@
 import unittest
 from types import SimpleNamespace
 
-from voice_diagnostics import VoiceAudioIngressMetrics, classify_voice_provider_error
+from voice_diagnostics import VoiceAudioIngressMetrics, VoiceDiagnosticJournal, classify_voice_provider_error
 
 
 class VoiceDiagnosticsTests(unittest.TestCase):
@@ -58,6 +58,60 @@ class VoiceDiagnosticsTests(unittest.TestCase):
             "audio_channels": None,
             "last_audio_age_ms": None,
         })
+
+
+    def test_diagnostic_journal_keeps_only_allowlisted_content_free_metadata(self):
+        journal = VoiceDiagnosticJournal("0123456789abcdef", max_events=2)
+        accepted = journal.record(
+            "text_input_received",
+            severity="info",
+            code="input_received",
+            provider="gemini",
+            processor="LLMService",
+            fatal=False,
+            duration_ms=120,
+            count=1,
+            char_count=24,
+            mode="cartesia",
+            text_only=True,
+        )
+        self.assertIsNotNone(accepted)
+        self.assertEqual(accepted["sessionId"], "0123456789abcdef")
+        self.assertEqual(accepted["stage"], "text_input_received")
+        self.assertEqual(accepted["provider"], "gemini")
+        self.assertEqual(accepted["charCount"], 24)
+        self.assertNotIn("text", accepted)
+        self.assertNotIn("content", accepted)
+        self.assertIsNone(journal.record("caller transcript: please help me", char_count=100))
+        self.assertIsNone(journal.record("pipeline_error", code="raw provider error with secret"))
+        journal.record("llm_context_dispatched", count=1)
+        journal.record("assistant_response_started")
+        snapshot = journal.snapshot()
+        self.assertEqual(len(snapshot), 2)
+        self.assertEqual(snapshot[0]["stage"], "llm_context_dispatched")
+        snapshot[0]["stage"] = "mutated"
+        self.assertEqual(journal.snapshot()[0]["stage"], "llm_context_dispatched")
+
+    def test_diagnostic_journal_clamps_metadata_and_rejects_unknown_fields(self):
+        journal = VoiceDiagnosticJournal("abcdef0123456789")
+        event = journal.record(
+            "pipeline_error",
+            severity="error",
+            code="provider_timeout",
+            provider="unknown",
+            processor="GeminiLLMService",
+            fatal=True,
+            duration_ms=999999,
+            count=999999,
+            char_count=999999,
+            mode="cartesia",
+            text_only=True,
+        )
+        self.assertEqual(event["severity"], "error")
+        self.assertEqual(event["code"], "provider_timeout")
+        self.assertNotIn("durationMs", event)
+        self.assertNotIn("count", event)
+        self.assertNotIn("charCount", event)
 
 
 if __name__ == "__main__":
