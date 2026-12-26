@@ -810,6 +810,9 @@ export async function runTenantIntegrationTests(
           durationMs: item.durationMs,
         })),
         cleanupRequired,
+        cleanupBookingUids: results
+          .filter((item) => item.id === 'booking' && item.details?.bookingUid)
+          .map((item) => item.details!.bookingUid),
       },
     });
     if (marker.error) {
