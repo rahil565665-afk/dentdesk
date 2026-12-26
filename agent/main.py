@@ -647,11 +647,12 @@ async def _run_session(
         cal_error_code = exc.code
 
     session_logger.info(
-        "Voice session initialized (session=%s mode=%s resume=%s calendar_configured=%s calendar_tool=open_consultation_slots)",
+        "Voice session initialized (session=%s mode=%s resume=%s calendar_configured=%s calendar_config_error=%s calendar_tool=open_consultation_slots)",
         session_id,
         mode,
         resume_requested,
         cal is not None,
+        cal_error_code,
     )
 
     def require_cal() -> CalComClient:
@@ -1408,6 +1409,7 @@ RECOVERED SESSION SAFETY (highest priority):
             "type": "repair.session.diagnostics",
             "sessionId": session_id,
             "calendarConfigured": cal is not None,
+            "calendarConfigurationError": cal_error_code,
             "registeredTools": [
                 "open_consultation_slots",
                 "book_initial_consultation",
