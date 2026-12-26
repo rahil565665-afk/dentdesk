@@ -294,30 +294,54 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const voiceWarmupPromiseRef = useRef<Promise<void> | null>(null);
 
   async function fetchVoiceToken(signal: AbortSignal): Promise<VoiceTokenResponse> {
-    const response = await fetch(`/api/tenants/${encodeURIComponent(tenant.id)}/voice-token`, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-      signal,
-    });
-    const payload = await response.json().catch(() => null) as (VoiceTokenResponse & { error?: string; message?: string }) | null;
+    const startedAt = performance.now();
     console.info('[CounselDesk voice startup]', {
-      stage: 'voice-token-response-received',
-      status: response.status,
-      elapsedMs: Math.round(performance.now() - startedAt),
+      stage: 'voice-token-request-started',
       at: new Date().toISOString(),
     });
-    if (!response.ok) throw new Error(getVoiceAuthorizationError(response.status, payload));
-    if (!payload || typeof payload.token !== 'string' || !payload.token || !Number.isFinite(payload.expiresInSeconds)) {
-      throw new Error('The voice authorization response was invalid. Reload the dashboard and try again.');
+    const requestController = new AbortController();
+    let timedOut = false;
+    const abortFromCaller = () => requestController.abort();
+    if (signal.aborted) requestController.abort();
+    else signal.addEventListener('abort', abortFromCaller, { once: true });
+    const timeout = window.setTimeout(() => {
+      timedOut = true;
+      requestController.abort();
+    }, 8_000);
+    try {
+      const response = await fetch(\`/api/tenants/\${encodeURIComponent(tenant.id)}/voice-token\`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+        signal: requestController.signal,
+      });
+      const payload = await response.json().catch(() => null) as (VoiceTokenResponse & { error?: string; message?: string }) | null;
+      console.info('[CounselDesk voice startup]', {
+        stage: 'voice-token-response-received',
+        status: response.status,
+        elapsedMs: Math.round(performance.now() - startedAt),
+        at: new Date().toISOString(),
+      });
+      if (!response.ok) throw new Error(getVoiceAuthorizationError(response.status, payload));
+      if (!payload || typeof payload.token !== 'string' || !payload.token || !Number.isFinite(payload.expiresInSeconds)) {
+        throw new Error('The voice authorization response was invalid. Reload the dashboard and try again.');
+      }
+      const tokenData: VoiceTokenResponse = { token: payload.token, expiresInSeconds: payload.expiresInSeconds };
+      voiceTokenRef.current = {
+        token: tokenData.token,
+        expiresAt: Date.now() + Math.max(0, tokenData.expiresInSeconds) * 1000,
+      };
+      return tokenData;
+    } catch (cause) {
+      if (timedOut) {
+        throw new Error('Voice authorization took longer than 8 seconds. Check the dashboard connection and retry.');
+      }
+      throw cause;
+    } finally {
+      window.clearTimeout(timeout);
+      signal.removeEventListener('abort', abortFromCaller);
     }
-    const tokenData: VoiceTokenResponse = { token: payload.token, expiresInSeconds: payload.expiresInSeconds };
-    voiceTokenRef.current = {
-      token: tokenData.token,
-      expiresAt: Date.now() + Math.max(0, tokenData.expiresInSeconds) * 1000,
-    };
-    return tokenData;
   }
 
   function getVoiceToken(signal: AbortSignal): Promise<VoiceTokenResponse> {
@@ -893,6 +917,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               if (textSmokeRef.current.running && textSmokeRef.current.toolSeen) {
                 textSmokeRef.current.postToolResponseStarted = true;
               }
+              appendTranscript({ role: 'assistant', text: '' });
               voicePhaseRef.current = 'processing';
               setStatus('processing');
             }
@@ -918,6 +943,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onBotLlmStopped: () => {
             if (!selectedTextOnly) return;
+            setTranscript((rows) => {
+              const last = rows[rows.length - 1];
+              return last?.role === 'assistant' && !last.text.trim() ? rows.slice(0, -1) : rows;
+            });
             if (textSmokeRef.current.running) {
               const smoke = textSmokeRef.current;
               if (!smoke.toolRequired || (smoke.toolSeen && smoke.postToolResponseStarted)) {
