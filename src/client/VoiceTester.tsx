@@ -1028,11 +1028,11 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               return [...rows, { role: 'assistant', text }];
             });
           },
-          onLLMFunctionCallStarted: (data) => {
+          onLLMFunctionCallInProgress: (data) => {
             if (clientRef.current !== client || typeof data.tool_call_id !== 'string') return;
             pendingFunctionCallIdsRef.current.add(data.tool_call_id);
             console.info('[CounselDesk text smoke]', {
-              event: 'llm-function-call-started',
+              event: 'llm-function-call-in-progress',
               sessionId: voiceSessionIdRef.current ?? 'unavailable',
               pendingFunctionCalls: pendingFunctionCallIdsRef.current.size,
               at: new Date().toISOString(),
