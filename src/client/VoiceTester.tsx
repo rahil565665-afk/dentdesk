@@ -535,6 +535,16 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     // echo can arrive after the assistant response, so the UI must not depend
     // on that asynchronous echo for transcript ordering.
     appendTranscript({ role: "user", text: textSmokePrompts[nextStep] });
+    client.sendClientMessage("repair.text.smoke.step.started", {
+      step: nextStep + 1,
+      label: stepLabel,
+    });
+    console.info("[CounselDesk text smoke]", {
+      event: "step-sent",
+      sessionId: voiceSessionIdRef.current ?? "unavailable",
+      step: nextStep + 1,
+      at: new Date().toISOString(),
+    });
     void client.sendText(textSmokePrompts[nextStep], {
       run_immediately: true,
       audio_response: false,
@@ -1199,6 +1209,20 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               });
             }
             if (message.type === 'repair.tool.diagnostic') {
+              if (selectedTextOnly && message.toolName === 'open_consultation_slots') {
+                client.sendClientMessage("repair.tool.diagnostic.ack", {
+                  toolCallId: typeof message.toolCallId === 'string' ? message.toolCallId : 'unavailable',
+                  status: message.status === 'succeeded' ? 'succeeded' : 'failed',
+                  step: textSmokeRef.current.running ? textSmokeRef.current.step + 1 : 0,
+                });
+                console.info("[CounselDesk text smoke]", {
+                  event: "calendar-diagnostic-received",
+                  sessionId: typeof message.sessionId === 'string' ? message.sessionId : 'unavailable',
+                  step: textSmokeRef.current.running ? textSmokeRef.current.step + 1 : 0,
+                  status: message.status === 'succeeded' ? 'succeeded' : 'failed',
+                  at: new Date().toISOString(),
+                });
+              }
               if (selectedTextOnly && textSmokeRef.current.running && textSmokeRef.current.toolRequired) {
                 const smoke = textSmokeRef.current;
                 const status = typeof message.status === 'string' ? message.status : 'unknown';

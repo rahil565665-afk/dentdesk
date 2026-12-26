@@ -718,12 +718,14 @@ async def _run_session(
         cal_error = str(exc)
         cal_error_code = exc.code
 
+    zone_name = clinic.get("timezone") or "America/New_York"
     session_logger.info(
-        "Voice session initialized (session=%s mode=%s resume=%s text_only=%s calendar_configured=%s calendar_config_error=%s calendar_tool=open_consultation_slots)",
+        "Voice session initialized (session=%s mode=%s resume=%s text_only=%s time_zone=%s calendar_configured=%s calendar_config_error=%s calendar_tool=open_consultation_slots)",
         session_id,
         mode,
         resume_requested,
         text_only,
+        zone_name,
         cal is not None,
         cal_error_code,
     )
@@ -741,7 +743,6 @@ async def _run_session(
         *,
         booking_uid_to_reschedule: str | None = None,
     ) -> tuple[datetime, datetime] | None:
-        zone_name = clinic.get("timezone") or "America/New_York"
         try:
             zone = ZoneInfo(zone_name)
         except ZoneInfoNotFoundError as exc:
@@ -801,6 +802,12 @@ async def _run_session(
                     diagnostic[key] = value
         try:
             await worker.rtvi.send_server_message(diagnostic)
+            tool_logger.info(
+                "Calendar tool diagnostic sent (session=%s tool_call_id=%s status=%s)",
+                session_id,
+                tool_call_id,
+                status,
+            )
         except (RuntimeError, OSError):
             tool_logger.debug(
                 "Calendar tool diagnostic could not be sent (session=%s tool_call_id=%s)",
@@ -819,7 +826,6 @@ async def _run_session(
             else "unavailable"
         )
         arguments = params.arguments if isinstance(params.arguments, dict) else {}
-        zone_name = clinic.get("timezone") or "America/New_York"
         tool_logger.info(
             "Calendar tool started (session=%s tool=open_consultation_slots tool_call_id=%s caller_turn=%d)",
             session_id,
@@ -1554,6 +1560,41 @@ RECOVERED SESSION SAFETY (highest priority):
     async def on_client_message(processor: Any, message: Any) -> None:
         nonlocal call_log_id
         data = message.data if isinstance(message.data, dict) else {}
+        if message.type == "repair.text.smoke.step.started":
+            if text_only:
+                step = data.get("step")
+                label = data.get("label")
+                if isinstance(step, int) and not isinstance(step, bool) and 1 <= step <= 3:
+                    safe_label = label if isinstance(label, str) and label in {
+                        "direct booking intent", "next-week calendar lookup", "repeat calendar lookup"
+                    } else "unknown"
+                    session_logger.info(
+                        "Browser text smoke step started (session=%s step=%d label=%s)",
+                        session_id,
+                        step,
+                        safe_label,
+                    )
+            return
+        if message.type == "repair.tool.diagnostic.ack":
+            if text_only:
+                raw_tool_call_id = data.get("toolCallId")
+                tool_call_id = (
+                    raw_tool_call_id
+                    if isinstance(raw_tool_call_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", raw_tool_call_id)
+                    else "unavailable"
+                )
+                raw_status = data.get("status")
+                status = raw_status if isinstance(raw_status, str) and raw_status in {"succeeded", "failed"} else "unknown"
+                step = data.get("step")
+                safe_step = step if isinstance(step, int) and not isinstance(step, bool) and 1 <= step <= 3 else 0
+                session_logger.info(
+                    "Browser acknowledged calendar tool diagnostic (session=%s tool_call_id=%s status=%s smoke_step=%d)",
+                    session_id,
+                    tool_call_id,
+                    status,
+                    safe_step,
+                )
+            return
         if message.type == "repair.active.heartbeat":
             session_diagnostics["heartbeats"] += 1
             sequence = data.get("sequence")

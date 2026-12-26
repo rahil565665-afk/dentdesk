@@ -251,6 +251,18 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('session_diagnostics["heartbeats"] % 3', handler)
         self.assertNotIn("_message_text", handler)
 
+    def test_text_smoke_steps_and_calendar_diagnostics_are_correlated_to_one_session(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        handler = source.split('@rtvi.event_handler("on_client_message")', 1)[1].split(
+            "\n\n    runner = WorkerRunner", 1
+        )[0]
+        self.assertIn('"repair.text.smoke.step.started"', handler)
+        self.assertIn('"Browser text smoke step started (session=%s step=%d label=%s)"', handler)
+        self.assertIn('"repair.tool.diagnostic.ack"', handler)
+        self.assertIn('"Browser acknowledged calendar tool diagnostic (session=%s tool_call_id=%s status=%s smoke_step=%d)"', handler)
+        self.assertIn('"Calendar tool diagnostic sent (session=%s tool_call_id=%s status=%s)"', source)
+        self.assertIn("time_zone=%s calendar_configured=%s", source)
+
     def test_bridge_uses_vercel_automation_bypass_header_when_configured(self):
         with patch.dict(os.environ, {"VERCEL_AUTOMATION_BYPASS_SECRET": "b" * 32}):
             headers = _bridge_headers(
