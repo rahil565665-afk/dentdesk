@@ -15,15 +15,15 @@ export function buildVoiceResumeMessages(
     .filter((item) => (item.role === 'assistant' || item.role === 'user') && typeof item.text === 'string' && item.text.trim())
     .slice(-24);
   let remaining = 24_000;
-  const selected: VoiceResumeMessage[] = [];
-  for (const item of candidates) {
+  const newestFirst: VoiceResumeMessage[] = [];
+  for (const item of candidates.reverse()) {
     if (remaining <= 0) break;
     const text = item.text.trim().slice(0, Math.min(3_000, remaining));
     if (!text) continue;
-    selected.push({ role: item.role as 'assistant' | 'user', content: text });
+    newestFirst.push({ role: item.role as 'assistant' | 'user', content: text });
     remaining -= text.length;
   }
-  return selected;
+  return newestFirst.reverse();
 }
 
 /** Convert provider errors to safe, actionable text without exposing raw payloads. */
