@@ -17,8 +17,8 @@ const transcriptCache = new Map<string, Transcript[]>();
 
 const TURN_RESPONSE_TIMEOUT_MS = 75_000;
 const VOICE_CONNECTION_ROLLOVER_MS = 240_000;
-const HEARTBEAT_INTERVAL_MS = 20_000;
-const HEARTBEAT_TIMEOUT_MS = 70_000;
+const HEARTBEAT_INTERVAL_MS = 15_000;
+const HEARTBEAT_TIMEOUT_MS = 45_000;
 const MAX_AUTOMATIC_RECOVERIES = 2;
 
 function BotAudioOutput({
@@ -230,6 +230,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const reconnectRequestedRef = useRef(false);
   const recoveryAttemptsRef = useRef(0);
   const lastHeartbeatAckRef = useRef(0);
+  const heartbeatSequenceRef = useRef(0);
   const pendingRef = useRef<Pending | null>(pending);
   const callLogIdRef = useRef<string | null>(null);
   const voicePhaseRef = useRef<VoiceStatus>('idle');
@@ -240,6 +241,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   pendingRef.current = pending;
   const runAbortRef = useRef<AbortController | null>(null);
   const startingRef = useRef(false);
+  const startGenerationRef = useRef(0);
   const transcriptRef = useRef<HTMLDivElement | null>(null);
   const userDraftRef = useRef(false);
   const lastUserEventRef = useRef<{ text: string; final: boolean; timestamp: string; receivedAt: number } | null>(null);
@@ -378,6 +380,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
 
   async function start(options: { resume?: boolean } = {}) {
     if (startingRef.current || clientRef.current) return;
+    const runId = ++startGenerationRef.current;
     const resumeMessages = options.resume
       ? buildVoiceResumeMessages(
         userDraftRef.current && conversationRef.current[conversationRef.current.length - 1]?.role === 'user'
@@ -499,8 +502,16 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             clearTurnResponseTimer();
             const shouldRecover = reconnectRequestedRef.current
               || shouldReportUnexpectedDisconnect(wasIntentionalEnd, runController.signal.aborted, sessionFailed);
+            const canRecover = shouldRecover && !runController.signal.aborted && !sessionFailed;
             reconnectRequestedRef.current = false;
-            if (shouldRecover && !runController.signal.aborted && !sessionFailed) {
+            if (canRecover) {
+              // A transport disconnect is definitive: abandon the previous start/connect
+              // promise so it cannot hold the start lock during a long WebSocket close.
+              // The generation guard below prevents its eventual finally block from
+              // clearing the lock belonging to the replacement session.
+              runController.abort();
+              if (runAbortRef.current === runController) runAbortRef.current = null;
+              if (startGenerationRef.current === runId) startingRef.current = false;
               // Recover from drops during listening, caller processing, or assistant
               // speech. The resumed session restores bounded text context only.
               // A pending approval is deliberately a hard stop: never replay it.
@@ -577,13 +588,22 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onError: (message) => {
             const failure = getVoiceErrorDetails(message);
+            // Do not log the raw provider payload: it may contain caller text,
+            // contact details, signed URLs, or credentials.
+            console.warn('[CounselDesk voice transport]', {
+              event: 'rtvi-error',
+              kind: failure.kind,
+              fatal: failure.fatal,
+              transportLikeMessage: failure.retryable,
+              at: new Date().toISOString(),
+            });
             setError(failure.message);
             clearTurnResponseTimer();
             if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
             endCallTimerRef.current = null;
-            if (failure.retryable && pendingRef.current) {
+            if (failure.fatal && pendingRef.current) {
               sessionFailed = true;
-              setError('The connection was interrupted during an approval. No pending action was submitted by reconnecting; review the firm activity before starting a new call.');
+              setError('The connection failed while caller approval was pending. No action was replayed; review the firm activity before starting another call.');
               voicePhaseRef.current = 'error';
               setStatus('error');
               setPending(null);
@@ -596,12 +616,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               resumeAckTimerRef.current = null;
               if (clientRef.current === client) clientRef.current = null;
               setAudioClient(null);
-              void client.disconnect().catch(() => {});
-            } else if (failure.retryable) {
-              reconnectRequestedRef.current = true;
-              setStatus('connecting');
-              if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
-              heartbeatRef.current = null;
               void client.disconnect().catch(() => {});
             } else if (failure.fatal) {
               sessionFailed = true;
@@ -609,17 +623,19 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               pendingRef.current = null;
               if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
               heartbeatRef.current = null;
-              voicePhaseRef.current = 'error';
-              setStatus('error');
               if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
               rolloverTimerRef.current = null;
               if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
               resumeAckTimerRef.current = null;
+              voicePhaseRef.current = 'error';
+              setStatus('error');
               if (clientRef.current === client) clientRef.current = null;
               setAudioClient(null);
-              void client?.disconnect().catch(() => {});
+              void client.disconnect().catch(() => {});
             } else {
-              // A provider/LLM turn failure does not by itself end the WebSocket.
+              // Provider/network errors with fatal=false do not prove the browser
+              // WebSocket is dead. Keep microphone, audio and heartbeat alive.
+              // Only onDisconnected (or the heartbeat watchdog) starts recovery.
               const ready = microphoneReadyRef.current;
               voicePhaseRef.current = ready ? 'listening' : 'connecting';
               setStatus(ready ? 'listening' : 'connecting');
@@ -773,6 +789,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             };
             if (message.type === 'repair.active.ack') {
               lastHeartbeatAckRef.current = Date.now();
+              const sequence = typeof message.sequence === 'number' ? message.sequence : null;
+              console.debug('[CounselDesk voice transport]', {
+                event: 'heartbeat-acknowledged',
+                sequence,
+                at: new Date().toISOString(),
+              });
             }
             if (message.type === 'repair.call.log' && typeof message.callLogId === 'string'
               && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(message.callLogId)) {
@@ -930,7 +952,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             return;
           }
           try {
-            client.sendClientMessage('repair.active.heartbeat', { at: Date.now() });
+            const sequence = ++heartbeatSequenceRef.current;
+            client.sendClientMessage('repair.active.heartbeat', { at: Date.now(), sequence });
+            console.debug('[CounselDesk voice transport]', {
+              event: 'heartbeat-sent',
+              sequence,
+              at: new Date().toISOString(),
+            });
           } catch {
             reconnectRequestedRef.current = true;
             setStatus('connecting');
@@ -957,12 +985,16 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         if (client) await client.disconnect().catch(() => {});
       }
     } finally {
-      if (runAbortRef.current === runController) runAbortRef.current = null;
-      startingRef.current = false;
+      if (startGenerationRef.current === runId) {
+        if (runAbortRef.current === runController) runAbortRef.current = null;
+        startingRef.current = false;
+      }
     }
   }
 
   function stop() {
+    startGenerationRef.current += 1;
+    startingRef.current = false;
     runAbortRef.current?.abort();
     runAbortRef.current = null;
     if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
