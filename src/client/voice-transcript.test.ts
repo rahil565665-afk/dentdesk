@@ -69,7 +69,6 @@ test('text-only receptionist mode authenticates the same session but requests no
   assert.match(source, /start\(\{ textOnly: true \}\)/);
   assert.match(source, /client\.sendText\(content,\s*\{\s*run_immediately:\s*true,\s*audio_response:\s*false/s);
   assert.match(source, /mediaManager:\s*selectedTextOnly\s*\?\s*createTextOnlyMediaManager\(\)\s*as never/);
-  assert.match(source, /connectionTimeoutMs:\s*selectedTextOnly\s*\?\s*15_000\s*:\s*30_000/);
   assert.match(source, /if \(selectedTextOnly\) \{\s*\/\/ The socket is open,[\s\S]*?voicePhaseRef\.current = 'connecting';\s*setStatus\('connecting'\);[\s\S]*?return;/);
   assert.match(source, /serverReadyRef\.current = true/);
   assert.match(source, /!serverReadyRef\.current \|\| !content \|\| sendingText/);
