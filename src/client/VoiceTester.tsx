@@ -309,7 +309,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       requestController.abort();
     }, 8_000);
     try {
-      const response = await fetch(\`/api/tenants/\${encodeURIComponent(tenant.id)}/voice-token\`, {
+      const response = await fetch(`/api/tenants/${encodeURIComponent(tenant.id)}/voice-token`, {
         method: 'POST',
         credentials: 'same-origin',
         headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
