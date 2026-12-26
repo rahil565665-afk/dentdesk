@@ -77,7 +77,7 @@ The LLM tool is named `open_consultation_slots`. It is the only source of live a
 The Cal.com request is bounded by a **9-second** provider deadline and the Pipecat tool handler has a **12-second** deadline as a final guard. The tool returns structured outcomes:
 
 - `ok=true`: the connected provider returned no records for the requested range, or real slots were parsed and matched against firm working hours.
-- `ok=false`: availability could not be verified. This includes malformed slot records and cases where Cal.com reports openings but none can be reconciled with the firm's configured hours. A stable `errorCode` distinguishes not-configured, authentication, network, timeout, rate-limit, invalid-response, slot-schema mismatch, working-hours mismatch, and internal failures.
+- `ok=false`: availability could not be verified. This includes malformed slot records and cases where Cal.com reports openings but none can be reconciled with the firm's configured hours. A stable `errorCode` distinguishes not-configured, authentication, network, timeout, rate-limit, invalid-response, slot-schema mismatch, working-hours mismatch, stale/range mismatch, and internal failures.
 
 An empty `availability` array is not a provider error. A failed check must never be described as proof that no appointments are available, and the assistant must offer staff follow-up rather than inventing times. Booking, rescheduling, and cancellation still require explicit browser approval and are not replayed during reconnect.
 
