@@ -162,7 +162,7 @@ test('booking round-trip records synthetic attendee then cancels Cal.com and mar
   assert.equal(createCall?.body?.eventTypeId, 123);
   const attendee = createCall?.body?.attendee as Record<string, unknown>;
   assert.equal(attendee?.phoneNumber, '+14155550123');
-  assert.match(String(attendee?.email), /^counseldesk-integration-[0-9a-f-]+@example\\.com$/);
+  assert.match(String(attendee?.email), /^counseldesk-integration-[0-9a-f-]+@example\.com$/);
   assert.ok(cancelCall);
   assert.equal(persisted.length, 1);
   assert.equal(persisted[0]?.bookingUid, 'synthetic-test-booking-123');
