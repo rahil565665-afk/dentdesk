@@ -79,19 +79,28 @@ class ScriptedLegalIntakeCall:
         if self.state == "booking_intent":
             if any(word in lowered for word in ("book", "appointment", "consultation")):
                 self.state = "identity"
-                return "I'd be glad to help schedule a consultation. What is your full name and email address?"
+                return "I'd be glad to help schedule a consultation. What is your full name?"
             return "Are you calling to schedule a consultation or discuss an existing matter?"
 
         if self.state == "identity":
             email_match = re.search(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", text, re.I)
-            if not email_match:
-                return "Please provide your full name and email address."
-            self.contact["email"] = email_match.group(0).lower()
             self.contact["name"] = re.sub(
                 r"(?i)\bmy email is\b.*$",
                 "",
-                text[: email_match.start()],
+                text[: email_match.start()] if email_match else text,
             ).strip(" ,.;") or "Test Caller"
+            if email_match:
+                self.contact["email"] = email_match.group(0).lower()
+                self.state = "phone"
+                return "Thank you. What is a safe callback phone number where we can reach you?"
+            self.state = "email"
+            return "What email address should the firm use to contact you?"
+
+        if self.state == "email":
+            email_match = re.search(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", text, re.I)
+            if not email_match:
+                return "Please provide a valid email address."
+            self.contact["email"] = email_match.group(0).lower()
             self.state = "phone"
             return "Thank you. What is a safe callback phone number where we can reach you?"
 
