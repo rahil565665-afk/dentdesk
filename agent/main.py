@@ -16,6 +16,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import jwt
+from loguru import logger as pipecat_logger
 from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
@@ -189,6 +190,11 @@ def _google_llm_settings(system_instruction: str) -> tuple[str, GoogleLLMService
 
 APP = FastAPI(title="CounselDesk Legal Intake Assistant", docs_url=None, redoc_url=None)
 logging.getLogger("uvicorn.access").disabled = True
+# Pipecat/Loguru DEBUG records include LLM history, synthesized text and serialized
+# RTVI frames. Those records can contain caller names, phone numbers, email addresses,
+# matter details and bearer material. Keep the deliberately redacted voice.* standard
+# logging below, but remove Loguru's default sinks before any session is constructed.
+pipecat_logger.remove()
 _active_voice_sessions = 0
 _MAX_VOICE_SESSIONS_PER_INSTANCE = 8
 
@@ -1173,10 +1179,14 @@ RECOVERED SESSION SAFETY (highest priority):
         data = message.data if isinstance(message.data, dict) else {}
         if message.type == "repair.active.heartbeat":
             session_diagnostics["heartbeats"] += 1
+            sequence = data.get("sequence")
+            if isinstance(sequence, bool) or not isinstance(sequence, int) or sequence < 0:
+                sequence = None
             if session_diagnostics["heartbeats"] == 1 or session_diagnostics["heartbeats"] % 3 == 0:
                 session_logger.info(
-                    "Browser voice heartbeat %d received (elapsed_ms=%d, caller_turn=%d, assistant_responses=%d)",
+                    "Browser voice heartbeat %d received (sequence=%s, elapsed_ms=%d, caller_turn=%d, assistant_responses=%d)",
                     session_diagnostics["heartbeats"],
+                    sequence,
                     round((asyncio.get_running_loop().time() - session_started_at) * 1000),
                     turn_diagnostics["turn"],
                     turn_diagnostics["assistant_responses"],
@@ -1184,6 +1194,7 @@ RECOVERED SESSION SAFETY (highest priority):
             await worker.rtvi.send_server_message({
                 "type": "repair.active.ack",
                 "at": data.get("at"),
+                "sequence": sequence,
             })
             return
         if message.type == "repair.session.resume":

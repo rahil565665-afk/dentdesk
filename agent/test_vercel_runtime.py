@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import jwt
+from loguru import logger as pipecat_logger
 
 from main import (
     APP, ApprovalGate, HUMAN_RESPONSE_PAUSE_SECONDS, _booking_status, _finish_call_is_authorized,
@@ -131,6 +132,14 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         ]), 0)
         self.assertEqual(context.messages, [])
 
+    def test_verbose_pipecat_loguru_sinks_are_removed_to_protect_caller_intake_data(self):
+        # Pipecat's default Loguru sink serializes raw LLM history, TTS text and
+        # protobuf messages. Only the app's explicit, content-free voice.* logs
+        # are permitted in the hosted runtime.
+        self.assertEqual(len(pipecat_logger._core.handlers), 0)
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        self.assertIn("pipecat_logger.remove()", source)
+
     def test_server_handles_heartbeat_and_resume_messages_without_replaying_greeting(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
         handler = source.split('@rtvi.event_handler("on_client_message")', 1)[1].split(
@@ -142,6 +151,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         endpoint = source.split("async def websocket_endpoint(", 1)[1]
         self.assertIn('"repair.active.heartbeat"', handler)
         self.assertIn('"repair.active.ack"', handler)
+        self.assertIn('"sequence": sequence', handler)
         self.assertIn('"repair.session.resume"', handler)
         self.assertIn('"repair.session.resumed"', handler)
         self.assertIn('if resume_requested:', ready)

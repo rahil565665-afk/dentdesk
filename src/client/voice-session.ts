@@ -3,7 +3,15 @@ export function shouldReportUnexpectedDisconnect(intentionallyEnded: boolean, re
   return !intentionallyEnded && !requestAborted && !sessionFailed;
 }
 
-export interface VoiceErrorDetails { message: string; fatal: boolean; retryable: boolean; }
+export type VoiceErrorKind = 'model' | 'speech' | 'timeout' | 'transport' | 'other';
+
+export interface VoiceErrorDetails {
+  message: string;
+  fatal: boolean;
+  /** A message-text heuristic for diagnostics only; it must never tear down a live socket. */
+  retryable: boolean;
+  kind: VoiceErrorKind;
+}
 
 export interface VoiceResumeMessage { role: 'assistant' | 'user'; content: string; }
 
@@ -37,17 +45,26 @@ export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
       : typeof message.message === 'string' ? message.message : '';
   const normalized = rawError.toLowerCase();
   const retryable = /websocket|transport|network|econnreset|econnaborted|socket hang up|connection (?:closed|lost|reset|failed)|failed to connect/.test(normalized);
-  let description = 'A voice-service error occurred. You can keep the session open and try speaking again.';
-  if (/llm completion timeout|gemini|google.*(model|llm|generation)|model.*(timeout|unavailable)/.test(normalized)) {
-    description = 'The assistant model did not respond in time. Please try again. If this repeats, check the firm’s Gemini connection and provider availability.';
-  } else if (/cartesia|text.to.speech|tts|speech output/.test(normalized)) {
-    description = 'The speech provider could not connect. Check the firm’s Cartesia connection and provider availability, then try again.';
-  } else if (/timeout|timed out|deadline exceeded/.test(normalized)) {
-    description = 'The assistant took too long to respond. Please try again.';
-  } else if (/websocket|transport|connection|network/.test(normalized)) {
-    description = 'The voice connection encountered a network problem. Please try again.';
+  const kind: VoiceErrorKind = /llm completion timeout|gemini|google.*(model|llm|generation)|model.*(timeout|unavailable)/.test(normalized)
+    ? 'model'
+    : /cartesia|text.to.speech|tts|speech output/.test(normalized)
+      ? 'speech'
+      : /timeout|timed out|deadline exceeded/.test(normalized)
+        ? 'timeout'
+        : retryable ? 'transport' : 'other';
+  let description = 'A voice-service error occurred. The live call will remain open while the service recovers.';
+  if (kind === 'model') {
+    description = 'The assistant model did not respond in time. The live call is still open; please wait or try speaking again. If this repeats, check the firm’s Gemini connection and provider availability.';
+  } else if (kind === 'speech') {
+    description = 'The speech provider reported a temporary problem. The live call is still open; check the firm’s Cartesia connection if speech does not resume.';
+  } else if (kind === 'timeout') {
+    description = 'The assistant took too long to respond. The live call is still open; please wait or try again.';
+  } else if (kind === 'transport') {
+    description = 'A voice service reported a temporary network issue. The active browser call is being kept open; it will reconnect automatically if the WebSocket actually drops.';
   }
-  return { message: description, fatal: data.fatal === true || retryable, retryable };
+  const fatal = data.fatal === true;
+  if (fatal) description = 'The voice runtime reported a fatal session error. This test call cannot continue; start a new call after checking the firm’s voice connections.';
+  return { message: description, fatal, retryable, kind };
 }
 
 /** Preserve safe API failure details instead of replacing every token error with one generic message. */
