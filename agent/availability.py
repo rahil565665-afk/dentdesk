@@ -46,9 +46,10 @@ async def get_open_consultation_slots(
             "Cal.com returned an unsupported availability response",
             code="calendar_invalid_response",
         )
+    raw_slots = provider_data
 
     allowed_slots, metrics = filter_slots_to_working_hours_detailed(
-        provider_data,
+        raw_slots,
         time_zone=time_zone,
         working_hours=working_hours,
         requested_start=start,
