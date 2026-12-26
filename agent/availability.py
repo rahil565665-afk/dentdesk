@@ -56,21 +56,31 @@ async def get_open_consultation_slots(
         now=now,
     )
 
-    if metrics["provider_slot_count"] > 0 and metrics["parsed_slot_count"] == 0:
-        return {
-            "ok": False,
-            "errorCode": "calendar_slot_schema_mismatch",
-            "message": "Cal.com returned slot records, but their start/end fields did not match the supported range response. Availability could not be verified.",
-        }, metrics
-    if (
-        metrics["parsed_slot_count"] > 0
-        and not allowed_slots
-        and metrics["rejected_working_hours_count"] == metrics["parsed_slot_count"]
+    if raw_slots and (
+        metrics["invalid_date_bucket_count"] > 0
+        or metrics["non_array_bucket_count"] > 0
+        or metrics["provider_slot_count"] > metrics["parsed_slot_count"]
     ):
         return {
             "ok": False,
-            "errorCode": "calendar_working_hours_mismatch",
-            "message": "Cal.com returned available times, but none matched the firm's configured consultation hours. A staff member must verify the schedule.",
+            "errorCode": "calendar_slot_schema_mismatch",
+            "message": "Cal.com returned data that did not match the expected date-keyed range response. Availability could not be verified.",
+        }, metrics
+
+    if metrics["provider_slot_count"] > 0 and not allowed_slots:
+        if metrics["rejected_working_hours_count"] == metrics["parsed_slot_count"]:
+            error_code = "calendar_working_hours_mismatch"
+            message = "Cal.com returned available times, but none matched the firm's configured consultation hours. A staff member must verify the schedule."
+        elif metrics["rejected_past_count"] == metrics["parsed_slot_count"]:
+            error_code = "calendar_stale_slots"
+            message = "Cal.com returned only past appointment times. Availability could not be verified; a staff member must confirm the schedule."
+        else:
+            error_code = "calendar_range_mismatch"
+            message = "Cal.com returned appointment times outside the requested date range. Availability could not be verified."
+        return {
+            "ok": False,
+            "errorCode": error_code,
+            "message": message,
         }, metrics
 
     zone = ZoneInfo(time_zone)
