@@ -1531,6 +1531,18 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 setError("Voice runtime diagnostic: " + code + " (" + stage + ").");
               }
             }
+            if (message.type === 'repair.tts.failover') {
+              const provider = typeof message.provider === 'string' ? message.provider : 'backup';
+              const note = 'Speech output switched to a backup voice after the primary provider stopped returning audio. The call is still active.';
+              appendTranscript({ role: 'system', text: note });
+              setError('');
+              console.warn('[CounselDesk voice TTS]', {
+                event: 'speech-provider-failover',
+                provider,
+                reason: typeof message.reason === 'string' ? message.reason : 'provider_error',
+                at: new Date().toISOString(),
+              });
+            }
             if (message.type === 'repair.audio.ingress.stalled') {
               if (!selectedTextOnly) {
                 console.warn('[CounselDesk voice devices]', {
