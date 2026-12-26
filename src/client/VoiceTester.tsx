@@ -555,7 +555,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   }
 
   function runTextSmokeTest() {
-    if (!textOnlyRef.current || !serverReadyRef.current || !clientRef.current || textSmokeRef.current.running) return;
+    if (!textOnlyRef.current || !serverReadyRef.current || !clientRef.current || textSmokeRef.current.running || pendingFunctionCallIdsRef.current.size > 0) return;
     textSmokeRef.current = {
       running: true,
       step: -1,
@@ -574,7 +574,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   async function sendTextMessage() {
     const client = clientRef.current;
     const content = textDraft.trim();
-    if (!client || !textOnlyRef.current || !serverReadyRef.current || !content || sendingText) return;
+    if (!client || !textOnlyRef.current || !serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0 || !content || sendingText) return;
     setSendingText(true);
     setTextDraft("");
     setError("");
@@ -1082,7 +1082,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               } else {
                 advanceTextSmoke();
               }
-            } else if (!sessionFailed && voicePhaseRef.current !== 'error') {
+            } else if (pendingFunctionCallIdsRef.current.size === 0 && !sessionFailed && voicePhaseRef.current !== 'error') {
               voicePhaseRef.current = 'listening';
               setStatus('listening');
             }
@@ -1708,13 +1708,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               }
             }}
             placeholder="Type what a caller would say…"
-            disabled={!serverReadyRef.current || sendingText || textSmokeRunning}
+            disabled={!serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0 || sendingText || textSmokeRunning}
           />
           <div className="voice-controls">
-            <button className="button primary" onClick={() => void sendTextMessage()} disabled={!serverReadyRef.current || !textDraft.trim() || sendingText || textSmokeRunning}>
+            <button className="button primary" onClick={() => void sendTextMessage()} disabled={!serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0 || !textDraft.trim() || sendingText || textSmokeRunning}>
               {sendingText ? 'Sending…' : 'Send message'}
             </button>
-            <button className="button secondary" onClick={runTextSmokeTest} disabled={!serverReadyRef.current || textSmokeRunning || sendingText}>
+            <button className="button secondary" onClick={runTextSmokeTest} disabled={!serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0 || textSmokeRunning || sendingText}>
               {textSmokeRunning ? 'Running smoke test…' : 'Run 3-step text smoke test'}
             </button>
           </div>
