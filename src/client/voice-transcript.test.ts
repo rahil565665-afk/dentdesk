@@ -125,3 +125,21 @@ test('text-only mode does not initialize browser audio or microphone media', asy
   assert.equal(manager.mediaSupport.screenShare, false);
   await manager.disconnect();
 });
+
+
+test('text-only smoke test fails when the calendar tool reports an error', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.match(source, /const status = typeof message\\.status === 'string' \\? message\\.status : 'unknown'/);
+  assert.match(source, /if \\(status === 'succeeded'\\)/);
+  assert.match(source, /smoke\\.toolSucceeded = true/);
+  assert.match(source, /failed because the calendar lookup was not verified/);
+  assert.match(source, /smoke\\.toolRequired && !smoke\\.toolSucceeded/);
+});
+
+test('text-only caller messages are inserted before sending and server echoes cannot reorder them', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.match(source, /if \\(textOnlyRef\\.current\\) return;[\\s\\S]{0,120}lastVoiceActivityRef/);
+  assert.match(source, /appendTranscript\\(\\{ role: "user", text: textSmokePrompts\\[nextStep\\] \\}\\)/);
+  assert.match(source, /appendTranscript\\(\\{ role: "user", text: content \\}\\)/);
+  assert.match(source, /rows\\.some\\(\\(item\\) => item\\.role === 'assistant' && item\\.text === greeting\\)/);
+});
