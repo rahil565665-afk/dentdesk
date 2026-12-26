@@ -94,6 +94,25 @@ class VoiceDiagnosticsTests(unittest.TestCase):
         snapshot[0]["stage"] = "mutated"
         self.assertEqual(journal.snapshot()[0]["stage"], "llm_context_dispatched")
 
+
+    def test_calendar_rejection_is_a_supported_content_free_session_event(self):
+        journal = VoiceDiagnosticJournal("c933bee78de63453")
+        event = journal.record(
+            "calendar_request_rejected",
+            severity="error",
+            code="start_format_invalid",
+            provider="calcom",
+            duration_ms=0,
+            mode="cartesia",
+            text_only=True,
+        )
+        self.assertIsNotNone(event)
+        self.assertEqual(event["stage"], "calendar_request_rejected")
+        self.assertEqual(event["code"], "start_format_invalid")
+        self.assertNotIn("start", event)
+        self.assertNotIn("end", event)
+        self.assertNotIn("arguments", event)
+
     def test_diagnostic_journal_clamps_metadata_and_rejects_unknown_fields(self):
         journal = VoiceDiagnosticJournal("abcdef0123456789")
         event = journal.record(
