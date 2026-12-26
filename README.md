@@ -45,6 +45,12 @@ Provider credentials (Gemini, Cartesia, Cal.com, and retained Twilio fields) are
 
 The app does not use a Cloudflare Worker, D1 registry, Render service provisioning, or per-clinic voice hosting in this target architecture.
 
+## Voice diagnostics
+
+The shared voice runtime emits structured, content-redacted `VOICE_DIAGNOSTIC` events to Vercel runtime logs. Events correlate session setup, WebSocket/client readiness, typed input receipt and queueing, LLM-context dispatch, assistant response lifecycle, provider timeouts, pipeline errors, disconnects, and session completion. The diagnostic event schema records only stable error codes and bounded metadata; caller text, legal matter details, provider payloads, API keys, and connection cookies are excluded.
+
+At the end of a session, the runtime stores a bounded batch of these events in `dentdesk_audit_events` in the active firm's own Supabase project. Authenticated firm administrators can read the latest events through `GET /api/tenants/:tenantId/voice-diagnostics?limit=100`. The runtime writes through the short-lived tenant-bound agent bridge at `POST /api/agent/voice-diagnostics`. This does not introduce a central telemetry database.
+
 ## Important Vercel WebSocket limit
 
 The connected Vercel project is on the Hobby plan. Vercel documents a maximum function duration of **300 seconds** on Hobby, so a voice WebSocket may be terminated after approximately five minutes. The voice tester warns before that limit. Vercel Pro documents a higher maximum, subject to the plan and function configuration. This is a hosting limit, not an application retry setting.
