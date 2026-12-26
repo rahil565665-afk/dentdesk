@@ -331,3 +331,49 @@ export async function getUsageSummary(tenantId: string, since = new Date(Date.no
     periodStart,
   };
 }
+
+
+export interface VoiceDiagnosticEvent {
+  sessionId: string;
+  at: string;
+  stage: string;
+  severity: 'info' | 'warning' | 'error';
+  [key: string]: unknown;
+}
+
+/** Store content-free voice diagnostics in this firm's own Supabase audit table. */
+export async function insertVoiceDiagnosticEvents(tenantId: string, events: VoiceDiagnosticEvent[]): Promise<number> {
+  if (!Array.isArray(events) || events.length === 0) return 0;
+  const db = await getTenantSupabase(tenantId);
+  const rows = events.slice(0, 80).map((event) => ({
+    event_type: `voice.${event.stage}`,
+    details: event,
+  }));
+  const result = await db.from('dentdesk_audit_events').insert(rows).select('id');
+  if (result.error) {
+    console.error('[tenant-db] voice diagnostic persistence failed', {
+      code: result.error.code ?? 'unknown',
+      eventCount: rows.length,
+    });
+    throw new HttpError(503, 'Voice diagnostics could not be saved in this firm’s Supabase project.');
+  }
+  return result.data?.length ?? rows.length;
+}
+
+/** Read only the most recent safe voice diagnostics for this firm. */
+export async function listVoiceDiagnosticEvents(tenantId: string, limit = 100): Promise<unknown[]> {
+  const boundedLimit = Math.max(1, Math.min(200, Math.trunc(limit)));
+  const db = await getTenantSupabase(tenantId);
+  const result = await db.from('dentdesk_audit_events')
+    .select('id,event_type,details,created_at')
+    .like('event_type', 'voice.%')
+    .order('created_at', { ascending: false })
+    .limit(boundedLimit);
+  if (result.error) {
+    console.error('[tenant-db] voice diagnostic query failed', {
+      code: result.error.code ?? 'unknown',
+    });
+    throw new HttpError(503, 'Voice diagnostics could not be loaded from this firm’s Supabase project.');
+  }
+  return result.data ?? [];
+}
