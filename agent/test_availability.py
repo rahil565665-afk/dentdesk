@@ -147,6 +147,37 @@ class AvailabilityToolTests(unittest.TestCase):
         self.assertEqual(metrics["provider_slot_count"], 2)
         self.assertEqual(metrics["parsed_slot_count"], 2)
 
+    def test_non_date_keyed_provider_payload_is_not_misreported_as_an_empty_calendar(self):
+        calendar = FakeCalCom({"slots": []})
+        result, metrics = asyncio.run(get_open_consultation_slots(
+            calendar,
+            {},
+            time_zone="America/New_York",
+            working_hours=HOURS,
+            now=self.now,
+        ))
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["errorCode"], "calendar_slot_schema_mismatch")
+        self.assertEqual(metrics["invalid_date_bucket_count"], 1)
+
+    def test_provider_data_entirely_outside_requested_range_is_not_reported_as_empty(self):
+        calendar = FakeCalCom({
+            "2027-01-05": [{
+                "start": "2027-01-05T09:00:00-05:00",
+                "end": "2027-01-05T09:30:00-05:00",
+            }]
+        })
+        result, metrics = asyncio.run(get_open_consultation_slots(
+            calendar,
+            {"start": "2027-01-06", "end": "2027-01-06"},
+            time_zone="America/New_York",
+            working_hours=HOURS,
+            now=self.now,
+        ))
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["errorCode"], "calendar_range_mismatch")
+        self.assertEqual(metrics["rejected_range_count"], 1)
+
     def test_tool_timeout_remains_bounded(self):
         async def slow(*_args):
             await asyncio.sleep(0.05)
