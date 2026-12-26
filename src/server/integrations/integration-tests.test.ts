@@ -128,6 +128,7 @@ function slotPayload() {
 test('safe suite checks Supabase, Gemini, Cartesia and Cal.com without creating a booking', async () => {
   const db = makeDb();
   const requested: string[] = [];
+  let sttProtocol: { url: string; headers: Record<string, string>; stats: { audioBytes: number; chunks: number } } | null = null;
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = String(input);
     requested.push(url);
@@ -137,6 +138,8 @@ test('safe suite checks Supabase, Gemini, Cartesia and Cal.com without creating 
       }), { status: 200 });
     }
     if (url.includes('api.cartesia.ai/tts/bytes')) {
+      assert.equal(new Headers(init?.headers).get('X-API-Key'), 'cartesia-secret');
+      assert.equal(new Headers(init?.headers).get('Cartesia-Version'), '2026-03-01');
       return new Response(new Uint8Array([0, 1, 2, 3]), { status: 200 });
     }
     if (url.includes('/slots?')) {
@@ -149,7 +152,9 @@ test('safe suite checks Supabase, Gemini, Cartesia and Cal.com without creating 
     db: db.client,
     fetchImpl,
     now: () => new Date('2026-12-26T12:00:00.000Z'),
-    sttWebSocketFactory: fakeCartesiaSttSocketFactory(),
+    sttWebSocketFactory: fakeCartesiaSttSocketFactory((url, options, stats) => {
+      sttProtocol = { url, headers: options.headers, stats };
+    }),
   });
 
   assert.equal(result.ok, true);
@@ -157,6 +162,14 @@ test('safe suite checks Supabase, Gemini, Cartesia and Cal.com without creating 
   assert.equal(result.results.find((row) => row.id === 'cartesia_stt')?.status, 'passed');
   assert.equal(requested.some((url) => url.endsWith('/bookings')), false);
   assert.equal([...db.markers.values()].filter((row) => row.event_type === 'integration_test_run').length, 1);
+  assert.ok(sttProtocol);
+  assert.match(sttProtocol.url, /\/stt\/turns\/websocket\?/);
+  assert.match(sttProtocol.url, /model=ink-2/);
+  assert.match(sttProtocol.url, /sample_rate=16000/);
+  assert.equal(sttProtocol.headers['X-API-Key'], 'cartesia-secret');
+  assert.equal(sttProtocol.headers['Cartesia-Version'], '2026-03-01');
+  assert.ok(sttProtocol.stats.audioBytes > 0);
+  assert.ok(sttProtocol.stats.chunks > 0);
 });
 
 test('booking round-trip records synthetic attendee then cancels Cal.com and marks the firm row cancelled', async () => {
@@ -256,6 +269,34 @@ test('missing integrations are marked skipped and do not trigger external reques
   assert.equal(result.ok, true);
   assert.equal(fetchCount, 0);
   assert.deepEqual(result.results.map((row) => row.status), ['passed', 'skipped', 'skipped', 'skipped', 'skipped']);
+});
+
+test('booking validation errors expose only field paths and do not leave a test booking', async () => {
+  const db = makeDb();
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.includes('generativelanguage.googleapis.com')) return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }), { status: 200 });
+    if (url.includes('api.cartesia.ai/tts/bytes')) return new Response(new Uint8Array([1]), { status: 200 });
+    if (url.includes('/slots?')) return new Response(JSON.stringify(slotPayload()), { status: 200 });
+    if (url.endsWith('/bookings') && init?.method === 'POST') {
+      return new Response(JSON.stringify({
+        message: 'private callback +14155550123 invalid',
+        issues: [{ path: ['attendee', 'phoneNumber'], message: 'private value +14155550123 rejected' }],
+      }), { status: 400 });
+    }
+    throw new Error('No booking should be created after a 400 response');
+  };
+  const result = await runTenantIntegrationTests({ ...baseInput, includeBookingTest: true }, {
+    db: db.client,
+    fetchImpl,
+    now: () => new Date('2026-12-26T12:00:00.000Z'),
+    sttWebSocketFactory: fakeCartesiaSttSocketFactory(),
+  });
+  const booking = result.results.find((row) => row.id === 'booking');
+  assert.equal(booking?.status, 'failed');
+  assert.match(booking?.message ?? '', /attendee\.phoneNumber/);
+  assert.doesNotMatch(booking?.message ?? '', /private callback|\+14155550123/);
+  assert.equal(result.cleanupRequired, false);
 });
 
 test('failed booking cancellation reports the booking UID for explicit cleanup', async () => {
