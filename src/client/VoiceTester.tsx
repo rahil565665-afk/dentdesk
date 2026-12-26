@@ -278,6 +278,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     step: number;
     toolRequired: boolean;
     toolSeen: boolean;
+    toolSucceeded: boolean;
+    toolErrorCode: string | null;
     postToolResponseStarted: boolean;
     timeout: number | null;
   }>({
@@ -285,6 +287,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     step: 0,
     toolRequired: false,
     toolSeen: false,
+    toolSucceeded: false,
+    toolErrorCode: null,
     postToolResponseStarted: false,
     timeout: null,
   });
@@ -424,6 +428,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   function appendTranscript(item: Transcript) { setTranscript((rows) => [...rows, item]); }
 
   function handleUserTranscript(data: { text: string; final: boolean; timestamp?: string }, sessionClient: PipecatClient | null) {
+    // Text-only caller turns are appended synchronously by sendTextMessage /
+    // advanceTextSmoke. Ignore the later server echo to avoid duplicate or
+    // out-of-order caller messages after the assistant has already answered.
+    if (textOnlyRef.current) return;
     lastVoiceActivityRef.current = Date.now();
     const text = data.text?.trim() ?? '';
     if (!text) return;
@@ -475,6 +483,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       step: smoke.step,
       toolRequired: false,
       toolSeen: false,
+      toolSucceeded: false,
+      toolErrorCode: null,
       postToolResponseStarted: false,
       timeout: null,
     };
@@ -497,6 +507,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     smoke.step = nextStep;
     smoke.toolRequired = nextStep > 0;
     smoke.toolSeen = false;
+    smoke.toolSucceeded = false;
+    smoke.toolErrorCode = null;
     smoke.postToolResponseStarted = false;
     const client = clientRef.current;
     if (!client || !textOnlyRef.current) {
@@ -512,11 +524,17 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       stopTextSmoke(
         smoke.toolRequired && !smoke.toolSeen
           ? "Smoke test step " + (nextStep + 1) + " timed out before the calendar tool reported a result."
-          : "Smoke test step " + (nextStep + 1) + " timed out while waiting for the assistant response.",
+          : smoke.toolRequired && !smoke.toolSucceeded
+            ? "Smoke test step " + (nextStep + 1) + " failed because the calendar lookup was not verified (" + (smoke.toolErrorCode ?? "calendar_unverified") + ")."
+            : "Smoke test step " + (nextStep + 1) + " timed out while waiting for the assistant response.",
         true,
       );
     }, 30_000);
     setStatus("processing");
+    // Render the caller turn before sending it. The server's RTVI user-input
+    // echo can arrive after the assistant response, so the UI must not depend
+    // on that asynchronous echo for transcript ordering.
+    appendTranscript({ role: "user", text: textSmokePrompts[nextStep] });
     void client.sendText(textSmokePrompts[nextStep], {
       run_immediately: true,
       audio_response: false,
@@ -532,6 +550,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       step: -1,
       toolRequired: false,
       toolSeen: false,
+      toolSucceeded: false,
+      toolErrorCode: null,
       postToolResponseStarted: false,
       timeout: null,
     };
@@ -547,6 +567,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     setSendingText(true);
     setTextDraft("");
     setError("");
+    appendTranscript({ role: "user", text: content });
     try {
       await client.sendText(content, {
         run_immediately: true,
@@ -555,6 +576,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       voicePhaseRef.current = "processing";
       setStatus("processing");
     } catch {
+      setTranscript((rows) => {
+        const last = rows[rows.length - 1];
+        return last?.role === "user" && last.text === content ? rows.slice(0, -1) : rows;
+      });
       setTextDraft(content);
       setError("The typed message could not be sent. Check the text-only session and try again.");
     } finally {
@@ -574,7 +599,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     setTextOnly(selectedTextOnly);
     setTextSmokeRunning(false);
     if (textSmokeRef.current.timeout !== null) window.clearTimeout(textSmokeRef.current.timeout);
-    textSmokeRef.current = { running: false, step: 0, toolRequired: false, toolSeen: false, postToolResponseStarted: false, timeout: null };
+    textSmokeRef.current = { running: false, step: 0, toolRequired: false, toolSeen: false, toolSucceeded: false, toolErrorCode: null, postToolResponseStarted: false, timeout: null };
     const runId = ++startGenerationRef.current;
     const resumeMessages = options.resume
       ? buildVoiceResumeMessages(
@@ -969,8 +994,17 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             });
             if (textSmokeRef.current.running) {
               const smoke = textSmokeRef.current;
-              if (!smoke.toolRequired || (smoke.toolSeen && smoke.postToolResponseStarted)) {
+              if (!smoke.toolRequired) {
                 advanceTextSmoke();
+              } else if (smoke.toolSeen && smoke.postToolResponseStarted) {
+                if (smoke.toolSucceeded) {
+                  advanceTextSmoke();
+                } else {
+                  stopTextSmoke(
+                    "Smoke test step " + (smoke.step + 1) + " failed because the calendar lookup was not verified (" + (smoke.toolErrorCode ?? "calendar_unverified") + ").",
+                    true,
+                  );
+                }
               }
             } else {
               voicePhaseRef.current = 'listening';
@@ -1139,7 +1173,11 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (message.type === 'repair.text.mode.ready') {
               serverReadyRef.current = true;
               const greeting = typeof message.greeting === 'string' ? message.greeting : '';
-              if (greeting) appendTranscript({ role: 'assistant', text: greeting });
+              if (greeting) {
+                setTranscript((rows) => rows.some((item) => item.role === 'assistant' && item.text === greeting)
+                  ? rows
+                  : [...rows, { role: 'assistant', text: greeting }]);
+              }
               voicePhaseRef.current = 'listening';
               setStatus('listening');
               setError('');
@@ -1162,7 +1200,17 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
             if (message.type === 'repair.tool.diagnostic') {
               if (selectedTextOnly && textSmokeRef.current.running && textSmokeRef.current.toolRequired) {
-                textSmokeRef.current.toolSeen = true;
+                const smoke = textSmokeRef.current;
+                const status = typeof message.status === 'string' ? message.status : 'unknown';
+                smoke.toolSeen = true;
+                if (status === 'succeeded') {
+                  smoke.toolSucceeded = true;
+                  smoke.toolErrorCode = null;
+                } else if (!smoke.toolSucceeded) {
+                  smoke.toolErrorCode = typeof message.errorCode === 'string'
+                    ? message.errorCode
+                    : 'calendar_unverified';
+                }
               }
               console.info('[CounselDesk voice diagnostics]', {
                 event: 'tool-result',
@@ -1454,7 +1502,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
 
   function stop() {
     if (textSmokeRef.current.timeout !== null) window.clearTimeout(textSmokeRef.current.timeout);
-    textSmokeRef.current = { running: false, step: 0, toolRequired: false, toolSeen: false, postToolResponseStarted: false, timeout: null };
+    textSmokeRef.current = { running: false, step: 0, toolRequired: false, toolSeen: false, toolSucceeded: false, toolErrorCode: null, postToolResponseStarted: false, timeout: null };
     setTextSmokeRunning(false);
     startGenerationRef.current += 1;
     startingRef.current = false;
