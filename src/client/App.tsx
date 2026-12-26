@@ -548,7 +548,7 @@ function Integrations({ tenant }: { tenant: Company }) {
       <section className="connection-rotation-section integration-test-lab">
         <div className="eyebrow">AUTOMATED DIAGNOSTICS</div>
         <h3>Integration test lab</h3>
-        <p>Run checks against this firm’s own saved connections. The safe suite verifies Supabase read/write, Gemini generation, Cartesia speech output and Cal.com availability. Provider keys stay on the server and are never returned to the browser.</p>
+        <p>Run checks against this firm’s own saved connections. The safe suite verifies Supabase read/write, Gemini generation, Cartesia TTS plus Ink-2 speech recognition, and Cal.com availability. Provider keys stay on the server and are never returned to the browser.</p>
         <div className="modal-actions integration-test-actions">
           <button type="button" className="button primary" disabled={integrationTestRunning || saving || upgrading || tenant.connectionStatus === 'disconnected'} onClick={() => void runIntegrationSuite(false)}>
             {integrationTestRunning ? 'Running provider checks…' : 'Run safe integration checks'}
@@ -557,7 +557,7 @@ function Integrations({ tenant }: { tenant: Company }) {
             Run booking round-trip
           </button>
         </div>
-        <small>The booking round-trip uses synthetic test contact details. Cal.com may still send email or webhook notifications; the runner cancels the booking immediately and reports any cleanup failure.</small>
+        <small>Provider checks use a few Gemini tokens and short Cartesia TTS/STT samples, which may consume provider credits. The booking round-trip uses synthetic test contact details; Cal.com may still send email or webhook notifications. The runner cancels the booking immediately and reports any cleanup failure.</small>
         {integrationTestRun && <div className="readiness-list integration-test-results" aria-live="polite">
           <div className="readiness-row">
             <span className="provider-name">Test run {integrationTestRun.runId.slice(0, 8)}</span>
