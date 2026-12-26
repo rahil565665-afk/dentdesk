@@ -105,8 +105,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
             {"role": "user", "content": f"turn-{index}-" + ("x" * 4_000)}
             for index in range(40)
         ]
-        self.assertEqual(_restore_voice_context(context, raw_messages), 24)
-        self.assertEqual(context.messages[0]["content"][:7], "turn-22")
+        self.assertEqual(_restore_voice_context(context, raw_messages), 8)
+        self.assertEqual(context.messages[0]["content"][:7], "turn-32")
         self.assertEqual(context.messages[-1]["content"][:7], "turn-39")
         self.assertLessEqual(max(len(item["content"]) for item in context.messages), 3_000)
         self.assertLessEqual(sum(len(item["content"]) for item in context.messages), 24_000)
