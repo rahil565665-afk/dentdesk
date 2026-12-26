@@ -59,8 +59,11 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         session = source.split('@rtvi.event_handler("on_client_ready")', 1)[1].split(
             '@transport.event_handler("on_client_connected")', 1
         )[0]
-        self.assertIn("TTSSpeakFrame(_opening_greeting(clinic))", session)
-        self.assertNotIn("context.add_message", session)
+        self.assertIn("greeting = _opening_greeting(clinic)", session)
+        self.assertIn("if text_only:", session)
+        self.assertIn('context.add_message({"role": "assistant", "content": greeting})', session)
+        self.assertIn("TTSSpeakFrame(greeting)", session)
+        self.assertEqual(session.count("TTSSpeakFrame("), 1)
         self.assertNotIn("LLMRunFrame()", session)
 
     def test_websocket_is_accepted_only_after_rtvi_ready_handler_is_registered(self):
