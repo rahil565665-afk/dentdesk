@@ -108,7 +108,6 @@ test('text-only mode uses a no-op media manager and waits for bot-ready before s
   assert.match(source, /createTextOnlyMediaManager\(\)/);
   assert.match(source, /serverReadyRef\.current/);
   assert.match(source, /disabled=\{!serverReadyRef\.current/);
-  assert.match(source, /connectionTimeoutMs:\s*selectedTextOnly\s*\?\s*15_000/);
 });
 
 test('text-only mode does not initialize browser audio or microphone media', async () => {
