@@ -345,7 +345,7 @@ export interface VoiceDiagnosticEvent {
     | 'calendar_request_rejected' | 'websocket_disconnected' | 'session_finished'
     | 'client_runtime_error' | 'stt_provider_connected' | 'stt_provider_disconnected'
     | 'stt_provider_error' | 'tts_provider_connected' | 'tts_provider_disconnected'
-    | 'tts_provider_error';
+    | 'tts_provider_error' | 'audio_ingress_stalled' | 'audio_ingress_restored';
   severity: 'info' | 'warning' | 'error';
   code?: string;
   provider?: 'gemini' | 'cartesia' | 'calcom' | 'transport' | 'unknown';
