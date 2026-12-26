@@ -426,6 +426,19 @@ def _clean_email(value: Any) -> str:
     return email.lower()
 
 
+def _clean_phone(value: Any) -> str | None:
+    """Accept only E.164 callback numbers; never guess a country calling code."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    raw = _clean_text(value, "prospective_client_phone", max_len=40)
+    normalized = re.sub(r"[\s().-]", "", raw)
+    if not re.fullmatch(r"\+[1-9]\d{7,14}", normalized):
+        raise ValueError(
+            "Please provide the callback number with its international country code (for example, +1 415 555 0123)."
+        )
+    return normalized
+
+
 def _clean_booking_uid(value: Any) -> str:
     uid = _clean_text(value, "booking_uid", max_len=128)
     if not re.fullmatch(r"[A-Za-z0-9_-]{6,128}", uid):
@@ -1109,6 +1122,7 @@ async def _run_session(
         try:
             name = _clean_text(params.arguments.get("prospective_client_name"), "prospective_client_name", max_len=120)
             email = _clean_email(params.arguments.get("prospective_client_email"))
+            phone = _clean_phone(params.arguments.get("prospective_client_phone"))
             start = _aware_iso(params.arguments.get("start"), "start")
             zone_name = clinic.get("timezone") or "America/New_York"
             try:
@@ -1131,6 +1145,7 @@ async def _run_session(
                 {
                     "prospectiveClientName": name,
                     "prospectiveClientEmail": email,
+                    "prospectiveClientPhone": phone,
                     "start": slot[0].isoformat(),
                     "end": slot[1].isoformat(),
                     "timeZone": zone_name,
@@ -1152,9 +1167,10 @@ async def _run_session(
             result = await booking_client.create_booking(
                 name=name,
                 email=email,
-                start=start,
+                start=slot[0],
                 time_zone=zone_name,
                 length_in_minutes=duration_seconds // 60,
+                phone_number=phone,
             )
             booking_uid = result.get("uid")
             starts_at = result.get("start")
@@ -1174,6 +1190,7 @@ async def _run_session(
                         "appointmentType": _clean_text(appointment_type, "appointment_type", max_len=160),
                         "attendeeName": name,
                         "attendeeEmail": email,
+                        "attendeePhone": phone,
                         "callId": call_log_id,
                     })
                 except ValueError:
@@ -1381,6 +1398,7 @@ async def _run_session(
             properties={
                 "prospective_client_name": {"type": "string"},
                 "prospective_client_email": {"type": "string"},
+                "prospective_client_phone": {"type": "string", "description": "Optional E.164 callback number beginning with + and including its country code. Never guess a country code."},
                 "start": {"type": "string", "description": "ISO-8601 consultation datetime with timezone."},
                 "time_zone": {"type": "string", "description": "IANA timezone."},
             }, required=["prospective_client_name", "prospective_client_email", "start", "time_zone"], handler=create_booking,
