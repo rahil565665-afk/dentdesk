@@ -922,7 +922,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               if (accepted && sequence !== null) {
                 lastHeartbeatAckSequenceRef.current = sequence;
                 lastHeartbeatAckRef.current = Date.now();
-      lastVoiceActivityRef.current = Date.now();
               }
               console.debug('[CounselDesk voice transport]', {
                 event: accepted ? 'heartbeat-acknowledged' : 'heartbeat-ack-ignored',
