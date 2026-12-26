@@ -61,3 +61,39 @@ test('keeps the upstream Pipecat interruption-audio fix pinned', () => {
   assert.equal(packageJson.dependencies['@pipecat-ai/client-js'], '1.17.0');
   assert.equal(packageJson.dependencies['@pipecat-ai/websocket-transport'], '1.8.3');
 });
+
+
+test('text-only receptionist mode authenticates the same session but requests no microphone or audio', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.match(source, /text_only/);
+  assert.match(source, /start\(\{ textOnly: true \}\)/);
+  assert.match(source, /client\.sendText\(content,\s*\{\s*run_immediately:\s*true,\s*audio_response:\s*false/s);
+  assert.match(source, /if \(selectedTextOnly\) \{\s*voicePhaseRef\.current = 'listening';\s*setStatus\('listening'\);[\s\S]*?return;/);
+  assert.match(source, /onBotLlmText:\s*\(data\)\s*=>/);
+  assert.match(source, /Run 3-step text smoke test/);
+  assert.match(source, /Please do not book anything/);
+  assert.match(source, /repair\.stt\.status/);
+});
+
+test('voice startup diagnostics separate token, WebSocket, server-ready and microphone stages', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.match(source, /voice-token-request-started/);
+  assert.match(source, /voice-token-response-received/);
+  assert.match(source, /websocket-connect-started/);
+  assert.match(source, /websocket-connected/);
+  assert.match(source, /bot-ready/);
+  assert.match(source, /microphone-track-started/);
+  assert.match(source, /Connected · starting microphone/);
+});
+
+test('text-only smoke sequence checks direct booking intent and calendar availability without booking actions', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  const smoke = source.split('const textSmokePrompts = [', 1)[1]?.split('];', 1)[0] ?? '';
+  assert.match(smoke, /book a consultation/i);
+  assert.match(smoke, /available next week/i);
+  assert.match(smoke, /check those available consultation slots again/i);
+  assert.equal((smoke.match(/do not book anything/gi) ?? []).length, 2);
+  assert.match(source, /toolRequired/);
+  assert.match(source, /postToolResponseStarted/);
+  assert.match(source, /Text-only smoke test passed/);
+});
