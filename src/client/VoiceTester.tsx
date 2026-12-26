@@ -151,6 +151,9 @@ function BotAudioOutput({
     const onPlaying = () => report('audio-element-playing', audioState());
     const onWaiting = () => report('audio-element-waiting', audioState());
     const onAudioError = () => {
+      // Detaching a stream while ending a call must not be mistaken for an
+      // active playback failure if the browser dispatches a late media event.
+      if (!active || !audio.srcObject) return;
       report('audio-element-error', audioState());
       onPlaybackBlockedRef.current({ name: 'NotSupportedError' });
     };
