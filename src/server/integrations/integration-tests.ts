@@ -834,11 +834,16 @@ export async function runTenantIntegrationTests(
   }
 
   const finishedAt = new Date().toISOString();
+  const bookingCheck = results.find((item) => item.id === 'booking');
+  const requestedBookingPassed = !input.includeBookingTest || bookingCheck?.status === 'passed';
+
   return {
     runId,
     startedAt,
     finishedAt,
-    ok: results.every((item) => item.status !== 'failed') && !cleanupRequired,
+    ok: results.every((item) => item.status !== 'failed')
+      && requestedBookingPassed
+      && !cleanupRequired,
     results,
     cleanupRequired,
   };
