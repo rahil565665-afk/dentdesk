@@ -7,7 +7,12 @@ from zoneinfo import ZoneInfo
 
 from availability import get_open_consultation_slots
 from calcom import CalComError
-from scheduling import AvailabilityWindowError, filter_slots_to_working_hours_detailed, inspect_calcom_slot_response
+from scheduling import (
+    AvailabilityWindowError,
+    build_availability_window,
+    filter_slots_to_working_hours_detailed,
+    inspect_calcom_slot_response,
+)
 
 
 HOURS = {
@@ -180,6 +185,39 @@ class AvailabilityToolTests(unittest.TestCase):
         self.assertEqual(result["errorCode"], "calendar_range_mismatch")
         self.assertEqual(metrics["rejected_range_count"], 1)
 
+
+    def test_same_local_day_past_boundary_is_clamped_to_now(self):
+        start, end = build_availability_window(
+            "2026-12-26T00:00:00-05:00",
+            None,
+            time_zone="America/New_York",
+            now=self.now,
+        )
+        self.assertEqual(start, self.now)
+        self.assertEqual(end, self.now + timedelta(days=7))
+
+    def test_previous_local_day_is_not_silently_shifted_to_today(self):
+        with self.assertRaises(AvailabilityWindowError) as raised:
+            build_availability_window(
+                "2026-12-25T23:59:00-05:00",
+                None,
+                time_zone="America/New_York",
+                now=self.now,
+            )
+        self.assertEqual(raised.exception.code, "availability_start_in_past")
+
+    def test_smoke_next_week_uses_server_default_window_without_model_dates(self):
+        calendar = FakeCalCom(self._slots())
+        result, _metrics = asyncio.run(get_open_consultation_slots(
+            calendar,
+            {},
+            time_zone="America/New_York",
+            working_hours=HOURS,
+            now=self.now,
+        ))
+        self.assertTrue(result["ok"])
+        self.assertEqual(calendar.calls[0][0], self.now)
+        self.assertEqual(calendar.calls[0][1], self.now + timedelta(days=7))
 
     def test_repeat_lookup_with_naive_firm_local_bounds_reaches_calcom(self):
         calendar = FakeCalCom(self._slots())
