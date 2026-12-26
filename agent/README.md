@@ -82,6 +82,18 @@ The Cal.com request is bounded by a **9-second** provider deadline and the Pipec
 An empty `availability` array is not a provider error. A failed check must never be described as proof that no appointments are available, and the assistant must offer staff follow-up rather than inventing times. Booking, rescheduling, and cancellation still require explicit browser approval and are not replayed during reconnect.
 
 
+## Authenticated browser text-only test mode
+
+From the firm's Voice Test page, choose **Start text-only test**. This opens the same authenticated tenant-scoped Vercel WebSocket and Pipecat worker as voice mode, but sets audio input/output off and does not initialize browser media or request microphone permission. Type caller messages or run the built-in three-step smoke test (direct booking intent, next-week availability lookup, repeat availability lookup). The script explicitly forbids booking and only calls the read-only availability tool. It uses the firm's real configured Gemini model, prompt, tenant/Supabase bridge, registered tools, speech-provider startup status, and Cal.com connection when available. It is not a synthetic LLM or fake tenant.
+ 
+The text-mode smoke test reports a failure if a required calendar tool does not return a diagnostic or if the assistant does not complete its response within the test deadline. It exercises the LLM and tool path without audio capture. It cannot validate audio transcription because no microphone/audio frames are sent.
+
+### Speech-recognition diagnostics and recovery
+
+The browser/server logs include voice-token fetch duration, WebSocket connect time, server bot-ready time, microphone track start, and first assistant output/speech. This separates token/auth latency, runtime cold starts, receptionist pipeline readiness, and browser microphone initialization. A connected server with a pending microphone is displayed as **Connected · starting microphone**, not as if the receptionist itself were still connecting.
+
+The server logs safe Cartesia/Gemini STT connection, disconnection, reconnect/error codes, Cartesia partial/final turn lengths, and input-audio frame/byte/sample-rate counts. They must not contain PCM, caller text, account secrets or raw provider error payloads. If a voice turn ends with no final transcript, the receptionist speaks a short fixed repeat request and keeps the session open; it does not replay the opening greeting or run an empty LLM turn.
+
 ## Offline text mock conversations
 
 Run the same availability orchestration used by the live `open_consultation_slots` tool against a deterministic fake Cal.com calendar:
