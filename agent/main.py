@@ -1606,10 +1606,6 @@ RECOVERED SESSION SAFETY (highest priority):
         error_code = classify_voice_provider_error(error_text)
         fatal = getattr(frame, "fatal", False) is True
         processor_usable = getattr(processor, "is_usable", True) is not False
-        if provider == "unknown" and mode == "cartesia":
-            # Upstream diagnostic processors can become ErrorFrame.processor
-            # during propagation; the active speech provider is still known.
-            provider = "cartesia"
         severity = "error" if fatal or not processor_usable else "warning"
         record_diagnostic(
             "pipeline_error",
