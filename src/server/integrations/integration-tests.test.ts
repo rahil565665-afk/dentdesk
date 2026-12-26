@@ -74,6 +74,46 @@ const baseInput: TenantIntegrationTestInput = {
   includeBookingTest: false,
 };
 
+function fakeCartesiaSttSocketFactory(
+  inspect?: (url: string, options: { headers: Record<string, string>; handshakeTimeout: number }, stats: { audioBytes: number; chunks: number }) => void,
+) {
+  return (url: string, options: { headers: Record<string, string>; handshakeTimeout: number }) => {
+    const listeners = new Map<string, (value?: unknown) => void>();
+    const stats = { audioBytes: 0, chunks: 0 };
+    const socket: any = {
+      readyState: 1,
+      on(event: string, listener: (value?: unknown) => void) {
+        listeners.set(event, listener);
+        if (event === 'message') {
+          inspect?.(url, options, stats);
+          setTimeout(() => listener(Buffer.from(JSON.stringify({ type: 'connected' }))), 0);
+        }
+        return socket;
+      },
+      send(value: Buffer | string) {
+        if (Buffer.isBuffer(value)) {
+          stats.audioBytes += value.byteLength;
+          stats.chunks += 1;
+          return;
+        }
+        if (value.includes('"type":"close"')) {
+          setTimeout(() => {
+            listeners.get('message')?.(Buffer.from(JSON.stringify({
+              type: 'turn.end',
+              transcript: 'CounselDesk integration check.',
+            })));
+          }, 0);
+        }
+      },
+      close() {
+        socket.readyState = 3;
+        setTimeout(() => listeners.get('close')?.(), 0);
+      },
+    };
+    return socket;
+  };
+}
+
 function slotPayload() {
   return {
     data: {
@@ -109,10 +149,12 @@ test('safe suite checks Supabase, Gemini, Cartesia and Cal.com without creating 
     db: db.client,
     fetchImpl,
     now: () => new Date('2026-12-26T12:00:00.000Z'),
+    sttWebSocketFactory: fakeCartesiaSttSocketFactory(),
   });
 
   assert.equal(result.ok, true);
-  assert.deepEqual(result.results.map((row) => row.status), ['passed', 'passed', 'passed', 'passed']);
+  assert.deepEqual(result.results.map((row) => row.status), ['passed', 'passed', 'passed', 'passed', 'passed']);
+  assert.equal(result.results.find((row) => row.id === 'cartesia_stt')?.status, 'passed');
   assert.equal(requested.some((url) => url.endsWith('/bookings')), false);
   assert.equal([...db.markers.values()].filter((row) => row.event_type === 'integration_test_run').length, 1);
 });
@@ -150,6 +192,7 @@ test('booking round-trip records synthetic attendee then cancels Cal.com and mar
     db: db.client,
     fetchImpl,
     now: () => new Date('2026-12-26T12:00:00.000Z'),
+    sttWebSocketFactory: fakeCartesiaSttSocketFactory(),
     recordAppointmentImpl: async (value) => { persisted.push(value); },
     updateAppointmentStatusImpl: async (_tenantId, _uid, status) => { statuses.push(status); },
   });
@@ -186,6 +229,7 @@ test('Cal.com validation errors expose only safe field paths, never provider mes
     db: db.client,
     fetchImpl,
     now: () => new Date('2026-12-26T12:00:00.000Z'),
+    sttWebSocketFactory: fakeCartesiaSttSocketFactory(),
   });
   const cal = result.results.find((row) => row.id === 'calcom');
   assert.equal(cal?.status, 'failed');
@@ -211,7 +255,7 @@ test('missing integrations are marked skipped and do not trigger external reques
   });
   assert.equal(result.ok, true);
   assert.equal(fetchCount, 0);
-  assert.deepEqual(result.results.map((row) => row.status), ['passed', 'skipped', 'skipped', 'skipped']);
+  assert.deepEqual(result.results.map((row) => row.status), ['passed', 'skipped', 'skipped', 'skipped', 'skipped']);
 });
 
 test('failed booking cancellation reports the booking UID for explicit cleanup', async () => {
@@ -231,6 +275,7 @@ test('failed booking cancellation reports the booking UID for explicit cleanup',
     db: db.client,
     fetchImpl,
     now: () => new Date('2026-12-26T12:00:00.000Z'),
+    sttWebSocketFactory: fakeCartesiaSttSocketFactory(),
   });
   const booking = result.results.find((row) => row.id === 'booking');
   assert.equal(result.ok, false);
