@@ -111,6 +111,8 @@ class TextOnlyMockReceptionist:
                 now=self.now,
             )
             self.tool_metrics.append(metrics)
+            if result.get("ok") is not True:
+                self.transcript.append(("tool_error", str(result.get("errorCode") or "calendar_unverified")))
             reply = _render_calendar_reply(result, self.time_zone)
         except CalComError as exc:
             self.transcript.append(("tool_error", exc.code))
