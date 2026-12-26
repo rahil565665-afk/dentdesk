@@ -1,15 +1,17 @@
 """Offline text-only mock calls that exercise the live availability tool path.
 
-The mock caller and model decisions are deterministic. The production availability
-orchestration, Cal.com response parsing, firm-hours filtering, and error handling are
-the same functions used by the live Pipecat tool. No real provider credentials are read.
+The caller/model policy is deterministic and deliberately does not call Gemini. The
+production availability orchestration, Cal.com response parser, date-window handling,
+firm-hours filtering, and error handling are shared with the live Pipecat tool.
+No real provider credentials or live calendar changes are used.
 """
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import re
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -32,10 +34,25 @@ DEFAULT_HOURS = {
 }
 
 
+def next_week_range(now: datetime, time_zone: str) -> tuple[str, str]:
+    """Resolve 'next week' to the next Monday–Sunday in the firm's timezone."""
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("The mock reference time must be timezone-aware")
+    zone = ZoneInfo(time_zone)
+    local_today = now.astimezone(zone).date()
+    next_monday = local_today + timedelta(days=7 - local_today.weekday())
+    next_sunday = next_monday + timedelta(days=6)
+    return next_monday.isoformat(), next_sunday.isoformat()
+
+
 class MockCalCom:
     """Fake provider returning plausible future openings in the documented range shape."""
 
+    def __init__(self):
+        self.calls: list[tuple[datetime, datetime, str]] = []
+
     async def available_slots(self, start: datetime, end: datetime, time_zone: str) -> dict[str, Any]:
+        self.calls.append((start, end, time_zone))
         zone = ZoneInfo(time_zone)
         first_day = start.astimezone(zone).date()
         last_day = end.astimezone(zone).date()
@@ -69,7 +86,7 @@ def _render_calendar_reply(result: dict[str, Any], time_zone: str) -> str:
 
 
 class TextOnlyMockReceptionist:
-    """Scripted text call that uses the production availability orchestration."""
+    """Deterministic text receptionist sharing the production calendar tool path."""
 
     def __init__(
         self,
@@ -82,9 +99,10 @@ class TextOnlyMockReceptionist:
         self.now = now
         self.time_zone = time_zone
         self.working_hours = working_hours or DEFAULT_HOURS
-        self.calendar = calendar or MockCalCom()
+        self.calendar = calendar if calendar is not None else MockCalCom()
         self.transcript: list[tuple[str, str]] = []
         self.tool_metrics: list[dict[str, int]] = []
+        self.last_requested_range: tuple[str | None, str | None] | None = None
 
     async def caller_turn(
         self,
@@ -95,14 +113,22 @@ class TextOnlyMockReceptionist:
     ) -> str:
         self.transcript.append(("caller", text))
         lowered = text.casefold()
+        is_recheck = bool(re.search(r"\b(?:re-?check|check again)\b", lowered))
         is_scheduling = bool(re.search(
-            r"\b(?:book|booking|schedule|appointment|consultation|slots?|availability|calendar|re-?check)\b",
+            r"\b(?:book|booking|schedule|appointment|consultation|slots?|availability|calendar|re-?check|check again)\b",
             lowered,
         ))
         if not is_scheduling:
             answer = "I can help with that. Are you looking to schedule a consultation?"
             self.transcript.append(("assistant", answer))
             return answer
+
+        if start is None and end is None:
+            if re.search(r"\bnext week\b", lowered):
+                start, end = next_week_range(self.now, self.time_zone)
+            elif is_recheck and self.last_requested_range is not None:
+                start, end = self.last_requested_range
+        self.last_requested_range = (start, end)
 
         acknowledgement = "Absolutely. I'll check the firm's live calendar."
         self.transcript.append(("assistant", acknowledgement))
@@ -130,26 +156,48 @@ class TextOnlyMockReceptionist:
 
 
 async def run_demo() -> str:
-    """Run the sample appointment + next-week + recheck interaction without external keys."""
+    """Run the sample booking, next-week and recheck conversation without external keys."""
     now = datetime.now(timezone.utc)
     receptionist = TextOnlyMockReceptionist(now=now)
     await receptionist.caller_turn("I want to book an appointment.")
-    local_today = now.astimezone(ZoneInfo(receptionist.time_zone)).date()
-    days_until_sunday = (6 - local_today.weekday()) % 7 or 7
-    next_week_start = local_today + timedelta(days=days_until_sunday)
-    next_week_end = next_week_start + timedelta(days=6)
-    await receptionist.caller_turn(
-        "What about next week? Are there any slots open on any day?",
-        start=next_week_start.isoformat(),
-        end=next_week_end.isoformat(),
-    )
-    await receptionist.caller_turn(
-        "Can you recheck the calendar?",
-        start=next_week_start.isoformat(),
-        end=next_week_end.isoformat(),
-    )
+    await receptionist.caller_turn("What about next week? Are there any slots open on any day?")
+    await receptionist.caller_turn("Can you recheck the calendar?")
     return receptionist.render_transcript()
 
 
+async def run_interactive() -> None:
+    """Allow a developer to type caller messages into the deterministic text mock."""
+    now = datetime.now(timezone.utc)
+    receptionist = TextOnlyMockReceptionist(now=now)
+    print("Offline text mock — deterministic scheduling policy; no Gemini or live Cal.com calls.")
+    print("Type caller messages. The mock supports booking, next-week availability, and calendar rechecks.")
+    print("Enter /quit to finish.\n")
+    while True:
+        try:
+            caller_text = input("CALLER: ").strip()
+        except EOFError:
+            break
+        if caller_text.casefold() in {"/quit", "quit", "exit"}:
+            break
+        if not caller_text:
+            continue
+        reply = await receptionist.caller_turn(caller_text)
+        print(f"RECEPTIONIST: {reply}")
+        for role, message in receptionist.transcript[-3:]:
+            if role == "tool_error":
+                print(f"TOOL DIAGNOSTIC: {message}")
+        print()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Offline text-only mock for the legal-intake receptionist.")
+    parser.add_argument("--interactive", action="store_true", help="type caller messages instead of replaying the regression script")
+    args = parser.parse_args()
+    if args.interactive:
+        asyncio.run(run_interactive())
+    else:
+        print(asyncio.run(run_demo()))
+
+
 if __name__ == "__main__":
-    print(asyncio.run(run_demo()))
+    main()
