@@ -15,8 +15,8 @@
   },
   "dependencies": {
     "@google/genai": "^1.52.0",
-    "@pipecat-ai/client-js": "1.17.0",
-    "@pipecat-ai/websocket-transport": "1.8.3",
+    "@pipecat-ai/client-js": "1.20.0",
+    "@pipecat-ai/websocket-transport": "1.9.1",
     "@supabase/supabase-js": "^2.118.0",
     "@types/express": "^5.0.6",
     "@types/express-serve-static-core": "^5.1.3",
