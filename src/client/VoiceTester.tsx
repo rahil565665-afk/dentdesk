@@ -424,6 +424,105 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     });
   }
 
+  const textSmokePrompts = [
+    "I want to book a consultation.",
+    "Before giving my details, can you check what consultation slots are available next week? Please do not book anything.",
+    "Please check those available consultation slots again. Do not book anything.",
+  ];
+
+  function stopTextSmoke(message: string, failed = false) {
+    const smoke = textSmokeRef.current;
+    if (smoke.timeout !== null) window.clearTimeout(smoke.timeout);
+    textSmokeRef.current = {
+      running: false,
+      step: smoke.step,
+      toolRequired: false,
+      toolSeen: false,
+      postToolResponseStarted: false,
+      timeout: null,
+    };
+    appendTranscript({ role: "system", text: message });
+    if (failed) setError(message);
+    voicePhaseRef.current = "listening";
+    setStatus("listening");
+  }
+
+  function advanceTextSmoke() {
+    const smoke = textSmokeRef.current;
+    if (!smoke.running) return;
+    if (smoke.timeout !== null) window.clearTimeout(smoke.timeout);
+    const nextStep = smoke.step + 1;
+    if (nextStep >= textSmokePrompts.length) {
+      stopTextSmoke("Text-only smoke test passed: direct booking intent, next-week availability, and a repeated availability check all received assistant responses. No booking or calendar change was requested.");
+      return;
+    }
+    smoke.step = nextStep;
+    smoke.toolRequired = nextStep > 0;
+    smoke.toolSeen = false;
+    smoke.postToolResponseStarted = false;
+    const client = clientRef.current;
+    if (!client || !textOnlyRef.current) {
+      stopTextSmoke("Text-only smoke test stopped because the receptionist connection ended.", true);
+      return;
+    }
+    const stepLabel = nextStep === 0 ? "direct booking intent" : nextStep === 1 ? "next-week calendar lookup" : "repeat calendar lookup";
+    appendTranscript({
+      role: "system",
+      text: "Smoke test step " + (nextStep + 1) + "/" + textSmokePrompts.length + ": " + stepLabel + ".",
+    });
+    smoke.timeout = window.setTimeout(() => {
+      stopTextSmoke(
+        smoke.toolRequired && !smoke.toolSeen
+          ? "Smoke test step " + (nextStep + 1) + " timed out before the calendar tool reported a result."
+          : "Smoke test step " + (nextStep + 1) + " timed out while waiting for the assistant response.",
+        true,
+      );
+    }, 30_000);
+    setStatus("processing");
+    void client.sendText(textSmokePrompts[nextStep], {
+      run_immediately: true,
+      audio_response: false,
+    }).catch(() => {
+      stopTextSmoke("Smoke test step " + (nextStep + 1) + " could not send its typed caller message.", true);
+    });
+  }
+
+  function runTextSmokeTest() {
+    if (!textOnlyRef.current || !clientRef.current || textSmokeRef.current.running) return;
+    textSmokeRef.current = {
+      running: true,
+      step: -1,
+      toolRequired: false,
+      toolSeen: false,
+      postToolResponseStarted: false,
+      timeout: null,
+    };
+    setError("");
+    advanceTextSmoke();
+  }
+
+  async function sendTextMessage() {
+    const client = clientRef.current;
+    const content = textDraft.trim();
+    if (!client || !textOnlyRef.current || !content || sendingText) return;
+    setSendingText(true);
+    setTextDraft("");
+    setError("");
+    try {
+      await client.sendText(content, {
+        run_immediately: true,
+        audio_response: false,
+      });
+      voicePhaseRef.current = "processing";
+      setStatus("processing");
+    } catch {
+      setTextDraft(content);
+      setError("The typed message could not be sent. Check the text-only session and try again.");
+    } finally {
+      setSendingText(false);
+    }
+  }
+
   function clearTurnResponseTimer() {
     if (turnResponseTimerRef.current !== null) window.clearTimeout(turnResponseTimerRef.current);
     turnResponseTimerRef.current = null;
