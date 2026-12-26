@@ -1244,8 +1244,23 @@ async def _run_session(
             handler=finish_call,
         ),
     ]
+    if text_only:
+        # This authenticated smoke mode is read-only by construction. Even if
+        # the model ignores the prompt, no booking, cancellation, handoff or
+        # call-ending function is registered with it.
+        schemas = schemas[:1]
     tools = ToolsSchema(standard_tools=schemas)
     system_instruction = _legal_intake_prompt_context(clinic)
+    if text_only:
+        system_instruction += """
+
+AUTHENTICATED TEXT-ONLY TEST MODE (highest priority):
+- This is a read-only diagnostic test, not a real caller's request to make changes.
+- You may answer intake questions and call open_consultation_slots to inspect real availability.
+- Never claim that an appointment is booked.
+- Do not request or submit approval for a booking, reschedule, cancellation, handoff, or call-ending action.
+- Only open_consultation_slots is available in this mode. If asked to change or book anything, explain that the test cannot make calendar changes.
+"""
     if resume_requested:
         system_instruction += """
 
@@ -1609,14 +1624,18 @@ RECOVERED SESSION SAFETY (highest priority):
             "sessionId": session_id,
             "calendarConfigured": cal is not None,
             "calendarConfigurationError": cal_error_code,
-            "registeredTools": [
-                "open_consultation_slots",
-                "book_initial_consultation",
-                "reschedule_consultation",
-                "cancel_consultation",
-                "request_human_transfer",
-                "finish_call",
-            ],
+            "registeredTools": (
+                ["open_consultation_slots"]
+                if text_only
+                else [
+                    "open_consultation_slots",
+                    "book_initial_consultation",
+                    "reschedule_consultation",
+                    "cancel_consultation",
+                    "request_human_transfer",
+                    "finish_call",
+                ]
+            ),
         })
         await publish_stt_status()
         if resume_requested:
