@@ -67,8 +67,13 @@ def extract_slot_ranges(raw_slots: Any) -> list[tuple[datetime, datetime]]:
     if not isinstance(raw_slots, dict):
         return []
     parsed: list[tuple[datetime, datetime]] = []
-    for day_slots in raw_slots.values():
+    for day_key, day_slots in raw_slots.items():
+        try:
+            datetime.strptime(day_key, "%Y-%m-%d")
+        except (TypeError, ValueError):
+            metrics["invalid_date_bucket_count"] += 1
         if not isinstance(day_slots, list):
+            metrics["non_array_bucket_count"] += 1
             continue
         for item in day_slots:
             if not isinstance(item, dict):
@@ -156,6 +161,8 @@ def inspect_calcom_slot_response(raw_slots: Any) -> dict[str, int]:
         "missing_end_count": 0,
         "invalid_datetime_count": 0,
         "non_object_slot_count": 0,
+        "invalid_date_bucket_count": 0,
+        "non_array_bucket_count": 0,
     }
     if not isinstance(raw_slots, dict):
         return metrics
