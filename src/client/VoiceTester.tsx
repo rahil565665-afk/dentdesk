@@ -1085,6 +1085,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               calendarConfigured?: unknown;
               registeredTools?: unknown;
               calendarConfigurationError?: unknown;
+              provider?: unknown;
+              state?: unknown;
+              textOnly?: unknown;
+              greeting?: unknown;
+              sttState?: unknown;
+              audio_frame_count?: unknown;
+              nonempty_audio_frame_count?: unknown;
               toolName?: unknown;
               toolCallId?: unknown;
               status?: unknown;
