@@ -300,6 +300,32 @@ test('booking validation errors expose only field paths and do not leave a test 
   assert.equal(result.cleanupRequired, false);
 });
 
+test('ambiguous Cal.com booking timeout requires cleanup by synthetic attendee email', async () => {
+  const db = makeDb();
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.includes('generativelanguage.googleapis.com')) return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }), { status: 200 });
+    if (url.includes('api.cartesia.ai/tts/bytes')) return new Response(new Uint8Array([1]), { status: 200 });
+    if (url.includes('/slots?')) return new Response(JSON.stringify(slotPayload()), { status: 200 });
+    if (url.endsWith('/bookings') && init?.method === 'POST') {
+      throw new DOMException('Connection lost after sending booking request', 'AbortError');
+    }
+    throw new Error('Unexpected request');
+  };
+  const result = await runTenantIntegrationTests({ ...baseInput, includeBookingTest: true }, {
+    db: db.client,
+    fetchImpl,
+    now: () => new Date('2026-12-26T12:00:00.000Z'),
+    sttWebSocketFactory: fakeCartesiaSttSocketFactory(),
+  });
+  const booking = result.results.find((row) => row.id === 'booking');
+  assert.equal(booking?.status, 'failed');
+  assert.equal(result.cleanupRequired, true);
+  assert.match(booking?.message ?? '', /outcome is unknown/);
+  assert.match(booking?.message ?? '', /counseldesk-integration-[0-9a-f-]+@example\.com/);
+  assert.equal(booking?.details?.syntheticEmail !== undefined, true);
+});
+
 test('failed booking cancellation reports the booking UID for explicit cleanup', async () => {
   const db = makeDb();
   const fetchImpl: typeof fetch = async (input, init) => {
