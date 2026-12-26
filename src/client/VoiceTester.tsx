@@ -241,6 +241,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const lastHeartbeatAckRef = useRef(0);
   const heartbeatSequenceRef = useRef(0);
   const lastHeartbeatAckSequenceRef = useRef(0);
+  const voiceSessionIdRef = useRef<string | null>(null);
   const pendingRef = useRef<Pending | null>(pending);
   const callLogIdRef = useRef<string | null>(null);
   const voicePhaseRef = useRef<VoiceStatus>('idle');
@@ -368,6 +369,14 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       turnResponseTimerRef.current = window.setTimeout(() => {
         turnResponseTimerRef.current = null;
         if (clientRef.current !== sessionClient) return;
+        console.warn('[CounselDesk voice turns]', {
+          event: 'assistant-response-watchdog-fired',
+          sessionId: voiceSessionIdRef.current ?? 'unavailable',
+          timeoutMs: TURN_RESPONSE_TIMEOUT_MS,
+          phase: voicePhaseRef.current,
+          approvalPending: Boolean(pendingRef.current),
+          at: new Date().toISOString(),
+        });
         // This is a UI watchdog only. The server may still be generating or
         // completing a tool call, so never mark the microphone as ready for a
         // new user turn or encourage the caller to repeat a request here.
@@ -716,6 +725,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             outputSegmentRef.current = null;
             console.debug('[CounselDesk voice transcript]', {
               event: 'assistant-response-started',
+              sessionId: voiceSessionIdRef.current ?? 'unavailable',
               phase: voicePhaseRef.current,
               at: new Date().toISOString(),
             });
@@ -770,6 +780,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             setError('');
             console.info('[CounselDesk voice turns]', {
               event: 'caller-started-speaking',
+              sessionId: voiceSessionIdRef.current ?? 'unavailable',
               phase: voicePhaseRef.current,
               at: new Date().toISOString(),
             });
@@ -829,6 +840,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               sessionId?: unknown;
               calendarConfigured?: unknown;
               registeredTools?: unknown;
+              calendarConfigurationError?: unknown;
               toolName?: unknown;
               toolCallId?: unknown;
               status?: unknown;
@@ -837,10 +849,14 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               slotCount?: unknown;
             };
             if (message.type === 'repair.session.diagnostics') {
+              voiceSessionIdRef.current = typeof message.sessionId === 'string' ? message.sessionId : null;
               console.info('[CounselDesk voice diagnostics]', {
                 event: 'session-ready',
-                sessionId: typeof message.sessionId === 'string' ? message.sessionId : 'unavailable',
+                sessionId: voiceSessionIdRef.current ?? 'unavailable',
                 calendarConfigured: message.calendarConfigured === true,
+                calendarConfigurationError: typeof message.calendarConfigurationError === 'string'
+                  ? message.calendarConfigurationError
+                  : null,
                 registeredTools: Array.isArray(message.registeredTools)
                   ? message.registeredTools.filter((item): item is string => typeof item === 'string').slice(0, 12)
                   : [],
