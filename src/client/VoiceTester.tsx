@@ -1773,7 +1773,15 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       restartMicrophoneForIngressStall = () => {
         if (selectedTextOnly || runController.signal.aborted || clientRef.current !== client || ingressMicRestartInProgress) return;
         if (ingressMicRestartAttempts >= 3) {
-          setMicrophoneIssue('Microphone audio is still not reaching the receptionist after three recovery attempts. Check the selected input device, then restart the voice test.');
+          const message = 'Microphone audio is still not reaching the receptionist after three recovery attempts. Reconnecting the voice session…';
+          setMicrophoneIssue(message);
+          if (!pendingRef.current) {
+            reconnectRequestedRef.current = true;
+            setError(message);
+            voicePhaseRef.current = 'connecting';
+            setStatus('connecting');
+            void client.disconnect().catch(() => {});
+          }
           return;
         }
         ingressMicRestartAttempts += 1;
