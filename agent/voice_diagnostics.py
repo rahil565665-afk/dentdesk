@@ -22,6 +22,75 @@ def classify_voice_provider_error(error: Any) -> str:
     return "provider_error"
 
 
+
+class VoiceDiagnosticJournal:
+    """Bounded, content-free session journal suitable for Vercel logs and firm audit storage."""
+
+    _STAGES = {
+        "session_initialized", "pipeline_ready", "client_ready",
+        "text_input_received", "text_input_queued", "text_input_rejected",
+        "llm_context_dispatched", "llm_completion_timeout", "pipeline_error",
+        "assistant_response_started", "assistant_response_stopped",
+        "function_calls_started", "websocket_disconnected", "session_finished",
+    }
+
+    def __init__(self, session_id: str, *, max_events: int = 80) -> None:
+        self.session_id = session_id
+        self.max_events = max(1, min(max_events, 100))
+        self._events: list[dict[str, Any]] = []
+
+    def record(
+        self,
+        stage: str,
+        *,
+        severity: str = "info",
+        code: str | None = None,
+        provider: str | None = None,
+        processor: str | None = None,
+        fatal: bool | None = None,
+        duration_ms: int | None = None,
+        count: int | None = None,
+        char_count: int | None = None,
+        mode: str | None = None,
+        text_only: bool | None = None,
+    ) -> dict[str, Any] | None:
+        """Retain only bounded diagnostic metadata; never accept caller text or provider payloads."""
+        if stage not in self._STAGES or severity not in {"info", "warning", "error"}:
+            return None
+        event: dict[str, Any] = {
+            "sessionId": self.session_id,
+            "at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
+            "stage": stage,
+            "severity": severity,
+        }
+        if code and len(code) <= 64 and code.replace("_", "").isalnum():
+            event["code"] = code
+        if provider in {"gemini", "cartesia", "calcom", "transport", "unknown"}:
+            event["provider"] = provider
+        if processor and len(processor) <= 64 and processor.replace("_", "").isalnum():
+            event["processor"] = processor
+        if fatal is not None:
+            event["fatal"] = bool(fatal)
+        if duration_ms is not None and 0 <= duration_ms <= 300_000:
+            event["durationMs"] = int(duration_ms)
+        if count is not None and 0 <= count <= 1_000:
+            event["count"] = int(count)
+        if char_count is not None and 0 <= char_count <= 20_000:
+            event["charCount"] = int(char_count)
+        if mode in {"native", "cartesia"}:
+            event["mode"] = mode
+        if text_only is not None:
+            event["textOnly"] = bool(text_only)
+        self._events.append(event)
+        if len(self._events) > self.max_events:
+            del self._events[: len(self._events) - self.max_events]
+        return event
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        """Return a detached snapshot for a single batched persistence request."""
+        return [dict(event) for event in self._events]
+
+
 class VoiceAudioIngressMetrics:
     """Count audio ingress metadata only; never retain or inspect PCM samples."""
 
