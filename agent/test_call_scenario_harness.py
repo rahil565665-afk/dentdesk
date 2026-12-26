@@ -31,6 +31,16 @@ class CallScenarioHarnessTests(unittest.TestCase):
         self.assertEqual(call.phone_country_questions, 1)
         self.assertEqual(call.phone_confirmation_questions, 1)
 
+    def test_identity_turn_accepts_a_volunteered_email_without_asking_for_it_again(self):
+        call = ScriptedLegalIntakeCall()
+        first = call.caller("I'd like to book a consultation.")
+        self.assertEqual(first, "I'd be glad to help schedule a consultation. What is your full name?")
+        next_question = call.caller("Jordan Reed")
+        self.assertEqual(next_question, "What email address should the firm use to contact you?")
+        next_question = call.caller("jordan@example.test")
+        self.assertIn("callback phone number", next_question)
+        self.assertEqual(call.contact["email"], "jordan@example.test")
+
     def test_us_country_can_be_used_only_after_explicit_country_answer(self):
         self.assertEqual(_clean_phone("4155550100", "America"), "+14155550100")
         self.assertEqual(_clean_phone("+1 (415) 555-0100"), "+14155550100")
