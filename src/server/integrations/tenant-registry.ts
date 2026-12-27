@@ -92,14 +92,25 @@ export async function saveTenantConnectionRecord(tenantId: string, encryptedConn
   if (!encryptedConnection || encryptedConnection.length > 12_000) throw new HttpError(400, 'The firm connection record is invalid.');
   await redisTransaction([
     ['HSET', tenantRecordKey(tenantId), 'connection', encryptedConnection],
+    ['HDEL', tenantRecordKey(tenantId), 'disconnected'],
     ['SADD', TENANT_INDEX_KEY, tenantId.toLowerCase()],
   ]);
 }
 
-/** Remove only the shared database connection; keep the firm in the global directory. */
+/** Check a disconnect tombstone so a stale browser cookie cannot resurrect credentials. */
+export async function isTenantConnectionDisabled(tenantId: string): Promise<boolean> {
+  if (process.env.NODE_ENV === 'test' && !isTenantRegistryConfigured()) return false;
+  const value = await redisRequest<unknown>('/', ['HGET', tenantRecordKey(tenantId), 'disconnected']);
+  return value === '1';
+}
+
+/** Remove the shared database connection for every device; keep the firm visible. */
 export async function deleteTenantConnectionRecord(tenantId: string): Promise<void> {
   if (process.env.NODE_ENV === 'test' && !isTenantRegistryConfigured()) return;
-  await redisRequest<number>('/', ['HDEL', tenantRecordKey(tenantId), 'connection']);
+  await redisTransaction([
+    ['HDEL', tenantRecordKey(tenantId), 'connection'],
+    ['HSET', tenantRecordKey(tenantId), 'disconnected', '1'],
+  ]);
 }
 
 /** Remove a failed onboarding attempt completely from the shared directory. */
