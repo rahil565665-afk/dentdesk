@@ -713,6 +713,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     // the original provider/startup error with a misleading cancellation.
     let pipecatConnectStarted = false;
     let pipecatConnectResolved = false;
+    let quotaExhausted = false;
     runAbortRef.current = runController;
     try {
       const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id, resumeSession, selectedTextOnly);
@@ -1571,6 +1572,61 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 at: new Date().toISOString(),
               });
             }
+            if (message.type === 'repair.quota.exhausted') {
+              const notice = 'The receptionist has reached its usage limit. Please try again later.';
+              quotaExhausted = true;
+              sessionFailed = true;
+              reconnectRequestedRef.current = false;
+              runController.abort();
+              clearTurnResponseTimer();
+              if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
+              heartbeatRef.current = null;
+              if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
+              rolloverTimerRef.current = null;
+              if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
+              resumeAckTimerRef.current = null;
+              voicePhaseRef.current = 'error';
+              setStatus('error');
+              setError(notice);
+              appendTranscript({ role: 'system', text: notice });
+              console.error('[CounselDesk voice quota]', {
+                event: 'provider-usage-limit-exhausted',
+                provider: typeof message.provider === 'string' ? message.provider : 'unknown',
+                component: typeof message.component === 'string' ? message.component : 'unknown',
+                code: typeof message.code === 'string' ? message.code : 'provider_rate_limited',
+                at: new Date().toISOString(),
+              });
+
+              if (!selectedTextOnly) {
+                const finishQuotaNotice = () => {
+                  if (!pipecatConnectResolved || clientRef.current !== client) return;
+                  clientRef.current = null;
+                  setAudioClient(null);
+                  void client.disconnect().catch(() => {});
+                };
+                const speakBrowserFallback = () => {
+                  if (!('speechSynthesis' in window)) {
+                    finishQuotaNotice();
+                    return;
+                  }
+                  window.speechSynthesis.cancel();
+                  const utterance = new SpeechSynthesisUtterance(notice);
+                  utterance.rate = 0.95;
+                  utterance.onend = finishQuotaNotice;
+                  utterance.onerror = finishQuotaNotice;
+                  window.speechSynthesis.speak(utterance);
+                };
+                const quotaAudio = new Audio('/audio/usage-limit-exceeded.mp3');
+                quotaAudio.preload = 'auto';
+                quotaAudio.addEventListener('ended', finishQuotaNotice, { once: true });
+                quotaAudio.addEventListener('error', speakBrowserFallback, { once: true });
+                void quotaAudio.play().catch(speakBrowserFallback);
+              } else if (pipecatConnectResolved && clientRef.current === client) {
+                clientRef.current = null;
+                setAudioClient(null);
+                void client.disconnect().catch(() => {});
+              }
+            }
             if (message.type === 'repair.stt.failover') {
               const provider = typeof message.provider === 'string' ? message.provider : 'gemini';
               const reason = typeof message.reason === 'string' ? message.reason : 'provider_error';
@@ -2050,7 +2106,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           && isPipecatPreReadyDisconnectError(cause);
         // onError and Pipecat's internal fail() may already have recorded the
         // root cause. Do not overwrite it with the secondary disconnect error.
-        if (!(sessionFailed && wasPipecatPreReadyCancellation)) {
+        if (!quotaExhausted && !(sessionFailed && wasPipecatPreReadyCancellation)) {
           sessionFailed = true;
           const connectError = websocketConnectAttempted ? getVoiceConnectError(cause) : null;
           setError(connectError ?? (cause instanceof Error ? cause.message : 'Could not start the voice test. Please try again.'));
