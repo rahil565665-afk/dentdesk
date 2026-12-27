@@ -7,7 +7,7 @@ import { sessionSigningKey } from '../config.js';
 import { currentRequest } from '../request-context.js';
 import { createServerSupabaseClient } from './supabase-server-client.js';
 import { TENANT_MIGRATIONS } from './tenant-migrations.js';
-import { deleteTenantConnectionRecord, getTenantConnectionRecord, getTenantRegistrySnapshotRecord, saveTenantConnectionRecord, saveTenantRegistrySnapshotRecord } from './tenant-registry.js';
+import { deleteTenantConnectionRecord, getTenantConnectionRecord, getTenantRegistrySnapshotRecord, isTenantConnectionDisabled, saveTenantConnectionRecord, saveTenantRegistrySnapshotRecord } from './tenant-registry.js';
 
 type TenantConnection = {
   tenantId: string;
@@ -160,6 +160,9 @@ async function loadTenantConnectionRecord(tenantId: string): Promise<string | nu
     decryptConnection(tenantId, stored);
     return stored;
   }
+  // Explicit shared disconnects are authoritative. Never re-import an old
+  // per-device cookie after the firm has been disconnected application-wide.
+  if (await isTenantConnectionDisabled(tenantId)) return null;
   const requestWithCookies = currentRequest() as RequestWithTenantCookies | undefined;
   const legacy = requestWithCookies?.cookies?.[tenantConnectionCookieName(tenantId)];
   if (!legacy || typeof legacy !== 'string') return null;
