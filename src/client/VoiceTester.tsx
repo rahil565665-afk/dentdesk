@@ -1565,6 +1565,23 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 at: new Date().toISOString(),
               });
             }
+            if (message.type === 'repair.stt.failover') {
+              const provider = typeof message.provider === 'string' ? message.provider : 'gemini';
+              const reason = typeof message.reason === 'string' ? message.reason : 'provider_error';
+              const nextStatus = { provider, state: 'connected', errorCode: null };
+              setSttStatus(nextStatus);
+              appendTranscript({
+                role: 'system',
+                text: 'Speech recognition switched to the Gemini backup. The call is still active.',
+              });
+              setError('');
+              console.warn('[CounselDesk voice STT]', {
+                event: 'speech-recognition-failover',
+                provider,
+                reason,
+                at: new Date().toISOString(),
+              });
+            }
             if (message.type === 'repair.stt.status') {
               const nextStatus = {
                 provider: typeof message.provider === 'string' ? message.provider : 'unknown',

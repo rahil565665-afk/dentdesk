@@ -37,8 +37,8 @@ class VoiceDiagnosticJournal:
         "function_call_started", "function_call_stopped",
         "calendar_request_rejected", "websocket_disconnected", "session_finished",
         "client_runtime_error", "stt_provider_connected", "stt_provider_disconnected",
-        "stt_provider_error", "tts_provider_connected", "tts_provider_disconnected",
-        "tts_provider_error", "tts_provider_failover",
+        "stt_provider_error", "stt_provider_failover", "tts_provider_connected",
+        "tts_provider_disconnected", "tts_provider_error", "tts_provider_failover",
         "audio_ingress_stalled", "audio_ingress_restored",
     }
 
