@@ -38,7 +38,7 @@ Provider credentials (Gemini, Cartesia, Cal.com, and retained Twilio fields) rem
 
 - **Vercel:** one project hosts the Vite dashboard, Node/Express API, and shared FastAPI/Pipecat WebSocket function at `/api/voice`.
 - **Node API:** reads and writes the selected firm's own Supabase project using its encrypted connection retrieved from the shared registry.
-- **Python voice runtime:** one shared Pipecat application handles all clinics. A short-lived tenant-bound voice token identifies the active clinic. The Python task-local `ContextVar` holds the opaque connection cookie only for that WebSocket session, and forwards it to the Node bridge.
+- **Python voice runtime:** one shared Pipecat application handles all clinics. A short-lived tenant-bound voice token identifies the active clinic. The Python task-local `ContextVar` holds the opaque encrypted firm-connection token only for that WebSocket session, and forwards it to the Node bridge. New connections are read from the central registry; no firm connection is issued as a browser cookie.
 - **Clinic database:** each clinic's own Supabase project holds that clinic's workspace settings, encrypted provider keys, call records, consultation records, and related operational metadata.
 - **Shared registry:** Central Supabase stores firm IDs, encrypted Supabase connections, and encrypted profile snapshots for cross-device access. The per-firm Supabase project remains the source of truth for live firm configuration, provider keys, calls, and appointments.
 - **Providers:** Gemini powers conversation reasoning. Speech can use Gemini or Cartesia. Cal.com is optional. Provider keys are configured separately for each clinic.
@@ -63,7 +63,7 @@ Configure these as protected server-side **Production** environment variables in
 
 Required:
 - `DASHBOARD_ADMIN_PASSCODE` — 8–128 characters.
-- `DASHBOARD_SESSION_SECRET` — at least 32 bytes. Signs dashboard sessions and is retained only to decrypt legacy `v1` connection cookies. Current `v2` connection cookies use the stable `TENANT_CREDENTIAL_ENCRYPTION_KEY`.
+- `DASHBOARD_SESSION_SECRET` — at least 32 bytes. Signs dashboard sessions and is retained only to decrypt the oldest legacy `v1` connection-cookie format. Existing encrypted `v2` connection envelopes use the stable `TENANT_CREDENTIAL_ENCRYPTION_KEY` during one-time migration. New connections are stored centrally and are not issued as browser cookies.
 - `PLATFORM_JWT_SIGNING_SECRET` — a 32-byte signing key used only to derive tenant-scoped voice/bridge token keys. The legacy variable name does **not** mean that a platform database exists.
 - `TENANT_CREDENTIAL_ENCRYPTION_KEY` — stable 32-byte AES-256-GCM key encoded as 64 hexadecimal characters; encrypts provider credentials in each firm's database and the shared registry's database connection/profile records.
 - `PLATFORM_SUPABASE_URL` — central project HTTPS URL.
@@ -82,7 +82,7 @@ Prefer entering provider credentials separately in each clinic's Integrations pa
 
 **Required:** the central Supabase URL and secret are server-only bootstrap settings. Firm-specific credentials are entered in the dashboard. Do not use a public or anon key.
 
-Keep `DASHBOARD_SESSION_SECRET` and `TENANT_CREDENTIAL_ENCRYPTION_KEY` stable. Changing them without a controlled migration/rotation can invalidate clinic connection cookies or make saved provider credentials unrecoverable. Do not paste secrets into chat or commit them to source control.
+Keep `DASHBOARD_SESSION_SECRET` and `TENANT_CREDENTIAL_ENCRYPTION_KEY` stable. Changing the session secret invalidates dashboard sessions and the oldest legacy `v1` browser connection cookies; changing the tenant encryption key can make centrally stored firm connections, profile snapshots, or provider credentials unrecoverable. Do not paste secrets into chat or commit them to source control.
 
 ## Local development
 
