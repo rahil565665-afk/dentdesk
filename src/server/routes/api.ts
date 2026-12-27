@@ -538,7 +538,7 @@ apiRouter.put('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
   if (input.workspace.id !== id) throw new HttpError(400, 'The workspace metadata does not match the clinic being reconnected.');
 
   let previousCompany: ManagedCompany | null = null;
-  try { previousCompany = await getCompany(id); } catch { /* The old browser connection may have expired; use the non-secret local workspace copy. */ }
+  try { previousCompany = await getCompany(id); } catch { /* Reconnection can restore a firm that was not reachable through the old shared connection. */ }
   await applyTenantMigrations(input.url, input.secretKey, input.managementToken ?? '');
   const status = await connectTenantSupabase(id, input.url, input.secretKey, req, res);
   const db = await getTenantSupabase(id);
@@ -559,8 +559,10 @@ apiRouter.put('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
     });
     await updateCompany(id, { integration_status: source.integration_status ?? {} });
   }
+  const currentCompany = await getCompany(id);
+  await saveTenantRegistrySnapshot(id, currentCompany as unknown as Record<string, unknown>);
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ ok: true, supabase: status, message: 'This clinic’s own Supabase project is connected. Its connection is kept in an encrypted HttpOnly cookie in this browser; no central database is used.' });
+  res.json({ ok: true, supabase: status, message: 'This firm’s own Supabase project is connected. Its encrypted connection is saved in the shared registry for all authorized devices.' });
 }));
 
 
