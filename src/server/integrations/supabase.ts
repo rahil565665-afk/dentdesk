@@ -347,6 +347,7 @@ export interface VoiceDiagnosticEvent {
     | 'stt_provider_error' | 'stt_provider_failover'
     | 'tts_provider_connected' | 'tts_provider_disconnected'
     | 'tts_provider_error' | 'tts_provider_failover'
+    | 'provider_quota_exhausted'
     | 'audio_ingress_stalled' | 'audio_ingress_restored';
   severity: 'info' | 'warning' | 'error';
   code?: string;
