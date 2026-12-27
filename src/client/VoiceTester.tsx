@@ -1202,6 +1202,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               }
             }
             setError(failure.message);
+            if (failure.fatal && selectedTextOnly && textScriptRef.current.running) {
+              stopTextScript('Custom text test stopped because the voice runtime reported a fatal session error.', true);
+            }
             if (failure.fatal && selectedTextOnly && textSmokeRef.current.running) {
               const smoke = textSmokeRef.current;
               if (smoke.timeout !== null) window.clearTimeout(smoke.timeout);
@@ -1639,6 +1642,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               });
               if (textSmokeRef.current.running) {
                 stopTextSmoke("Smoke test input was rejected by the voice runtime (" + code + ").", true);
+              } else if (textScriptRef.current.running) {
+                stopTextScript("Custom text test input was rejected by the voice runtime (" + code + ").", true);
               } else {
                 setError("The voice runtime rejected the typed message (" + code + ").");
               }
@@ -2432,7 +2437,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               ? event.details.code
               : event.event_type === 'integration_test_run' ? 'provider_test_run' : 'no_code';
             const provider = typeof event.details.provider === 'string' ? event.details.provider : 'unknown';
-            const stage = event.event_type.replace(/^voice\\./, '');
+            const stage = event.event_type.replace(/^voice\./, '');
             return <div className="readiness-row diagnostic-event" key={event.id}>
               <span className="provider-name">
                 <strong>{stage}</strong>
