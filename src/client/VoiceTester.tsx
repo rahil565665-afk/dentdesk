@@ -2416,14 +2416,27 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       {diagnostics.length > 0 ? (
         <div className="readiness-list">
           {diagnostics.slice(0, 30).map((event) => {
-            const severity = typeof event.details.severity === 'string' ? event.details.severity : 'info';
-            const code = typeof event.details.code === 'string' ? event.details.code : 'no_code';
+            const testResults = Array.isArray(event.details.results)
+              ? event.details.results.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+              : [];
+            const testSummary = testResults.map((item) => {
+              const id = typeof item.id === 'string' ? item.id : 'check';
+              const result = typeof item.status === 'string' ? item.status : 'unknown';
+              return `${id}: ${result}`;
+            }).join(' · ');
+            const hasTestFailure = testResults.some((item) => item.status === 'failed');
+            const severity = typeof event.details.severity === 'string'
+              ? event.details.severity
+              : hasTestFailure ? 'error' : 'info';
+            const code = typeof event.details.code === 'string'
+              ? event.details.code
+              : event.event_type === 'integration_test_run' ? 'provider_test_run' : 'no_code';
             const provider = typeof event.details.provider === 'string' ? event.details.provider : 'unknown';
-            const stage = event.event_type.replace(/^voice\./, '');
+            const stage = event.event_type.replace(/^voice\\./, '');
             return <div className="readiness-row diagnostic-event" key={event.id}>
               <span className="provider-name">
                 <strong>{stage}</strong>
-                <small>{code} · {provider} · {new Date(event.created_at).toLocaleString()}</small>
+                <small>{testSummary ? `${testSummary} · ` : ''}{code} · {provider} · {new Date(event.created_at).toLocaleString()}</small>
               </span>
               <span className={`readiness-state ${severity === 'error' ? 'failed' : severity === 'warning' ? 'warning' : ''}`}>
                 <i />{severity}
