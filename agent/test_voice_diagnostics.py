@@ -3,10 +3,76 @@
 import unittest
 from types import SimpleNamespace
 
-from voice_diagnostics import AudioIngressWatchdog, VoiceAudioIngressMetrics, VoiceDiagnosticJournal, classify_voice_provider_error
+from voice_diagnostics import (
+    AudioIngressWatchdog,
+    VoiceAudioIngressMetrics,
+    VoiceDiagnosticJournal,
+    classify_voice_provider_error,
+    is_cartesia_error_recoverable_by_fallback,
+)
 
 
 class VoiceDiagnosticsTests(unittest.TestCase):
+    def test_cartesia_primary_failures_are_recoverable_when_gemini_fallback_exists(self):
+        self.assertTrue(
+            is_cartesia_error_recoverable_by_fallback(
+                "cartesia",
+                "CartesiaTurnsSTTService",
+                False,
+                stt_fallback_available=True,
+                tts_fallback_available=True,
+            )
+        )
+        self.assertTrue(
+            is_cartesia_error_recoverable_by_fallback(
+                "cartesia",
+                "CartesiaTTSService",
+                False,
+                stt_fallback_available=False,
+                tts_fallback_available=True,
+            )
+        )
+
+    def test_cartesia_error_is_not_marked_recoverable_without_its_fallback(self):
+        self.assertFalse(
+            is_cartesia_error_recoverable_by_fallback(
+                "cartesia",
+                "CartesiaTurnsSTTService",
+                False,
+                stt_fallback_available=False,
+                tts_fallback_available=True,
+            )
+        )
+        self.assertFalse(
+            is_cartesia_error_recoverable_by_fallback(
+                "cartesia",
+                "CartesiaTTSService",
+                False,
+                stt_fallback_available=True,
+                tts_fallback_available=False,
+            )
+        )
+
+    def test_fatal_and_non_cartesia_errors_are_never_hidden_as_fallback_recoverable(self):
+        self.assertFalse(
+            is_cartesia_error_recoverable_by_fallback(
+                "cartesia",
+                "CartesiaTTSService",
+                True,
+                stt_fallback_available=True,
+                tts_fallback_available=True,
+            )
+        )
+        self.assertFalse(
+            is_cartesia_error_recoverable_by_fallback(
+                "gemini",
+                "GoogleLLMService",
+                False,
+                stt_fallback_available=True,
+                tts_fallback_available=True,
+            )
+        )
+
     def test_provider_errors_map_to_safe_stable_codes(self):
         cases = {
             "HTTP 401 unauthorized": "provider_auth_rejected",
