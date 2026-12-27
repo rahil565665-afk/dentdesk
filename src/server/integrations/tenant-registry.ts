@@ -1,3 +1,4 @@
+import { currentRequest } from '../request-context.js';
 import { HttpError } from '../http.js';
 
 const TENANT_INDEX_KEY = 'counseldesk:tenant-registry:v1:ids';
@@ -31,6 +32,8 @@ export function isTenantRegistryConfigured(): boolean {
 async function redisRequest<T>(path: string, body?: unknown): Promise<T> {
   const { url, token } = redisConfig();
   let response: globalThis.Response;
+  const request = currentRequest() as (import('express').Request & { __tenantRegistrySyncToken?: string }) | undefined;
+  const incomingSyncToken = request?.__tenantRegistrySyncToken || request?.get('upstash-sync-token');
   try {
     response = await fetch(`${url}${path}`, {
       method: 'POST',
@@ -38,6 +41,7 @@ async function redisRequest<T>(path: string, body?: unknown): Promise<T> {
         Authorization: `Bearer ${token}`,
         Accept: 'application/json',
         'Content-Type': 'application/json',
+        ...(incomingSyncToken ? { 'Upstash-Sync-Token': incomingSyncToken } : {}),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(8_000),
@@ -46,6 +50,16 @@ async function redisRequest<T>(path: string, body?: unknown): Promise<T> {
     });
   } catch {
     throw new HttpError(503, 'The shared firm directory is temporarily unreachable. Check the Redis connection and retry.');
+  }
+  // Carry Upstash's primary-state checkpoint through this request and back to
+  // the browser. The next API call can then read from a replica only after it
+  // has caught up with the write performed by this call.
+  const nextSyncToken = response.headers.get('upstash-sync-token');
+  if (nextSyncToken) {
+    if (request) {
+      request.__tenantRegistrySyncToken = nextSyncToken;
+      (request as import('express').Request & { res?: import('express').Response }).res?.setHeader('upstash-sync-token', nextSyncToken);
+    }
   }
   if (!response.ok) {
     console.error('[tenant-registry] Redis request failed', { status: response.status });
