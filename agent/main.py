@@ -62,7 +62,15 @@ if __package__:
     from .calcom import CalComClient, CalComError
     from .availability import get_open_consultation_slots
     from .scheduling import AvailabilityWindowError, find_exact_available_slot
-    from .voice_diagnostics import AudioIngressWatchdog, VoiceAudioIngressMetrics, VoiceDiagnosticJournal, classify_voice_provider_error, is_cartesia_error_recoverable_by_fallback
+    from .voice_diagnostics import (
+        AudioIngressWatchdog,
+        VoiceAudioIngressMetrics,
+        VoiceDiagnosticJournal,
+        classify_voice_provider_error,
+        classify_voice_processor_kind,
+        is_cartesia_error_recoverable_by_fallback,
+        should_recover_gemini_llm_error,
+    )
     from .supabase_config import (
         TenantConfigError,
         reset_bridge_context,
@@ -79,7 +87,15 @@ else:
     from calcom import CalComClient, CalComError
     from availability import get_open_consultation_slots
     from scheduling import AvailabilityWindowError, find_exact_available_slot
-    from voice_diagnostics import AudioIngressWatchdog, VoiceAudioIngressMetrics, VoiceDiagnosticJournal, classify_voice_provider_error, is_cartesia_error_recoverable_by_fallback
+    from voice_diagnostics import (
+        AudioIngressWatchdog,
+        VoiceAudioIngressMetrics,
+        VoiceDiagnosticJournal,
+        classify_voice_provider_error,
+        classify_voice_processor_kind,
+        is_cartesia_error_recoverable_by_fallback,
+        should_recover_gemini_llm_error,
+    )
     from supabase_config import (
         TenantConfigError,
         reset_bridge_context,
@@ -993,7 +1009,7 @@ async def _run_session(
     """Run one tenant-scoped Pipecat pipeline with preloaded firm configuration."""
     session_started_at = asyncio.get_running_loop().time()
     session_id = secrets.token_hex(8)
-    session_diagnostics = {"heartbeats": 0, "resume_messages": 0, "disconnects": 0, "text_only": text_only, "smoke_step": 0, "client_ready": False, "microphone_track_started_at": None, "audio_ingress_stall_events": 0}
+    session_diagnostics = {"heartbeats": 0, "resume_messages": 0, "disconnects": 0, "text_only": text_only, "smoke_step": 0, "client_ready": False, "microphone_track_started_at": None, "audio_ingress_stall_events": 0, "tts_unavailable_notice_sent": False}
     llm_recovery_state = {
         "turn": 0,
         "retry_count": 0,
@@ -2064,8 +2080,25 @@ RECOVERED SESSION SAFETY (highest priority):
     async def on_pipeline_error(_worker: Any, frame: ErrorFrame) -> None:
         processor = getattr(frame, "processor", None)
         processor_name = type(processor).__name__ if processor is not None else "unknown"
-        processor_folded = processor_name.casefold()
-        provider = "cartesia" if "cartesia" in processor_folded else "gemini" if any(marker in processor_folded for marker in ("google", "gemini", "llm")) else "unknown"
+        processor_kind = classify_voice_processor_kind(
+            processor,
+            llm_processor=llm,
+            stt_switcher=stt_switcher,
+            tts_switcher=tts_switcher,
+        )
+        # Attribute a ServiceSwitcher failure to the active child service; its
+        # generic class name otherwise hides whether STT or TTS actually failed.
+        provider_source = processor
+        if processor is stt_switcher and stt_switcher is not None:
+            provider_source = stt_switcher.strategy.active_service
+        elif processor is tts_switcher and tts_switcher is not None:
+            provider_source = tts_switcher.strategy.active_service
+        provider_name = type(provider_source).__name__.casefold() if provider_source is not None else ""
+        provider = (
+            "cartesia" if "cartesia" in provider_name
+            else "gemini" if any(marker in provider_name for marker in ("google", "gemini", "llm"))
+            else "unknown"
+        )
         error_text = getattr(frame, "error", "")
         error_code = classify_voice_provider_error(error_text)
         fatal = getattr(frame, "fatal", False) is True
@@ -2080,14 +2113,26 @@ RECOVERED SESSION SAFETY (highest priority):
             tts_fallback_available=(
                 tts_switcher is not None and cartesia_tts_fallback is not None
             ),
+            processor_kind=processor_kind,
         )
-        # A failed Cartesia processor is not a failed voice session when its
-        # Gemini replacement is configured. Keep this as a warning and tell
-        # the browser not to tear down the healthy WebSocket/other processors.
+        # If Cartesia and its Gemini backup both fail, do not turn a speech
+        # quota error into another LLM generation or a transport restart.
+        speech_output_unavailable = (
+            processor_kind == "tts"
+            and not fatal
+            and not recoverable_by_fallback
+        )
+        notify_speech_output_unavailable = (
+            speech_output_unavailable
+            and not session_diagnostics["tts_unavailable_notice_sent"]
+        )
+        if notify_speech_output_unavailable:
+            session_diagnostics["tts_unavailable_notice_sent"] = True
         severity = (
-            "warning"
-            if recoverable_by_fallback
-            else "error" if fatal or not processor_usable else "warning"
+            "error" if speech_output_unavailable
+            else "warning" if recoverable_by_fallback
+            else "error" if fatal or not processor_usable
+            else "warning"
         )
         record_diagnostic(
             "pipeline_error",
@@ -2099,29 +2144,39 @@ RECOVERED SESSION SAFETY (highest priority):
         )
         session_logger.log(
             logging.WARNING if recoverable_by_fallback or severity == "warning" else logging.ERROR,
-            "Pipecat pipeline error (session=%s code=%s provider=%s processor=%s fatal=%s processor_usable=%s recoverable_by_fallback=%s)",
+            "Pipecat pipeline error (session=%s code=%s provider=%s processor=%s processor_kind=%s fatal=%s processor_usable=%s recoverable_by_fallback=%s speech_output_unavailable=%s)",
             session_id,
             error_code,
             provider,
             processor_name,
+            processor_kind,
             fatal,
             processor_usable,
             recoverable_by_fallback,
+            speech_output_unavailable,
         )
-        try:
-            await rtvi.send_server_message({
-                "type": "repair.runtime.diagnostic",
-                "stage": "pipeline_error",
-                "code": error_code,
-                "fatal": fatal,
-                "provider": provider,
-                "processor": processor_name,
-                "processorUsable": processor_usable,
-                "recoverableByFallback": recoverable_by_fallback,
-            })
-        except (RuntimeError, OSError):
-            pass
-        if provider == "gemini" and not fatal:
+        # Preserve every provider event in logs, but send only one TTS-unavailable
+        # message per session so duplicate ErrorFrames do not flash/rebuild the UI.
+        if not speech_output_unavailable or notify_speech_output_unavailable or recoverable_by_fallback or fatal or processor_kind != "tts":
+            try:
+                await rtvi.send_server_message({
+                    "type": "repair.runtime.diagnostic",
+                    "stage": "pipeline_error",
+                    "code": error_code,
+                    "fatal": fatal,
+                    "provider": provider,
+                    "processor": processor_name,
+                    "processorKind": processor_kind,
+                    "processorUsable": processor_usable,
+                    "recoverableByFallback": recoverable_by_fallback,
+                    "speechOutputUnavailable": speech_output_unavailable,
+                })
+            except (RuntimeError, OSError):
+                pass
+        # Only the actual conversation LLM may trigger a generation retry.
+        # Gemini STT/TTS errors and their ServiceSwitcher wrappers are speech
+        # failures, not generation failures.
+        if should_recover_gemini_llm_error(processor, llm, fatal):
             await recover_gemini_turn(error_code, processor_usable=processor_usable)
 
     @llm.event_handler("on_completion_timeout")
