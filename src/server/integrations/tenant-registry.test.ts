@@ -5,6 +5,7 @@ import {
   deleteTenantRegistryEntry,
   getTenantConnectionRecord,
   getTenantRegistrySnapshotRecord,
+  isTenantConnectionDisabled,
   listTenantRegistryIds,
   saveTenantConnectionRecord,
   saveTenantRegistrySnapshotRecord,
@@ -92,6 +93,7 @@ test('disconnect removes credentials but preserves directory membership and the 
   await deleteTenantConnectionRecord(tenantA);
 
   assert.equal(await getTenantConnectionRecord(tenantA), null);
+  assert.equal(await isTenantConnectionDisabled(tenantA), true);
   assert.equal(await getTenantRegistrySnapshotRecord(tenantA), 'encrypted-profile');
   assert.deepEqual(await listTenantRegistryIds(), [tenantA]);
 });
