@@ -808,11 +808,13 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
             "\n\n@APP.websocket",
             1,
         )[0]
-        self.assertIn('@stt.event_handler("on_connected")', session)
-        self.assertIn('@stt.event_handler("on_disconnected")', session)
-        self.assertIn('@stt.event_handler("on_connection_error")', session)
-        self.assertIn('@stt.event_handler("on_turn_update")', session)
-        self.assertIn('@stt.event_handler("on_turn_end")', session)
+        self.assertIn("for provider_service, provider_code, provider_label in stt_provider_services:", session)
+        self.assertIn('@service.event_handler("on_connected")', session)
+        self.assertIn('@service.event_handler("on_disconnected")', session)
+        self.assertIn('@service.event_handler("on_connection_error")', session)
+        self.assertIn('@cartesia_stt_service.event_handler("on_turn_update")', session)
+        self.assertIn('@cartesia_stt_service.event_handler("on_turn_end")', session)
+        self.assertIn('"type": "repair.stt.failover"', session)
         self.assertIn("audio_ingress_metrics.snapshot()", session)
         self.assertIn("class VoiceAudioIngressObserver(BaseObserver)", source)
         observer = source.split("class VoiceAudioIngressObserver", 1)[1].split(

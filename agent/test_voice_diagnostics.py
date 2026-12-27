@@ -136,6 +136,22 @@ class VoiceDiagnosticsTests(unittest.TestCase):
         self.assertNotIn("text", event)
         self.assertNotIn("transcript", event)
 
+    def test_stt_provider_failover_is_a_supported_content_free_session_event(self):
+        journal = VoiceDiagnosticJournal("0123456789abcdef")
+        event = journal.record(
+            "stt_provider_failover",
+            severity="warning",
+            code="provider_rate_limited",
+            provider="gemini",
+            processor="ServiceSwitcher",
+            count=12,
+        )
+        self.assertIsNotNone(event)
+        self.assertEqual(event["stage"], "stt_provider_failover")
+        self.assertEqual(event["provider"], "gemini")
+        self.assertEqual(event["code"], "provider_rate_limited")
+        self.assertNotIn("transcript", event)
+
     def test_calendar_rejection_is_a_supported_content_free_session_event(self):
         journal = VoiceDiagnosticJournal("c933bee78de63453")
         event = journal.record(
