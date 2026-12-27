@@ -32,14 +32,11 @@ import {
   getTenantSupabaseStatus,
   getTenantSupabase,
   getTenantSupabaseConnectionCookie,
-  tenantConnectionCookieName,
-  migrateLegacyTenantConnection,
   getTenantRegistrySnapshot,
   saveTenantRegistrySnapshot,
   getTenantIntegrationSecret,
   isVoiceDatabaseSchemaReady,
   upgradeTenantSupabaseSchema,
-  saveTenantIntegrationSecret,
 } from '../integrations/tenant-supabase.js';
 import { listTenantRegistryIds } from '../integrations/tenant-registry.js';
 import { calcomIntegrationStatus, cartesiaIntegrationStatus, type ProviderIntegrationStatus } from '../integrations/provider-status.js';
@@ -255,32 +252,15 @@ const legacyDirectoryEntrySchema = z.object({
 apiRouter.post('/tenants/migrate-local', asyncRoute(async (req, res) => {
   await requirePlatformAdmin(req);
   const input = parseBody(z.object({ entries: z.array(legacyDirectoryEntrySchema).max(200) }).strict(), req.body);
-  let migratedCount = 0;
-  let disconnectedCount = 0;
   for (const entry of input.entries) {
     const id = entry.id.toLowerCase();
-    // Preserve the visible firm profile even where the old browser no longer has its connection cookie.
+    // The caller's legacy cookies are path-scoped to each individual firm URL.
+    // This request cannot receive them; the client follows with one GET per firm
+    // so the correct cookie is sent and migrated by loadTenantConnectionRecord().
     await saveTenantRegistrySnapshot(id, { ...entry, id });
-    const encoded = req.cookies?.[tenantConnectionCookieName(id)];
-    if (!encoded || typeof encoded !== 'string') {
-      disconnectedCount += 1;
-      continue;
-    }
-    try {
-      await migrateLegacyTenantConnection(id, encoded);
-      const company = await getCompany(id);
-      await saveTenantRegistrySnapshot(id, company as unknown as Record<string, unknown>);
-      migratedCount += 1;
-    } catch (error) {
-      console.warn('[tenant-registry] legacy firm import could not verify connection', {
-        tenantId: id,
-        errorType: error instanceof Error ? error.name : 'UnknownError',
-      });
-      disconnectedCount += 1;
-    }
   }
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ ok: true, migratedCount, disconnectedCount });
+  res.json({ ok: true, importedProfiles: input.entries.length });
 }));
 
 /** The authenticated global directory is sourced from durable server-side storage, never localStorage. */
@@ -561,14 +541,15 @@ apiRouter.put('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
   const existing = await db.from('dentdesk_firm').select('id').eq('id', id).maybeSingle();
   if (existing.error) throw new HttpError(503, 'Could not check the workspace record in the newly connected Supabase project.');
   if (!existing.data) {
-    const source = previousCompany ?? input.workspace as ManagedCompany;
+    const sharedSnapshot = await getTenantRegistrySnapshot(id);
+    const source = previousCompany ?? (sharedSnapshot as unknown as ManagedCompany | null) ?? input.workspace as ManagedCompany;
     await createCompany({
       id,
       slug: source.slug,
       name: source.name,
       businessType: source.business_type,
       timezone: source.timezone,
-      receptionistConfig: previousCompany
+      receptionistConfig: previousCompany || sharedSnapshot
         ? source.receptionist_config
         : { ...source.receptionist_config, profile_needs_setup: true },
     });
