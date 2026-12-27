@@ -161,7 +161,7 @@ CI runs TypeScript checks, Node integration tests, the Vite production build, Py
 
 Before replacing the existing Production release:
 1. Confirm every clinic's own Supabase project has migrations 0001 and 0002 applied.
-2. Configure the required Vercel variables above; do not add platform Supabase variables.
+2. Configure `PLATFORM_SUPABASE_URL` and `PLATFORM_SUPABASE_SECRET_KEY` for Preview and Production, plus the existing dashboard and encryption secrets. The central Supabase credential must be a server-only `sb_secret_*` or legacy `service_role` key; never use a publishable or anon key.
 3. Test connecting, disconnecting, reconnecting, and reloading at least two clinics with different Supabase projects in the same browser.
 4. Test that clinic A cannot read clinic B's settings, provider credentials, call logs, or consultations.
 5. Test a second browser/device and confirm that each clinic requires its own independent connection there.
@@ -172,7 +172,7 @@ A green CI build does not substitute for live Supabase, provider, voice, and ten
 
 ## Repository layout
 
-- `src/client/` — dashboard, browser-local clinic directory, settings, integrations, call activity, and voice tester.
+- `src/client/` — dashboard, one-time legacy directory migration UI, settings, integrations, call activity, and voice tester.
 - `src/server/` — Node API, passcode authentication, clinic-scoped encrypted connection handling, and Supabase access.
 - `api/voice.py` — Vercel Python Function entrypoint for the shared voice runtime.
 - `agent/` — Pipecat voice pipeline, task-local clinic bridge context, scheduling, and provider adapters.
