@@ -11,6 +11,7 @@ import {
   listTenantRegistryIds,
   saveTenantConnectionRecord,
   saveTenantRegistrySnapshotRecord,
+  verifyTenantRegistryConnection,
 } from './tenant-registry.js';
 
 const tenantA = '00000000-0000-4000-8000-000000000001';
@@ -59,6 +60,7 @@ function configure() {
       }
       if (operation === 'SREM') return { result: sets.get(key!)?.delete(field!) ? 1 : 0 };
       if (operation === 'SMEMBERS') return { result: [...(sets.get(key!) ?? [])] };
+      if (operation === 'PING') return { result: 'PONG' };
       throw new Error('Unexpected Redis command: ' + operation);
     };
     const response = (result: unknown) => new Response(JSON.stringify(result), {
@@ -79,6 +81,11 @@ afterEach(() => {
   if (originalEnv.token === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN;
   else process.env.UPSTASH_REDIS_REST_TOKEN = originalEnv.token;
   globalThis.fetch = originalFetch;
+});
+
+test('verifies a live connection to the shared registry', async () => {
+  configure();
+  await verifyTenantRegistryConnection();
 });
 
 test('persists firm connections and profile snapshots in shared storage for any device', async () => {
