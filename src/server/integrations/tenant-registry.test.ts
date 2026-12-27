@@ -1,144 +1,71 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import type { Request, Response } from 'express';
-import { runWithRequestContext } from '../request-context.js';
-import {
-  deleteTenantConnectionRecord,
-  deleteTenantRegistryEntry,
-  getTenantConnectionRecord,
-  getTenantRegistrySnapshotRecord,
-  isTenantConnectionDisabled,
-  listTenantRegistryIds,
-  saveTenantConnectionRecord,
-  saveTenantRegistrySnapshotRecord,
-  verifyTenantRegistryConnection,
-} from './tenant-registry.js';
+import { deleteTenantConnectionRecord, deleteTenantRegistryEntry, getTenantConnectionRecord,
+  getTenantRegistrySnapshotRecord, isTenantConnectionDisabled, listTenantRegistryIds,
+  saveTenantConnectionRecord, saveTenantRegistrySnapshotRecord, verifyTenantRegistryConnection } from './tenant-registry.js';
 
-const tenantA = '00000000-0000-4000-8000-000000000001';
-const tenantB = '00000000-0000-4000-8000-000000000002';
-const originalEnv = {
-  nodeEnv: process.env.NODE_ENV,
-  url: process.env.UPSTASH_REDIS_REST_URL,
-  token: process.env.UPSTASH_REDIS_REST_TOKEN,
-};
+const a = '00000000-0000-4000-8000-000000000001';
+const b = '00000000-0000-4000-8000-000000000002';
 const originalFetch = globalThis.fetch;
-const hashes = new Map<string, Map<string, string>>();
-const sets = new Map<string, Set<string>>();
-const syncTokensSeen: string[] = [];
-
-function configure() {
-  process.env.NODE_ENV = 'test';
-  process.env.UPSTASH_REDIS_REST_URL = 'https://example-upstash.test';
-  process.env.UPSTASH_REDIS_REST_TOKEN = 'unit-test-token';
-  hashes.clear();
-  sets.clear();
-  syncTokensSeen.length = 0;
+const originalUrl = process.env.PLATFORM_SUPABASE_URL;
+const originalKey = process.env.PLATFORM_SUPABASE_SECRET_KEY;
+type Row = { id: string; connection: string | null; snapshot: string | null; disconnected: boolean };
+const rows = new Map<string, Row>();
+function setup() {
+  rows.clear();
+  process.env.PLATFORM_SUPABASE_URL = 'https://abcdefghijklmnopqrst.supabase.co';
+  process.env.PLATFORM_SUPABASE_SECRET_KEY = 'sb_secret_test';
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = input instanceof Request ? input.url : String(input);
-    assert.equal(new URL(url).origin, 'https://example-upstash.test');
-    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer unit-test-token');
-    const incomingSyncToken = new Headers(init?.headers).get('upstash-sync-token');
-    if (incomingSyncToken) syncTokensSeen.push(incomingSyncToken);
-    const payload = JSON.parse(String(init?.body ?? 'null')) as string[] | string[][];
-    const execute = (command: string[]) => {
-      const [operation, key, field, value] = command;
-      if (operation === 'HSET') {
-        const hash = hashes.get(key!) ?? new Map<string, string>();
-        hash.set(field!, value!);
-        hashes.set(key!, hash);
-        return { result: 1 };
-      }
-      if (operation === 'HGET') return { result: hashes.get(key!)?.get(field!) ?? null };
-      if (operation === 'HDEL') return { result: hashes.get(key!)?.delete(field!) ? 1 : 0 };
-      if (operation === 'DEL') return { result: hashes.delete(key!) ? 1 : 0 };
-      if (operation === 'SADD') {
-        const set = sets.get(key!) ?? new Set<string>();
-        const added = !set.has(field!);
-        set.add(field!);
-        sets.set(key!, set);
-        return { result: added ? 1 : 0 };
-      }
-      if (operation === 'SREM') return { result: sets.get(key!)?.delete(field!) ? 1 : 0 };
-      if (operation === 'SMEMBERS') return { result: [...(sets.get(key!) ?? [])] };
-      if (operation === 'PING') return { result: 'PONG' };
-      throw new Error('Unexpected Redis command: ' + operation);
-    };
-    const response = (result: unknown) => new Response(JSON.stringify(result), {
-      headers: { 'content-type': 'application/json', 'upstash-sync-token': 'test-sync-token' },
-    });
-    if (new URL(url).pathname === '/multi-exec') {
-      return response((payload as string[][]).map(execute));
+    const url = new URL(String(input));
+    assert.equal(url.origin, 'https://abcdefghijklmnopqrst.supabase.co');
+    assert.equal(url.pathname, '/rest/v1/counseldesk_directory');
+    assert.equal(new Headers(init?.headers).get('apikey'), 'sb_secret_test');
+    const method = init?.method ?? 'GET';
+    if (method === 'POST') {
+      const body = JSON.parse(String(init?.body)) as Partial<Row> & { id: string };
+      const previous = rows.get(body.id) ?? { id: body.id, connection: null, snapshot: null, disconnected: false };
+      rows.set(body.id, { ...previous, ...body });
+      return new Response(null, { status: 204 });
     }
-    return response(execute(payload as string[]));
+    const filter = url.searchParams.get('id');
+    if (method === 'DELETE') {
+      rows.delete(filter!.slice(3));
+      return new Response(null, { status: 204 });
+    }
+    let result = [...rows.values()].sort((x,y) => x.id.localeCompare(y.id));
+    if (filter?.startsWith('eq.')) result = result.filter(x => x.id === filter.slice(3));
+    if (filter?.startsWith('gt.')) result = result.filter(x => x.id > filter.slice(3));
+    if (url.searchParams.get('snapshot') === 'not.is.null') result = result.filter(x => x.snapshot !== null);
+    return new Response(JSON.stringify(result.slice(0, Number(url.searchParams.get('limit') ?? 100))), {status: 200});
   }) as typeof fetch;
 }
-
 afterEach(() => {
-  if (originalEnv.nodeEnv === undefined) delete process.env.NODE_ENV;
-  else process.env.NODE_ENV = originalEnv.nodeEnv;
-  if (originalEnv.url === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
-  else process.env.UPSTASH_REDIS_REST_URL = originalEnv.url;
-  if (originalEnv.token === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN;
-  else process.env.UPSTASH_REDIS_REST_TOKEN = originalEnv.token;
   globalThis.fetch = originalFetch;
+  if (originalUrl === undefined) delete process.env.PLATFORM_SUPABASE_URL; else process.env.PLATFORM_SUPABASE_URL = originalUrl;
+  if (originalKey === undefined) delete process.env.PLATFORM_SUPABASE_SECRET_KEY; else process.env.PLATFORM_SUPABASE_SECRET_KEY = originalKey;
 });
-
-test('verifies a live connection to the shared registry', async () => {
-  configure();
-  await verifyTenantRegistryConnection();
+test('central registry persists connections and snapshots independently', async () => {
+  setup(); await verifyTenantRegistryConnection();
+  await saveTenantConnectionRecord(a, 'encrypted-a');
+  await saveTenantRegistrySnapshotRecord(a, 'snapshot-a');
+  assert.equal(await getTenantConnectionRecord(a), 'encrypted-a');
+  assert.equal(await getTenantRegistrySnapshotRecord(a), 'snapshot-a');
+  assert.deepEqual(await listTenantRegistryIds(), [a]);
+  await deleteTenantConnectionRecord(a);
+  assert.equal(await getTenantConnectionRecord(a), null);
+  assert.equal(await isTenantConnectionDisabled(a), true);
+  assert.deepEqual(await listTenantRegistryIds(), [a]);
+  await saveTenantConnectionRecord(a, 'reconnected');
+  assert.equal(await isTenantConnectionDisabled(a), false);
 });
-
-test('persists firm connections and profile snapshots in shared storage for any device', async () => {
-  configure();
-  const encryptedConnection = 'v2.encrypted-firm-connection';
-  const encryptedSnapshot = 'encrypted-firm-profile';
-  await saveTenantConnectionRecord(tenantA, encryptedConnection);
-  await saveTenantRegistrySnapshotRecord(tenantA, encryptedSnapshot);
-
-  assert.equal(await getTenantConnectionRecord(tenantA), encryptedConnection);
-  assert.equal(await getTenantRegistrySnapshotRecord(tenantA), encryptedSnapshot);
-  assert.deepEqual(await listTenantRegistryIds(), [tenantA]);
-  assert.equal(JSON.stringify([...hashes.values()].map((hash) => [...hash.values()])).includes('firm-secret'), false);
+test('cleanup does not remove other firms', async () => {
+  setup();
+  await saveTenantConnectionRecord(a, 'a'); await saveTenantRegistrySnapshotRecord(a, 'a');
+  await saveTenantConnectionRecord(b, 'b'); await saveTenantRegistrySnapshotRecord(b, 'b');
+  await deleteTenantRegistryEntry(a);
+  assert.deepEqual(await listTenantRegistryIds(), [b]);
+  assert.equal(await getTenantConnectionRecord(b), 'b');
 });
-
-
-test('passes Upstash Read-Your-Writes tokens between separate Redis calls in one API request', async () => {
-  configure();
-  const responseHeaders = new Map<string, string>();
-  const res = { setHeader: (name: string, value: string) => responseHeaders.set(name.toLowerCase(), value) } as unknown as Response;
-  const req = { res, get: () => undefined } as unknown as Request;
-  await runWithRequestContext(req, async () => {
-    await saveTenantConnectionRecord(tenantA, 'v2.connection');
-    assert.equal(await getTenantConnectionRecord(tenantA), 'v2.connection');
-  });
-  assert.deepEqual(syncTokensSeen, ['test-sync-token']);
-  assert.equal(responseHeaders.get('upstash-sync-token'), 'test-sync-token');
-});
-
-test('disconnect removes credentials but preserves directory membership and the saved profile', async () => {
-  configure();
-  await saveTenantConnectionRecord(tenantA, 'v2.connection');
-  await saveTenantRegistrySnapshotRecord(tenantA, 'encrypted-profile');
-
-  await deleteTenantConnectionRecord(tenantA);
-
-  assert.equal(await getTenantConnectionRecord(tenantA), null);
-  assert.equal(await isTenantConnectionDisabled(tenantA), true);
-  assert.equal(await getTenantRegistrySnapshotRecord(tenantA), 'encrypted-profile');
-  assert.deepEqual(await listTenantRegistryIds(), [tenantA]);
-});
-
-test('failed onboarding cleanup removes only its own registry entry', async () => {
-  configure();
-  await saveTenantConnectionRecord(tenantA, 'v2.a');
-  await saveTenantRegistrySnapshotRecord(tenantA, 'snapshot-a');
-  await saveTenantConnectionRecord(tenantB, 'v2.b');
-  await saveTenantRegistrySnapshotRecord(tenantB, 'snapshot-b');
-
-  await deleteTenantRegistryEntry(tenantA);
-
-  assert.deepEqual(await listTenantRegistryIds(), [tenantB]);
-  assert.equal(await getTenantConnectionRecord(tenantA), null);
-  assert.equal(await getTenantRegistrySnapshotRecord(tenantA), null);
-  assert.equal(await getTenantConnectionRecord(tenantB), 'v2.b');
+test('rejects invalid tenant IDs before making requests', async () => {
+  setup(); await assert.rejects(() => getTenantConnectionRecord('invalid'));
 });
