@@ -2,6 +2,7 @@ import type {} from '../express.js';
 import type { Company } from '../types.js';
 import type { ProviderIntegrationStatus } from './provider-status.js';
 import { getTenantSupabase, saveTenantRegistrySnapshot } from './tenant-supabase.js';
+import { deleteTenantRegistryEntry } from './tenant-registry.js';
 import { HttpError } from '../http.js';
 
 export type ManagedCompany = Company & {
@@ -84,6 +85,7 @@ export async function deleteCompany(tenantId: string): Promise<void> {
     });
     throw new HttpError(503, 'The partially created firm workspace could not be fully cleaned up.');
   }
+  await deleteTenantRegistryEntry(tenantId);
 }
 
 /** Create the workspace record inside the clinic's own Supabase project. */
