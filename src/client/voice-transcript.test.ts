@@ -98,7 +98,7 @@ test('text-only receptionist mode authenticates the same session but requests no
   assert.match(source, /if \(selectedTextOnly\) \{\s*\/\/ The socket is open,[\s\S]*?voicePhaseRef\.current = 'connecting';\s*setStatus\('connecting'\);[\s\S]*?return;/);
   assert.match(source, /serverReadyRef\.current = true/);
   assert.match(source, /!serverReadyRef\.current \|\| pendingFunctionCallIdsRef\.current\.size > 0 \|\| !content \|\| sendingText \|\| textSmokeRef\.current\.running \|\| textScriptRef\.current\.running/);
-  assert.match(source, /!serverReadyRef\.current \|\| !clientRef\.current \|\| textSmokeRef\.current\.running/);
+  assert.match(source, /!serverReadyRef\.current \|\| !clientRef\.current\s*\|\| textSmokeRef\.current\.running/);
   assert.match(source, /onBotLlmText:\s*\(data\)\s*=>/);
   assert.match(source, /Run 3-step text smoke test/);
   assert.match(source, /Please do not book anything/);
