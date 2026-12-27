@@ -13,7 +13,7 @@ function redisConfig(): { url: string; token: string } {
   const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim() ?? '';
   let parsed: URL;
   try { parsed = new URL(rawUrl); } catch { throw new HttpError(503, 'The shared firm directory is not configured. Add UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN to the Vercel project before creating or opening firms.'); }
-  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.search || parsed.hash || !token) {
+  if (parsed.protocol !== 'https:' || parsed.pathname !== '/' || parsed.username || parsed.password || parsed.search || parsed.hash || !token) {
     throw new HttpError(503, 'The shared firm directory configuration is invalid. Check the Upstash Redis REST URL and token in Vercel.');
   }
   return { url: parsed.origin, token };
@@ -24,7 +24,7 @@ export function isTenantRegistryConfigured(): boolean {
     const rawUrl = process.env.UPSTASH_REDIS_REST_URL?.trim() ?? '';
     const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim() ?? '';
     const parsed = new URL(rawUrl);
-    return parsed.protocol === 'https:' && !parsed.username && !parsed.password && !parsed.search && !parsed.hash && Boolean(token);
+    return parsed.protocol === 'https:' && parsed.pathname === '/' && !parsed.username && !parsed.password && !parsed.search && !parsed.hash && Boolean(token);
   } catch { return false; }
 }
 
