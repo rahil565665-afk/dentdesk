@@ -72,6 +72,16 @@ export function isFreshVoiceHeartbeatAck(
     && receivedSequence <= lastSentSequence;
 }
 
+/** Identify Pipecat's cancellation emitted when the app disconnects before bot-ready. */
+export function isPipecatPreReadyDisconnectError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const value = error as { name?: unknown; message?: unknown };
+  const name = typeof value.name === 'string' ? value.name : '';
+  const message = typeof value.message === 'string' ? value.message : '';
+  return name === 'ConnectionCancelledError'
+    || /disconnect\\(\\) was called before the bot was ready|bot disconnected before it was ready/i.test(message);
+}
+
 /** Pure decision used by the voice transport's disconnect callback. */
 export function shouldReportUnexpectedDisconnect(intentionallyEnded: boolean, requestAborted: boolean, sessionFailed: boolean): boolean {
   return !intentionallyEnded && !requestAborted && !sessionFailed;
