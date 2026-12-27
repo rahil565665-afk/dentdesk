@@ -37,6 +37,7 @@ import {
   getTenantIntegrationSecret,
   isVoiceDatabaseSchemaReady,
   upgradeTenantSupabaseSchema,
+  saveTenantIntegrationSecret,
 } from '../integrations/tenant-supabase.js';
 import { listTenantRegistryIds } from '../integrations/tenant-registry.js';
 import { calcomIntegrationStatus, cartesiaIntegrationStatus, type ProviderIntegrationStatus } from '../integrations/provider-status.js';
