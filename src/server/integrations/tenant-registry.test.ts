@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { deleteTenantConnectionRecord, deleteTenantRegistryEntry, getTenantConnectionRecord,
   getTenantRegistrySnapshotRecord, isTenantConnectionDisabled, listTenantRegistryIds,
-  saveTenantConnectionRecord, saveTenantRegistrySnapshotRecord, verifyTenantRegistryConnection } from './tenant-registry.js';
+  saveTenantConnectionRecord, saveTenantRegistrySnapshotRecord, verifyTenantRegistryConnection,
+  isTenantRegistryConfigured } from './tenant-registry.js';
 
 const a = '00000000-0000-4000-8000-000000000001';
 const b = '00000000-0000-4000-8000-000000000002';
@@ -66,6 +67,20 @@ test('cleanup does not remove other firms', async () => {
   assert.deepEqual(await listTenantRegistryIds(), [b]);
   assert.equal(await getTenantConnectionRecord(b), 'b');
 });
+test('rejects public and anon keys for the central server-side registry', () => {
+  setup();
+  process.env.PLATFORM_SUPABASE_SECRET_KEY = 'sb_publishable_not-for-server';
+  assert.equal(isTenantRegistryConfigured(), false);
+
+  const anonPayload = Buffer.from(JSON.stringify({ role: 'anon' })).toString('base64url');
+  process.env.PLATFORM_SUPABASE_SECRET_KEY = `e30.${anonPayload}.signature`;
+  assert.equal(isTenantRegistryConfigured(), false);
+
+  const servicePayload = Buffer.from(JSON.stringify({ role: 'service_role' })).toString('base64url');
+  process.env.PLATFORM_SUPABASE_SECRET_KEY = `e30.${servicePayload}.signature`;
+  assert.equal(isTenantRegistryConfigured(), true);
+});
+
 test('rejects invalid tenant IDs before making requests', async () => {
   setup(); await assert.rejects(() => getTenantConnectionRecord('invalid'));
 });
