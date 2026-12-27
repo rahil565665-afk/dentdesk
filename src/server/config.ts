@@ -51,12 +51,21 @@ export function assertServerConfig(): void {
   const missing = [
     'DASHBOARD_ADMIN_PASSCODE',
     'TENANT_CREDENTIAL_ENCRYPTION_KEY',
+    'UPSTASH_REDIS_REST_URL',
+    'UPSTASH_REDIS_REST_TOKEN',
   ].filter((name) => !process.env[name]?.trim());
   if (missing.length) throw new Error(`Missing server configuration: ${missing.join(', ')}`);
   const passcode = process.env.DASHBOARD_ADMIN_PASSCODE ?? '';
   if (passcode.length < 8 || passcode.length > 128) throw new Error('DASHBOARD_ADMIN_PASSCODE must be between 8 and 128 characters.');
   if (!/^[0-9a-f]{64}$/i.test(process.env.TENANT_CREDENTIAL_ENCRYPTION_KEY ?? '')) {
     throw new Error('TENANT_CREDENTIAL_ENCRYPTION_KEY must be a 32-byte key encoded as 64 hexadecimal characters.');
+  }
+  let registryUrl: URL;
+  try { registryUrl = new URL(process.env.UPSTASH_REDIS_REST_URL ?? ''); } catch {
+    throw new Error('UPSTASH_REDIS_REST_URL must be a valid HTTPS Upstash Redis REST endpoint.');
+  }
+  if (registryUrl.protocol !== 'https:' || registryUrl.pathname !== '/' || registryUrl.username || registryUrl.password || registryUrl.search || registryUrl.hash) {
+    throw new Error('UPSTASH_REDIS_REST_URL must be a valid HTTPS Upstash Redis REST endpoint without credentials, path, or query parameters.');
   }
   sessionSecretBytes();
   platformJwtSecretBytes();
