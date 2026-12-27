@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
+import type { Request, Response } from 'express';
+import { runWithRequestContext } from '../request-context.js';
 import {
   deleteTenantConnectionRecord,
   deleteTenantRegistryEntry,
@@ -21,6 +23,7 @@ const originalEnv = {
 const originalFetch = globalThis.fetch;
 const hashes = new Map<string, Map<string, string>>();
 const sets = new Map<string, Set<string>>();
+const syncTokensSeen: string[] = [];
 
 function configure() {
   process.env.NODE_ENV = 'test';
@@ -28,10 +31,13 @@ function configure() {
   process.env.UPSTASH_REDIS_REST_TOKEN = 'unit-test-token';
   hashes.clear();
   sets.clear();
+  syncTokensSeen.length = 0;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     assert.equal(new URL(url).origin, 'https://example-upstash.test');
     assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer unit-test-token');
+    const incomingSyncToken = new Headers(init?.headers).get('upstash-sync-token');
+    if (incomingSyncToken) syncTokensSeen.push(incomingSyncToken);
     const payload = JSON.parse(String(init?.body ?? 'null')) as string[] | string[][];
     const execute = (command: string[]) => {
       const [operation, key, field, value] = command;
@@ -55,10 +61,13 @@ function configure() {
       if (operation === 'SMEMBERS') return { result: [...(sets.get(key!) ?? [])] };
       throw new Error('Unexpected Redis command: ' + operation);
     };
+    const response = (result: unknown) => new Response(JSON.stringify(result), {
+      headers: { 'content-type': 'application/json', 'upstash-sync-token': 'test-sync-token' },
+    });
     if (new URL(url).pathname === '/multi-exec') {
-      return Response.json((payload as string[][]).map(execute));
+      return response((payload as string[][]).map(execute));
     }
-    return Response.json(execute(payload as string[]));
+    return response(execute(payload as string[]));
   }) as typeof fetch;
 }
 
@@ -83,6 +92,20 @@ test('persists firm connections and profile snapshots in shared storage for any 
   assert.equal(await getTenantRegistrySnapshotRecord(tenantA), encryptedSnapshot);
   assert.deepEqual(await listTenantRegistryIds(), [tenantA]);
   assert.equal(JSON.stringify([...hashes.values()].map((hash) => [...hash.values()])).includes('firm-secret'), false);
+});
+
+
+test('passes Upstash Read-Your-Writes tokens between separate Redis calls in one API request', async () => {
+  configure();
+  const responseHeaders = new Map<string, string>();
+  const res = { setHeader: (name: string, value: string) => responseHeaders.set(name.toLowerCase(), value) } as unknown as Response;
+  const req = { res, get: () => undefined } as unknown as Request;
+  await runWithRequestContext(req, async () => {
+    await saveTenantConnectionRecord(tenantA, 'v2.connection');
+    assert.equal(await getTenantConnectionRecord(tenantA), 'v2.connection');
+  });
+  assert.deepEqual(syncTokensSeen, ['test-sync-token']);
+  assert.equal(responseHeaders.get('upstash-sync-token'), 'test-sync-token');
 });
 
 test('disconnect removes credentials but preserves directory membership and the saved profile', async () => {
