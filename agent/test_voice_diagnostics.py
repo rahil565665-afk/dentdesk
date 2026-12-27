@@ -11,6 +11,9 @@ class VoiceDiagnosticsTests(unittest.TestCase):
         cases = {
             "HTTP 401 unauthorized": "provider_auth_rejected",
             "HTTP 429 quota exceeded": "provider_rate_limited",
+            "HTTP 403 insufficient quota": "provider_rate_limited",
+            "RESOURCE_EXHAUSTED: quota exceeded": "provider_rate_limited",
+            "429 RESOURCE_EXHAUSTED": "provider_rate_limited",
             "read timed out": "provider_timeout",
             "websocket connection reset": "provider_network_error",
             "invalid request: unsupported model": "provider_invalid_request",
@@ -151,6 +154,23 @@ class VoiceDiagnosticsTests(unittest.TestCase):
         self.assertEqual(event["provider"], "gemini")
         self.assertEqual(event["code"], "provider_rate_limited")
         self.assertNotIn("transcript", event)
+
+    def test_provider_quota_exhaustion_is_a_supported_content_free_event(self):
+        journal = VoiceDiagnosticJournal("0123456789abcdef")
+        event = journal.record(
+            "provider_quota_exhausted",
+            severity="error",
+            code="provider_rate_limited",
+            provider="gemini",
+            processor="GeminiTTSService",
+            fatal=False,
+        )
+        self.assertIsNotNone(event)
+        self.assertEqual(event["stage"], "provider_quota_exhausted")
+        self.assertEqual(event["provider"], "gemini")
+        self.assertEqual(event["code"], "provider_rate_limited")
+        self.assertNotIn("text", event)
+        self.assertNotIn("payload", event)
 
     def test_calendar_rejection_is_a_supported_content_free_session_event(self):
         journal = VoiceDiagnosticJournal("c933bee78de63453")
