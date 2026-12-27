@@ -380,7 +380,7 @@ test('migrates a legacy V1 firm cookie to stable V2 central encryption before se
   const status = await runWithRequestContext(context.req, () => getTenantSupabaseStatus(TENANT_A));
   assert.equal(status.configured, true);
   assert.equal(status.schemaVersion, 3);
-  assert.match(registryRows.get(TENANT_A)?.connection ?? '', /^v2\\./);
+  assert.match(registryRows.get(TENANT_A)?.connection ?? '', /^v2\./);
   assert.notEqual(registryRows.get(TENANT_A)?.connection, cookieValue);
 
   // Once imported, the central V2 record must survive dashboard session rotation.
