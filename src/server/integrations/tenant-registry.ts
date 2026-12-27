@@ -102,6 +102,15 @@ export async function deleteTenantConnectionRecord(tenantId: string): Promise<vo
   await redisRequest<number>('/', ['HDEL', tenantRecordKey(tenantId), 'connection']);
 }
 
+/** Remove a failed onboarding attempt completely from the shared directory. */
+export async function deleteTenantRegistryEntry(tenantId: string): Promise<void> {
+  if (process.env.NODE_ENV === 'test' && !isTenantRegistryConfigured()) return;
+  await redisTransaction([
+    ['DEL', tenantRecordKey(tenantId)],
+    ['SREM', TENANT_INDEX_KEY, tenantId.toLowerCase()],
+  ]);
+}
+
 /** Store or retrieve an encrypted snapshot used to show a firm while its DB is unreachable. */
 export async function getTenantRegistrySnapshotRecord(tenantId: string): Promise<string | null> {
   if (process.env.NODE_ENV === 'test' && !isTenantRegistryConfigured()) return null;
