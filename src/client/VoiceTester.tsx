@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { PipecatClient, RTVIEvent } from '@pipecat-ai/client-js';
 import { ProtobufFrameSerializer, WebSocketTransport } from '@pipecat-ai/websocket-transport';
 import { createTextOnlyMediaManager } from './text-only-media-manager.js';
+import { api } from './api.js';
+import { parseTextTestScript } from './voice-debug.js';
 import { AudioLines, Check, CircleStop, Headphones, Mic, MicOff, Phone, ShieldAlert, X } from 'lucide-react';
 import type { Company, VoiceStatus } from './types.js';
 import {
@@ -30,6 +32,12 @@ import { shouldRenderAssistantOutput } from './voice-transcript.js';
 interface Transcript { role: 'assistant' | 'user' | 'system'; text: string; }
 interface Pending { approvalId: string; summary: string; }
 interface VoiceTokenResponse { token: string; expiresInSeconds: number; }
+interface VoiceDiagnosticRow {
+  id: string;
+  event_type: string;
+  details: Record<string, unknown>;
+  created_at: string;
+}
 
 // Memory-only cache keeps sensitive intake text across SPA remounts without
 // writing caller data to localStorage, sessionStorage, or another browser store.
@@ -241,8 +249,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const [microphoneIssue, setMicrophoneIssue] = useState('');
   const [textOnly, setTextOnly] = useState(false);
   const [textDraft, setTextDraft] = useState('');
+  const [textScriptDraft, setTextScriptDraft] = useState('I want to book a consultation.\nCan you check what consultation slots are available next week? Please do not book anything.');
   const [sendingText, setSendingText] = useState(false);
   const [textSmokeRunning, setTextSmokeRunning] = useState(false);
+  const [textScriptRunning, setTextScriptRunning] = useState(false);
+  const [diagnostics, setDiagnostics] = useState<VoiceDiagnosticRow[]>([]);
+  const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
+  const [diagnosticsError, setDiagnosticsError] = useState('');
   const [sttStatus, setSttStatus] = useState<{ provider: string; state: string; errorCode: string | null } | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [audioClient, setAudioClient] = useState<PipecatClient | null>(null);
@@ -281,6 +294,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const serverReadyRef = useRef(false);
   const transportConnectedRef = useRef(false);
   const pendingFunctionCallIdsRef = useRef<Set<string>>(new Set());
+  const textScriptRef = useRef<{
+    running: boolean;
+    messages: string[];
+    index: number;
+    awaitingAssistantResponse: boolean;
+    timeout: number | null;
+  }>({ running: false, messages: [], index: -1, awaitingAssistantResponse: false, timeout: null });
   const textSmokeRef = useRef<{
     running: boolean;
     step: number;
@@ -306,6 +326,81 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const voiceTokenPromiseRef = useRef<Promise<VoiceTokenResponse> | null>(null);
   const voiceWarmupPromiseRef = useRef<Promise<void> | null>(null);
   const llmRetryInProgressRef = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    setDiagnosticsLoading(true);
+    void api.voiceDiagnostics(tenant.id, 100)
+      .then(({ events }) => {
+        if (active) {
+          setDiagnostics(events);
+          setDiagnosticsError('');
+        }
+      })
+      .catch((cause: unknown) => {
+        if (active) setDiagnosticsError(cause instanceof Error ? cause.message : 'Could not load the firm diagnostic log.');
+      })
+      .finally(() => {
+        if (active) setDiagnosticsLoading(false);
+      });
+    return () => { active = false; };
+  }, [tenant.id]);
+
+  async function refreshDiagnostics() {
+    setDiagnosticsLoading(true);
+    try {
+      const result = await api.voiceDiagnostics(tenant.id, 100);
+      setDiagnostics(result.events);
+      setDiagnosticsError('');
+    } catch (cause) {
+      setDiagnosticsError(cause instanceof Error ? cause.message : 'Could not load the firm diagnostic log.');
+    } finally {
+      setDiagnosticsLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    const onWindowError = () => {
+      recordClientDiagnostic('browser_uncaught_error', 'error', { fatal: true });
+    };
+    const onUnhandledRejection = () => {
+      // Persist only a stable error category; rejection messages can contain
+      // caller text, provider responses or sensitive request data.
+      recordClientDiagnostic('browser_unhandled_rejection', 'warning', { fatal: false });
+    };
+    window.addEventListener('error', onWindowError);
+    window.addEventListener('unhandledrejection', onUnhandledRejection);
+    return () => {
+      window.removeEventListener('error', onWindowError);
+      window.removeEventListener('unhandledrejection', onUnhandledRejection);
+    };
+  }, [tenant.id]);
+
+  function recordClientDiagnostic(
+    code: string,
+    severity: 'warning' | 'error' = 'error',
+    options: { fatal?: boolean; count?: number; provider?: 'gemini' | 'cartesia' | 'calcom' | 'transport' | 'unknown' } = {},
+  ) {
+    const sessionId = voiceSessionIdRef.current ?? crypto.randomUUID().replaceAll('-', '').slice(0, 16);
+    void api.recordVoiceDiagnostic(tenant.id, {
+      sessionId,
+      at: new Date().toISOString(),
+      stage: 'client_runtime_error',
+      severity,
+      code: /^[a-z0-9_]{1,64}$/i.test(code) ? code.toLowerCase() : 'client_test_error',
+      provider: options.provider ?? 'unknown',
+      processor: 'BrowserVoiceClient',
+      fatal: options.fatal ?? false,
+      count: options.count,
+      textOnly: textOnlyRef.current,
+    }).then(() => {
+      void refreshDiagnostics();
+    }).catch((cause: unknown) => {
+      const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
+      console.warn('[CounselDesk voice diagnostics]', { event: 'client-diagnostic-persistence-failed', errorName });
+      setDiagnosticsError('A test error occurred, but its audit record could not be saved. Check the firm Supabase connection.');
+    });
+  }
 
   async function fetchVoiceToken(signal: AbortSignal): Promise<VoiceTokenResponse> {
     const startedAt = performance.now();
@@ -458,6 +553,71 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
 
   function appendTranscript(item: Transcript) { setTranscript((rows) => [...rows, item]); }
 
+  function stopTextScript(message: string, failed = false) {
+    const script = textScriptRef.current;
+    if (script.timeout !== null) window.clearTimeout(script.timeout);
+    const completedTurns = Math.max(0, script.index + 1);
+    textScriptRef.current = { running: false, messages: [], index: -1, awaitingAssistantResponse: false, timeout: null };
+    setTextScriptRunning(false);
+    appendTranscript({ role: 'system', text: message });
+    if (failed) {
+      setError(message);
+      recordClientDiagnostic('text_script_failed', 'error', { fatal: false, count: completedTurns });
+    }
+    voicePhaseRef.current = 'listening';
+    setStatus('listening');
+  }
+
+  function advanceTextScript() {
+    const script = textScriptRef.current;
+    if (!script.running) return;
+    if (script.timeout !== null) window.clearTimeout(script.timeout);
+    script.timeout = null;
+    const nextIndex = script.index + 1;
+    if (nextIndex >= script.messages.length) {
+      stopTextScript(`Custom text test passed: all ${script.messages.length} caller turns received a completed assistant response.`);
+      return;
+    }
+    const client = clientRef.current;
+    if (!client || !textOnlyRef.current || !serverReadyRef.current) {
+      stopTextScript('Custom text test stopped because the text-only receptionist session disconnected.', true);
+      return;
+    }
+    script.index = nextIndex;
+    script.awaitingAssistantResponse = true;
+    const message = script.messages[nextIndex]!;
+    appendTranscript({ role: 'system', text: `Custom test turn ${nextIndex + 1}/${script.messages.length}.` });
+    appendTranscript({ role: 'user', text: message });
+    script.timeout = window.setTimeout(() => {
+      stopTextScript(`Custom text test timed out waiting for the assistant response on turn ${nextIndex + 1}.`, true);
+    }, 45_000);
+    voicePhaseRef.current = 'processing';
+    setStatus('processing');
+    try {
+      client.sendClientMessage('repair.text.input', {
+        inputId: crypto.randomUUID(),
+        text: message,
+      });
+    } catch {
+      stopTextScript(`Custom text test could not send caller turn ${nextIndex + 1}.`, true);
+    }
+  }
+
+  function runCustomTextScript() {
+    if (!textOnlyRef.current || !serverReadyRef.current || !clientRef.current
+      || textScriptRef.current.running || textSmokeRef.current.running
+      || pendingFunctionCallIdsRef.current.size > 0 || sendingText) return;
+    const parsed = parseTextTestScript(textScriptDraft);
+    if (!parsed.ok) {
+      setError(parsed.error);
+      return;
+    }
+    setError('');
+    textScriptRef.current = { running: true, messages: parsed.messages, index: -1, awaitingAssistantResponse: false, timeout: null };
+    setTextScriptRunning(true);
+    advanceTextScript();
+  }
+
   function handleUserTranscript(data: { text: string; final: boolean; timestamp?: string }, sessionClient: PipecatClient | null) {
     // Text-only caller turns are appended synchronously by sendTextMessage /
     // advanceTextSmoke. Ignore the later server echo to avoid duplicate or
@@ -521,7 +681,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     };
     appendTranscript({ role: "system", text: message });
     setTextSmokeRunning(false);
-    if (failed) setError(message);
+    if (failed) {
+      setError(message);
+      recordClientDiagnostic('text_smoke_failed', 'error', { fatal: false, count: Math.max(0, smoke.step + 1) });
+    }
     voicePhaseRef.current = "listening";
     setStatus("listening");
   }
@@ -588,7 +751,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   }
 
   function runTextSmokeTest() {
-    if (!textOnlyRef.current || !serverReadyRef.current || !clientRef.current || textSmokeRef.current.running || pendingFunctionCallIdsRef.current.size > 0) return;
+    if (!textOnlyRef.current || !serverReadyRef.current || !clientRef.current
+      || textSmokeRef.current.running || textScriptRef.current.running
+      || pendingFunctionCallIdsRef.current.size > 0) return;
     textSmokeRef.current = {
       running: true,
       step: -1,
@@ -607,7 +772,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   async function sendTextMessage() {
     const client = clientRef.current;
     const content = textDraft.trim();
-    if (!client || !textOnlyRef.current || !serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0 || !content || sendingText) return;
+    if (!client || !textOnlyRef.current || !serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0 || !content || sendingText || textSmokeRef.current.running || textScriptRef.current.running) return;
     setSendingText(true);
     setTextDraft("");
     setError("");
@@ -626,6 +791,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       });
       setTextDraft(content);
       setError("The typed message could not be sent. Check the text-only session and try again.");
+      recordClientDiagnostic('text_input_send_failed', 'error', { fatal: false });
     } finally {
       setSendingText(false);
     }
@@ -644,6 +810,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     setTextSmokeRunning(false);
     if (textSmokeRef.current.timeout !== null) window.clearTimeout(textSmokeRef.current.timeout);
     textSmokeRef.current = { running: false, step: 0, toolRequired: false, toolSeen: false, toolSucceeded: false, toolErrorCode: null, awaitingAssistantResponse: false, timeout: null };
+    if (textScriptRef.current.timeout !== null) window.clearTimeout(textScriptRef.current.timeout);
+    textScriptRef.current = { running: false, messages: [], index: -1, awaitingAssistantResponse: false, timeout: null };
+    setTextScriptRunning(false);
     pendingFunctionCallIdsRef.current.clear();
     const runId = ++startGenerationRef.current;
     const resumeMessages = options.resume
@@ -852,6 +1021,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             const shouldRecover = reconnectRequestedRef.current
               || shouldReportUnexpectedDisconnect(wasIntentionalEnd, runController.signal.aborted, sessionFailed);
             const canRecover = shouldRecover && !runController.signal.aborted && !sessionFailed;
+            if (shouldRecover) {
+              recordClientDiagnostic('voice_transport_disconnected', 'warning', { provider: 'transport' });
+            }
             reconnectRequestedRef.current = false;
             if (canRecover) {
               // A transport disconnect is definitive: abandon the previous start/connect
@@ -1032,6 +1204,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               }
             }
             setError(failure.message);
+            if (failure.fatal && selectedTextOnly && textScriptRef.current.running) {
+              stopTextScript('Custom text test stopped because the voice runtime reported a fatal session error.', true);
+            }
             if (failure.fatal && selectedTextOnly && textSmokeRef.current.running) {
               const smoke = textSmokeRef.current;
               if (smoke.timeout !== null) window.clearTimeout(smoke.timeout);
@@ -1145,6 +1320,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               }
             }
             console.warn('[CounselDesk voice devices]', { event: 'microphone-track-stopped', readyState: track.readyState, at: new Date().toISOString() });
+            if (clientRef.current === client && !runController.signal.aborted) {
+              recordClientDiagnostic('microphone_track_stopped', 'warning', { provider: 'transport' });
+            }
           },
           onDeviceError: (deviceError) => {
             if (deviceError.devices?.includes('mic')) {
@@ -1156,6 +1334,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 errorType: deviceError.type,
                 at: new Date().toISOString(),
               });
+              recordClientDiagnostic('microphone_device_error', 'warning', { provider: 'transport' });
               // Do not disconnect the receptionist: callers may still hear the
               // greeting and the assistant output even if input permission fails.
             }
@@ -1257,6 +1436,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               } else {
                 advanceTextSmoke();
               }
+            } else if (textScriptRef.current.running) {
+              const script = textScriptRef.current;
+              if (pendingFunctionCallIdsRef.current.size > 0 || !script.awaitingAssistantResponse) return;
+              script.awaitingAssistantResponse = false;
+              if (script.timeout !== null) window.clearTimeout(script.timeout);
+              script.timeout = window.setTimeout(advanceTextScript, 150);
             } else if (pendingFunctionCallIdsRef.current.size === 0 && !sessionFailed && voicePhaseRef.current !== 'error') {
               voicePhaseRef.current = 'listening';
               setStatus('listening');
@@ -1453,7 +1638,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               });
             }
             if (message.type === 'repair.text.input.rejected') {
-              const code = typeof message.code === 'string' ? message.code : 'text_input_rejected';
+              const code = typeof message.code === 'string' && /^[a-z0-9_]{1,64}$/i.test(message.code) ? message.code : 'text_input_rejected';
+              recordClientDiagnostic(code, 'error', { fatal: false });
               console.error('[CounselDesk voice diagnostics]', {
                 event: 'text-input-rejected',
                 inputId: typeof message.inputId === 'string' ? message.inputId : 'unavailable',
@@ -1462,14 +1648,20 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               });
               if (textSmokeRef.current.running) {
                 stopTextSmoke("Smoke test input was rejected by the voice runtime (" + code + ").", true);
+              } else if (textScriptRef.current.running) {
+                stopTextScript("Custom text test input was rejected by the voice runtime (" + code + ").", true);
               } else {
                 setError("The voice runtime rejected the typed message (" + code + ").");
               }
             }
             if (message.type === 'repair.runtime.diagnostic') {
-              const code = typeof message.code === 'string' ? message.code : 'voice_runtime_error';
-              const stage = typeof message.stage === 'string' ? message.stage : 'unknown_stage';
-              const processor = typeof message.processor === 'string' ? message.processor : null;
+              const code = typeof message.code === 'string' && /^[a-z0-9_]{1,64}$/i.test(message.code) ? message.code : 'voice_runtime_error';
+              const stage = typeof message.stage === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(message.stage) ? message.stage : 'unknown_stage';
+              const processor = typeof message.processor === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(message.processor) ? message.processor : null;
+              recordClientDiagnostic(code, message.fatal === true ? 'error' : 'warning', {
+                fatal: message.fatal === true,
+                provider: 'unknown',
+              });
               console.error('[CounselDesk voice diagnostics]', {
                 event: 'server-runtime-error',
                 sessionId: voiceSessionIdRef.current ?? 'unavailable',
@@ -1496,6 +1688,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                   sessionFailed = true;
                   if (textSmokeRef.current.running) {
                     stopTextSmoke("Smoke test stopped because the voice runtime marked a processor unavailable (" + code + ").", true);
+                  }
+                  if (textScriptRef.current.running) {
+                    stopTextScript("Custom text test stopped because the voice runtime marked a processor unavailable (" + code + ").", true);
                   }
                   voicePhaseRef.current = 'error';
                   setStatus('error');
@@ -2040,6 +2235,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         sessionFailed = true;
         const connectError = websocketConnectAttempted ? getVoiceConnectError(cause) : null;
         setError(connectError ?? (cause instanceof Error ? cause.message : 'Could not start the voice test. Please try again.'));
+        recordClientDiagnostic('voice_start_failed', 'error', { fatal: true, provider: 'transport' });
         voicePhaseRef.current = 'error';
         setStatus('error');
         if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
@@ -2064,6 +2260,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   function stop() {
     if (textSmokeRef.current.timeout !== null) window.clearTimeout(textSmokeRef.current.timeout);
     textSmokeRef.current = { running: false, step: 0, toolRequired: false, toolSeen: false, toolSucceeded: false, toolErrorCode: null, awaitingAssistantResponse: false, timeout: null };
+    if (textScriptRef.current.timeout !== null) window.clearTimeout(textScriptRef.current.timeout);
+    textScriptRef.current = { running: false, messages: [], index: -1, awaitingAssistantResponse: false, timeout: null };
+    setTextScriptRunning(false);
     setTextSmokeRunning(false);
     startGenerationRef.current += 1;
     startingRef.current = false;
@@ -2179,14 +2378,28 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               }
             }}
             placeholder="Type what a caller would say…"
-            disabled={!serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0 || sendingText || textSmokeRunning}
+            disabled={!serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0 || sendingText || textSmokeRunning || textScriptRunning}
           />
           <div className="voice-controls">
-            <button className="button primary" onClick={() => void sendTextMessage()} disabled={!serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0 || !textDraft.trim() || sendingText || textSmokeRunning}>
+            <button className="button primary" onClick={() => void sendTextMessage()} disabled={!serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0 || !textDraft.trim() || sendingText || textSmokeRunning || textScriptRunning}>
               {sendingText ? 'Sending…' : 'Send message'}
             </button>
-            <button className="button secondary" onClick={runTextSmokeTest} disabled={!serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0 || textSmokeRunning || sendingText}>
+            <button className="button secondary" onClick={runTextSmokeTest} disabled={!serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0 || textSmokeRunning || textScriptRunning || sendingText}>
               {textSmokeRunning ? 'Running smoke test…' : 'Run 3-step text smoke test'}
+            </button>
+          </div>
+          <label className="field-label">Custom test script <small>One caller message per line · up to 20 turns · 4,000 characters each</small></label>
+          <textarea
+            className="textarea"
+            rows={4}
+            value={textScriptDraft}
+            onChange={(event) => setTextScriptDraft(event.target.value)}
+            placeholder={'I want to book a consultation.\nCan you check next week? Do not book anything.'}
+            disabled={!serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0 || textSmokeRunning || textScriptRunning || sendingText}
+          />
+          <div className="voice-controls">
+            <button className="button secondary" onClick={runCustomTextScript} disabled={!serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0 || textSmokeRunning || textScriptRunning || sendingText}>
+              {textScriptRunning ? 'Running custom script…' : 'Run custom text script'}
             </button>
           </div>
         </div>
@@ -2202,5 +2415,54 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     </section>
     {pending && <div className="modal-backdrop"><section className="modal-card confirm-modal" role="dialog" aria-modal="true" aria-labelledby="consultation-confirmation-title"><div className="confirm-icon"><ShieldAlert size={20} /></div><div className="eyebrow">CALLER APPROVAL REQUIRED</div><h2 id="consultation-confirmation-title">Confirm consultation action</h2><p>{pending.summary}</p><div className="confirm-warning">Nothing will be changed until you approve this action.</div><div className="modal-actions"><button className="button ghost" onClick={() => decide(false)}><X size={15} /> Don’t proceed</button><button className="button primary" onClick={() => decide(true)}><Check size={15} /> Approve action</button></div></section></div>}
     </div>
+    <section className="panel voice-diagnostic-panel">
+      <div className="panel-head">
+        <div>
+          <div className="eyebrow">HUMAN TEST AUDIT LOG</div>
+          <h2>Recent voice diagnostics</h2>
+          <p>Content-free error and lifecycle records from browser tests and the firm voice runtime. Caller messages, credentials and provider payloads are not displayed here.</p>
+        </div>
+        <button className="button secondary" onClick={() => void refreshDiagnostics()} disabled={diagnosticsLoading}>
+          {diagnosticsLoading ? 'Refreshing…' : 'Refresh log'}
+        </button>
+      </div>
+      {diagnosticsError && <div className="alert warning">{diagnosticsError}</div>}
+      {diagnostics.length > 0 ? (
+        <div className="readiness-list">
+          {diagnostics.slice(0, 30).map((event) => {
+            const testResults = Array.isArray(event.details.results)
+              ? event.details.results.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+              : [];
+            const testSummary = testResults.map((item) => {
+              const id = typeof item.id === 'string' ? item.id : 'check';
+              const result = typeof item.status === 'string' ? item.status : 'unknown';
+              return `${id}: ${result}`;
+            }).join(' · ');
+            const hasTestFailure = testResults.some((item) => item.status === 'failed');
+            const severity = typeof event.details.severity === 'string'
+              ? event.details.severity
+              : hasTestFailure ? 'error' : 'info';
+            const code = typeof event.details.code === 'string'
+              ? event.details.code
+              : event.event_type === 'integration_test_run' ? 'provider_test_run' : 'no_code';
+            const provider = typeof event.details.provider === 'string' ? event.details.provider : 'unknown';
+            const stage = event.event_type.replace(/^voice\./, '');
+            return <div className="readiness-row diagnostic-event" key={event.id}>
+              <span className="provider-name">
+                <strong>{stage}</strong>
+                <small>{testSummary ? `${testSummary} · ` : ''}{code} · {provider} · {new Date(event.created_at).toLocaleString()}</small>
+              </span>
+              <span className={`readiness-state ${severity === 'error' ? 'failed' : severity === 'warning' ? 'warning' : ''}`}>
+                <i />{severity}
+              </span>
+            </div>;
+          })}
+        </div>
+      ) : (
+        <div className="panel empty-activity">
+          {diagnosticsLoading ? 'Loading diagnostic history…' : 'No voice diagnostics have been saved for this firm yet.'}
+        </div>
+      )}
+    </section>
   </>;
 }

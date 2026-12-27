@@ -47,16 +47,44 @@ export function cookieOptions(name = SESSION_COOKIE, secure = requestIsSecure())
   };
 }
 
+function isSupabaseServerSecretKey(value: string): boolean {
+  if (value.startsWith('sb_secret_')) return true;
+  if (value.startsWith('sb_publishable_')) return false;
+  const parts = value.split('.');
+  if (parts.length !== 3 || !parts[1]) return false;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { role?: unknown };
+    return payload.role === 'service_role';
+  } catch {
+    return false;
+  }
+}
+
 export function assertServerConfig(): void {
   const missing = [
     'DASHBOARD_ADMIN_PASSCODE',
     'TENANT_CREDENTIAL_ENCRYPTION_KEY',
+    'PLATFORM_SUPABASE_URL',
+    'PLATFORM_SUPABASE_SECRET_KEY',
   ].filter((name) => !process.env[name]?.trim());
   if (missing.length) throw new Error(`Missing server configuration: ${missing.join(', ')}`);
   const passcode = process.env.DASHBOARD_ADMIN_PASSCODE ?? '';
   if (passcode.length < 8 || passcode.length > 128) throw new Error('DASHBOARD_ADMIN_PASSCODE must be between 8 and 128 characters.');
   if (!/^[0-9a-f]{64}$/i.test(process.env.TENANT_CREDENTIAL_ENCRYPTION_KEY ?? '')) {
     throw new Error('TENANT_CREDENTIAL_ENCRYPTION_KEY must be a 32-byte key encoded as 64 hexadecimal characters.');
+  }
+  const key = process.env.PLATFORM_SUPABASE_SECRET_KEY?.trim() ?? '';
+  if (!isSupabaseServerSecretKey(key)) {
+    throw new Error('PLATFORM_SUPABASE_SECRET_KEY must be a Supabase secret/service_role key, never a publishable or anon key.');
+  }
+  let registryUrl: URL;
+  try { registryUrl = new URL(process.env.PLATFORM_SUPABASE_URL ?? ''); } catch {
+    throw new Error('PLATFORM_SUPABASE_URL must be a valid HTTPS Supabase project URL.');
+  }
+  if (registryUrl.protocol !== 'https:' || !/^[a-z0-9]{20}\.supabase\.co$/i.test(registryUrl.hostname)
+    || registryUrl.port || registryUrl.username || registryUrl.password || registryUrl.pathname !== '/'
+    || registryUrl.search || registryUrl.hash) {
+    throw new Error('PLATFORM_SUPABASE_URL must be the HTTPS origin of a Supabase project, without credentials, port, path, or query parameters.');
   }
   sessionSecretBytes();
   platformJwtSecretBytes();

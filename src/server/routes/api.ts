@@ -32,11 +32,14 @@ import {
   getTenantSupabaseStatus,
   getTenantSupabase,
   getTenantSupabaseConnectionCookie,
+  getTenantRegistrySnapshot,
+  saveTenantRegistrySnapshot,
   getTenantIntegrationSecret,
   isVoiceDatabaseSchemaReady,
   upgradeTenantSupabaseSchema,
   saveTenantIntegrationSecret,
 } from '../integrations/tenant-supabase.js';
+import { deleteTenantRegistryEntry, listTenantRegistryIds, verifyTenantRegistryConnection } from '../integrations/tenant-registry.js';
 import { calcomIntegrationStatus, cartesiaIntegrationStatus, type ProviderIntegrationStatus } from '../integrations/provider-status.js';
 import { runTenantIntegrationTests } from '../integrations/integration-tests.js';
 
@@ -217,14 +220,15 @@ apiRouter.post('/agent/appointments/reschedule', asyncRoute(async (req, res) => 
   res.json({ ok: true });
 }));
 
-apiRouter.get('/health', (_req: Request, res: import('express').Response) => {
+apiRouter.get('/health', asyncRoute(async (_req: Request, res: import('express').Response) => {
   try {
     assertServerConfig();
-    res.json({ ok: true, service: 'counseldesk-dashboard', configurationReady: true });
+    await verifyTenantRegistryConnection();
+    res.json({ ok: true, service: 'counseldesk-dashboard', configurationReady: true, sharedDirectoryReady: true });
   } catch {
-    res.status(503).json({ ok: false, service: 'counseldesk-dashboard', configurationReady: false });
+    res.status(503).json({ ok: false, service: 'counseldesk-dashboard', configurationReady: false, sharedDirectoryReady: false });
   }
-});
+}));
 
 apiRouter.get('/session', asyncRoute(async (req, res) => {
   if (!req.user) return res.json({ authenticated: false, user: null });
@@ -234,6 +238,62 @@ apiRouter.get('/session', asyncRoute(async (req, res) => {
 
 apiRouter.post('/auth/login', asyncRoute(async (req, res) => { await login(req, res); }));
 apiRouter.post('/auth/logout', asyncRoute(async (req, res) => { logout(req, res); }));
+
+const legacyDirectoryEntrySchema = z.object({
+  id: z.string().uuid(),
+  slug: z.string().trim().min(1).max(80),
+  name: z.string().trim().min(1).max(160),
+  business_type: z.string().trim().min(1).max(80),
+  is_active: z.boolean(),
+  timezone: z.string().trim().min(1).max(80),
+  receptionist_config: z.record(z.string(), z.unknown()),
+  integration_status: z.record(z.string(), z.unknown()).optional(),
+}).strict();
+
+/** Import the pre-registry browser directory once, then serve all devices from the shared registry. */
+apiRouter.post('/tenants/migrate-local', asyncRoute(async (req, res) => {
+  await requirePlatformAdmin(req);
+  const input = parseBody(z.object({ entries: z.array(legacyDirectoryEntrySchema).max(200) }).strict(), req.body);
+  for (const entry of input.entries) {
+    const id = entry.id.toLowerCase();
+    // Never let an old browser cache overwrite a profile already stored centrally.
+    // The per-firm database remains authoritative for connected workspaces.
+    if (await getTenantRegistrySnapshot(id)) continue;
+    // The caller's legacy cookies are path-scoped to each individual firm URL.
+    // This request cannot receive them; the client follows with one GET per firm
+    // so the correct cookie is sent and migrated by loadTenantConnectionRecord().
+    await saveTenantRegistrySnapshot(id, { ...entry, id });
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, importedProfiles: input.entries.length });
+}));
+
+/** The authenticated global directory is sourced from durable server-side storage, never localStorage. */
+apiRouter.get('/tenants', asyncRoute(async (req, res) => {
+  await requirePlatformAdmin(req);
+  const ids = await listTenantRegistryIds();
+  const tenants = await Promise.all(ids.map(async (id) => {
+    try {
+      const company = await getCompany(id);
+      return { ...company, connectionStatus: 'connected' as const };
+    } catch {
+      const snapshot = await getTenantRegistrySnapshot(id);
+      if (snapshot) return { ...snapshot, connectionStatus: 'disconnected' as const };
+      return {
+        id,
+        slug: `firm-${id.slice(0, 8)}`,
+        name: `Firm ${id.slice(0, 8)}`,
+        business_type: 'law_firm',
+        is_active: false,
+        timezone: 'America/New_York',
+        receptionist_config: { firm_name: `Firm ${id.slice(0, 8)}`, profile_needs_setup: true },
+        connectionStatus: 'disconnected' as const,
+      };
+    }
+  }));
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ tenants });
+}));
 
 const createTenantSchema = z.object({
   name: z.string().trim().min(1).max(160),
@@ -274,6 +334,7 @@ apiRouter.post('/tenants/connect-existing', asyncRoute(async (req, res) => {
   const discovered = await discoverExistingTenantWorkspace(input.url, input.secretKey);
   await connectTenantSupabase(discovered.tenantId, input.url, input.secretKey, req, res);
   const tenant = await getCompany(discovered.tenantId);
+  await saveTenantRegistrySnapshot(discovered.tenantId, tenant as unknown as Record<string, unknown>);
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     tenant,
@@ -390,9 +451,11 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   } catch (error) {
     // The project was proven empty before this random ID was issued. Remove any
     // workspace/credential rows that may have committed before a later write failed.
+    let registryEntryRemoved = false;
     if (connectionEstablished) {
       try {
         await deleteCompany(id);
+        registryEntryRemoved = true;
       } catch (cleanupError) {
         console.error('[tenant-provisioning] rollback incomplete', {
           tenantId: id,
@@ -400,7 +463,8 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
         });
       }
     }
-    disconnectTenantSupabase(id, req, res);
+    await disconnectTenantSupabase(id, req, res);
+    if (registryEntryRemoved || !connectionEstablished) await deleteTenantRegistryEntry(id);
     throw error;
   }
 }));
@@ -478,28 +542,31 @@ apiRouter.put('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
   if (input.workspace.id !== id) throw new HttpError(400, 'The workspace metadata does not match the clinic being reconnected.');
 
   let previousCompany: ManagedCompany | null = null;
-  try { previousCompany = await getCompany(id); } catch { /* The old browser connection may have expired; use the non-secret local workspace copy. */ }
+  try { previousCompany = await getCompany(id); } catch { /* Reconnection can restore a firm that was not reachable through the old shared connection. */ }
   await applyTenantMigrations(input.url, input.secretKey, input.managementToken ?? '');
   const status = await connectTenantSupabase(id, input.url, input.secretKey, req, res);
   const db = await getTenantSupabase(id);
   const existing = await db.from('dentdesk_firm').select('id').eq('id', id).maybeSingle();
   if (existing.error) throw new HttpError(503, 'Could not check the workspace record in the newly connected Supabase project.');
   if (!existing.data) {
-    const source = previousCompany ?? input.workspace as ManagedCompany;
+    const sharedSnapshot = await getTenantRegistrySnapshot(id);
+    const source = previousCompany ?? (sharedSnapshot as unknown as ManagedCompany | null) ?? input.workspace as ManagedCompany;
     await createCompany({
       id,
       slug: source.slug,
       name: source.name,
       businessType: source.business_type,
       timezone: source.timezone,
-      receptionistConfig: previousCompany
+      receptionistConfig: previousCompany || sharedSnapshot
         ? source.receptionist_config
         : { ...source.receptionist_config, profile_needs_setup: true },
     });
     await updateCompany(id, { integration_status: source.integration_status ?? {} });
   }
+  const currentCompany = await getCompany(id);
+  await saveTenantRegistrySnapshot(id, currentCompany as unknown as Record<string, unknown>);
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ ok: true, supabase: status, message: 'This clinic’s own Supabase project is connected. Its connection is kept in an encrypted HttpOnly cookie in this browser; no central database is used.' });
+  res.json({ ok: true, supabase: status, message: 'This firm’s own Supabase project is connected. Its encrypted connection is saved in the shared registry for all authorized devices.' });
 }));
 
 
@@ -525,8 +592,8 @@ apiRouter.post('/tenants/:tenantId/supabase/upgrade-schema', asyncRoute(async (r
 apiRouter.delete('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
   const id = tenantId(req);
   await requireTenantRole(req, id, ['owner']);
-  disconnectTenantSupabase(id, req, res);
-  res.json({ ok: true, message: 'This browser has disconnected from the firm’s Supabase project. No database or records were deleted.' });
+  await disconnectTenantSupabase(id, req, res);
+  res.json({ ok: true, message: 'The shared Supabase connection has been disconnected across all devices. The firm database and its records were not deleted.' });
 }));
 
 apiRouter.get('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => {
@@ -744,7 +811,7 @@ apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => 
     if (voiceOutputMode === 'cartesia' && (!(cartesia?.apiKey || process.env.CARTESIA_API_KEY) || !nestedRecord(receptionist.cartesia).voice_id)) {
       throw new HttpError(409, 'Configure the Cartesia API key and voice ID before using Cartesia output.');
     }
-    const tenantConnection = getTenantSupabaseConnectionCookie(id);
+    const tenantConnection = await getTenantSupabaseConnectionCookie(id);
     const token = await new SignJWT({ tenantId: id, purpose: 'voice', voiceOutputMode, tenantConnection })
       .setProtectedHeader({ alg: 'HS256' })
       .setIssuedAt()

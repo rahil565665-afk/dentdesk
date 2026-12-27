@@ -53,7 +53,7 @@ export function App() {
             setActiveId((current) => data.some((tenant) => tenant.id === current) ? current : data[0]?.id ?? '');
             if (selected?.connectionStatus === 'disconnected') {
               setPage('integrations');
-              setError('Reconnect this clinic’s own Supabase project. No central Supabase project is used.');
+              setError('Reconnect this firm’s Supabase project. Its shared directory entry is preserved across devices.');
             }
           })
           .catch((cause) => {
@@ -177,7 +177,7 @@ export function App() {
       <div className="content-scroll">{authStatus && <div className="login-progress dashboard-progress" role="status" aria-live="polite">{authStatus}</div>}
         <div className="page-heading"><div><div className="eyebrow">{page === 'voice' ? 'BROWSER AUDIO · NO PHONE LINE' : 'MULTI-TENANT RECEPTION'}</div><h1>{pageTitle[page]}</h1><p>{page === 'overview' ? 'A clear view of your law firm, intake assistant, and consultation readiness.' : page === 'voice' ? 'Test the receptionist with your microphone before connecting a phone line.' : page === 'firm' ? 'Configure your intake greeting, practice areas, jurisdictions, conflict-screening workflow, and consultation hours.' : page === 'integrations' ? 'Upgrade this firm’s database and replace provider credentials at any time, even after the receptionist has been created.' : 'Recent calls, handoff requests, and assistant activity.'}</p></div><div className="heading-actions">{active && page !== 'integrations' && <button className="button secondary" onClick={() => setPage('integrations')}><SlidersHorizontal size={16} /> Provider connections</button>}{user.isPlatformAdmin && <><button className="button secondary" onClick={() => setShowConnectExisting(true)}>Connect existing clinic</button><button className="button primary" onClick={() => setShowCreate(true)}><Plus size={16} /> Add law firm</button></>}</div></div>
         {error && <div className="alert error inline-alert">{error}<button onClick={() => setError('')}><X size={14} /></button></div>}
-        {active && <div className="tenant-context"><div className="tenant-monogram">{shortName(active.name)}</div><div className="tenant-context-name"><span>ACTIVE FIRM</span><strong>{active.name}</strong></div><div className="tenant-switcher"><select aria-label="Choose active law firm" value={active.id} onChange={(event) => { const selected = tenants.find((tenant) => tenant.id === event.target.value); setActiveId(event.target.value); if (selected?.connectionStatus === 'disconnected') { setPage('integrations'); setError('Reconnect this clinic by entering its own Supabase project URL and secret key.'); } else setError(''); }}>{tenants.map((tenant) => <option key={tenant.id} value={tenant.id}>{tenant.name}{tenant.connectionStatus === 'disconnected' ? ' · reconnect' : ''}</option>)}</select><ChevronDown size={14} /></div><span className={`pill ${active.connectionStatus === 'disconnected' || !active.is_active ? 'paused-pill' : 'active-pill'}`}><i />{active.connectionStatus === 'disconnected' ? 'RECONNECT' : active.is_active ? 'ACTIVE' : 'PAUSED'}</span></div>}
+        {active && <div className="tenant-context"><div className="tenant-monogram">{shortName(active.name)}</div><div className="tenant-context-name"><span>ACTIVE FIRM</span><strong>{active.name}</strong></div><div className="tenant-switcher"><select aria-label="Choose active law firm" value={active.id} onChange={(event) => { const selected = tenants.find((tenant) => tenant.id === event.target.value); setActiveId(event.target.value); if (selected?.connectionStatus === 'disconnected') { setPage('integrations'); setError('Reconnect this firm by verifying its own Supabase project URL and secret key.'); } else setError(''); }}>{tenants.map((tenant) => <option key={tenant.id} value={tenant.id}>{tenant.name}{tenant.connectionStatus === 'disconnected' ? ' · reconnect' : ''}</option>)}</select><ChevronDown size={14} /></div><span className={`pill ${active.connectionStatus === 'disconnected' || !active.is_active ? 'paused-pill' : 'active-pill'}`}><i />{active.connectionStatus === 'disconnected' ? 'RECONNECT' : active.is_active ? 'ACTIVE' : 'PAUSED'}</span></div>}
         {!active && user.isPlatformAdmin && tenantsLoading && <div className="workspace-loading"><span className="spinner" /><span>Loading law firm workspaces…</span></div>}
         {!active && user.isPlatformAdmin && !tenantsLoading && tenantsLoadFailed && <div className="empty-state"><div className="empty-icon"><Activity size={22} /></div><h2>Could not load law firm workspaces</h2><p>Your session is active, but the firm list could not be retrieved. Check your connection and retry.</p><button className="button secondary" onClick={() => void load(false, true)}>Retry loading firms</button></div>}
         {!active && user.isPlatformAdmin && !tenantsLoading && !tenantsLoadFailed && <div className="empty-state"><div className="empty-icon"><Scale size={22} /></div><h2>Create your first firm intake assistant</h2><p>Each firm's assistant runs inside the same Vercel deployment. Creating a firm adds configuration, not another deployment.</p><div className="modal-actions"><button className="button primary" onClick={() => setShowConnectExisting(true)}>Connect existing clinic</button><button className="button secondary" onClick={() => setShowCreate(true)}><Plus size={16} /> Add new clinic</button></div></div>}
@@ -480,7 +480,7 @@ function Integrations({ tenant }: { tenant: Company }) {
   }
 
   async function disconnectSupabase() {
-    if (!window.confirm('Disconnect this browser from the firm database? No database or records will be deleted, but voice tests will stop until it is reconnected.')) return;
+    if (!window.confirm('Disconnect this firm’s shared Supabase connection on every device? No database or records will be deleted, but all devices will lose access until it is reconnected.')) return;
     setSaving(true);
     setNotice('');
     try {
@@ -621,8 +621,8 @@ function Integrations({ tenant }: { tenant: Company }) {
             </div>
           </form>
         </section>
-        {supabaseStatus.configured && <div className="modal-actions"><button className="button ghost" disabled={saving} onClick={() => void disconnectSupabase()}>Disconnect this browser connection</button></div>}
-        <div className="secret-footnote"><ShieldCheck size={15} />The one-time migration token is never saved. Database keys remain in a firm-scoped encrypted HttpOnly cookie and are never returned to the browser.</div>
+        {supabaseStatus.configured && <div className="modal-actions"><button className="button ghost" disabled={saving} onClick={() => void disconnectSupabase()}>Disconnect shared connection</button></div>}
+        <div className="secret-footnote"><ShieldCheck size={15} />The one-time migration token is never saved. Database keys are encrypted in the shared server-side registry and are never returned to the browser.</div>
       </> : <>
         {provider === 'calcom' && <div className="privacy-note"><ShieldCheck size={16} /><span>Use a numeric event type ID, or an event slug with either the owner’s username or the team slug. A slug alone cannot identify a Cal.com calendar.</span></div>}
         {provider === 'twilio' && <><div className="alert">Credentials only — not connected.</div><div className="privacy-note"><ShieldCheck size={16} /><span>This app does not validate or use these credentials, call Twilio, configure webhooks, route phone calls, or enable phone transport. Phone integration remains disconnected.</span></div></>}
@@ -724,13 +724,13 @@ function ConnectExistingClinicModal({ onClose, onConnect, onOpenWorkspace }: {
         <button type="button" className="icon-button" onClick={requestClose} disabled={connecting} aria-label="Close"><X size={18} /></button>
       </div>
       {!connected ? <>
-        <p>Enter the Supabase project URL and secret key for a clinic that already has CounselDesk data. Existing schema v2 databases can be upgraded automatically; provide a one-time Management API token to apply migration 0003. The app preserves the workspace ID and records and adds the connection to this browser only.</p>
+        <p>Enter the Supabase project URL and secret key for a clinic that already has CounselDesk data. Existing schema v2 databases can be upgraded automatically; provide a one-time Management API token to apply migration 0003. The app preserves the workspace ID and records and saves the encrypted connection in the shared firm registry for every device.</p>
         {error && <div className="alert error">{error}</div>}
         <form onSubmit={(event) => void submit(event)}>
           <label className="form-field"><span>Clinic Supabase project URL</span><input required type="url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://your-project-ref.supabase.co" autoComplete="url" /></label>
           <label className="form-field"><span>Clinic Supabase secret key (backend-only)</span><input required type="password" autoComplete="new-password" value={secretKey} onChange={(event) => setSecretKey(event.target.value)} placeholder="sb_secret_… or service_role JWT" /></label>
           <label className="form-field"><span>Supabase Management API token · schema upgrade only</span><input type="password" autoComplete="new-password" value={managementToken} onChange={(event) => setManagementToken(event.target.value)} placeholder="sbp_… (migrations read + write)" /><small>Required only for schema v2 or older. The token is used for this migration request only and is not saved.</small></label>
-          <div className="privacy-note"><ShieldCheck size={16} /><span>The app looks for exactly one CounselDesk workspace in this clinic's own database. It stores the connection as an encrypted HttpOnly cookie in this browser; the key is not saved in localStorage. You can repeat this step on every browser or device that needs access.</span></div>
+          <div className="privacy-note"><ShieldCheck size={16} /><span>The app verifies the existing workspace in this firm's own Supabase database, then stores its connection encrypted in the shared server-side registry. It is available to every authorized device; the raw key is never sent to browser storage.</span></div>
           <div className="modal-actions">
             <button type="button" className="button ghost" onClick={requestClose} disabled={connecting}>Cancel</button>
             <button type="submit" className="button primary" disabled={connecting || !url.trim() || !secretKey}>{connecting && <span className="button-spinner" aria-hidden="true" />}{connecting ? 'Verifying clinic…' : 'Connect clinic'}</button>
@@ -738,11 +738,11 @@ function ConnectExistingClinicModal({ onClose, onConnect, onOpenWorkspace }: {
           {connecting && <div className="login-progress" role="status" aria-live="polite">Verifying this project's schema and locating its existing clinic workspace.</div>}
         </form>
       </> : <>
-        <div className="privacy-note"><ShieldCheck size={16} /><span>{connected.name} was found in its own Supabase project and connected to this browser.</span></div>
+        <div className="privacy-note"><ShieldCheck size={16} /><span>{connected.name} was found in its own Supabase project and its encrypted connection was saved to the shared firm registry.</span></div>
         <div className="readiness-list">
           <div className="readiness-row"><span className="provider-name">Clinic</span><span className="readiness-state ok"><i />{connected.name}</span></div>
-          <div className="readiness-row"><span className="provider-name">Connection</span><span className="readiness-state">Verified in this browser</span></div>
-          <div className="readiness-row"><span className="provider-name">Directory</span><span className="readiness-state">This browser only</span></div>
+          <div className="readiness-row"><span className="provider-name">Connection</span><span className="readiness-state">Verified and saved centrally</span></div>
+          <div className="readiness-row"><span className="provider-name">Directory</span><span className="readiness-state">All authorized devices</span></div>
         </div>
         <div className="modal-actions">
           <button type="button" className="button primary" onClick={onOpenWorkspace}>Open clinic workspace</button>

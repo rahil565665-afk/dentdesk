@@ -2863,6 +2863,33 @@ RECOVERED SESSION SAFETY (highest priority):
                 )
 
 
+async def _persist_voice_session_failure(
+    *,
+    text_only: bool,
+    code: str,
+    processor: str,
+) -> None:
+    """Persist a content-free error when the websocket fails before normal session finalization."""
+    safe_processor = processor if re.fullmatch(r"[A-Za-z0-9_]{1,64}", processor) else "UnknownError"
+    try:
+        await record_voice_diagnostics([{
+            "sessionId": secrets.token_hex(8),
+            "at": datetime.now(timezone.utc).isoformat(),
+            "stage": "pipeline_error",
+            "severity": "error",
+            "code": code,
+            "provider": "unknown",
+            "processor": safe_processor,
+            "fatal": True,
+            "textOnly": text_only,
+        }])
+    except Exception as diagnostic_error:
+        logging.getLogger("voice.diagnostics").error(
+            "Could not save startup failure diagnostic (%s)",
+            type(diagnostic_error).__name__,
+        )
+
+
 @APP.websocket("/")
 @APP.websocket("/api/voice")
 @APP.websocket("/ws")
@@ -2924,6 +2951,11 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 logging.getLogger("voice.session").error(
                     "Firm voice configuration bootstrap failed (%s)", type(clinic_result).__name__
                 )
+                await _persist_voice_session_failure(
+                    text_only=text_only,
+                    code="firm_config_bootstrap_failed",
+                    processor=type(clinic_result).__name__,
+                )
                 await websocket.close(
                     code=1011,
                     reason="Firm voice configuration could not be loaded. Check its Supabase connection.",
@@ -2953,6 +2985,11 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 type(exc).__name__,
                 os.path.basename(location.filename) if location else "unknown",
                 location.lineno if location else 0,
+            )
+            await _persist_voice_session_failure(
+                text_only=text_only,
+                code="voice_session_failed",
+                processor=type(exc).__name__,
             )
             if voice_mode == "cartesia":
                 reason = "Cartesia speech services could not be started; verify the Cartesia key, voice ID, and account access"
