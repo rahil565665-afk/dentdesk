@@ -7,6 +7,7 @@ import { sessionSigningKey } from '../config.js';
 import { currentRequest } from '../request-context.js';
 import { createServerSupabaseClient } from './supabase-server-client.js';
 import { TENANT_MIGRATIONS } from './tenant-migrations.js';
+import { deleteTenantConnectionRecord, getTenantConnectionRecord, getTenantRegistrySnapshotRecord, saveTenantConnectionRecord, saveTenantRegistrySnapshotRecord } from './tenant-registry.js';
 
 type TenantConnection = {
   tenantId: string;
@@ -146,6 +147,57 @@ function decryptConnection(tenantId: string, encoded: string): TenantConnection 
       401,
       'This firm’s saved Supabase connection cannot be decrypted. Sign in again if your dashboard session expired, then reconnect the firm’s existing Supabase project in Provider Connections. Reconnecting does not delete the firm’s database or its records.',
     );
+  }
+}
+
+/**
+ * The shared registry is authoritative. A browser cookie is accepted only as a
+ * one-time migration path for firms created before the shared registry existed.
+ */
+async function loadTenantConnectionRecord(tenantId: string): Promise<string | null> {
+  const stored = await getTenantConnectionRecord(tenantId);
+  if (stored) {
+    decryptConnection(tenantId, stored);
+    return stored;
+  }
+  const requestWithCookies = currentRequest() as RequestWithTenantCookies | undefined;
+  const legacy = requestWithCookies?.cookies?.[tenantConnectionCookieName(tenantId)];
+  if (!legacy || typeof legacy !== 'string') return null;
+  decryptConnection(tenantId, legacy);
+  await saveTenantConnectionRecord(tenantId, legacy);
+  return legacy;
+}
+
+/** Import a pre-registry connection from the current browser and verify it before sharing it. */
+export async function migrateLegacyTenantConnection(tenantId: string, encoded: string): Promise<void> {
+  const connection = decryptConnection(tenantId, encoded);
+  const schemaVersion = await verifyFirmProject(connection.url, connection.secretKey);
+  const refreshed = encryptConnection({
+    ...connection,
+    schemaVersion,
+    verifiedAt: new Date().toISOString(),
+  });
+  await saveTenantConnectionRecord(tenantId, refreshed);
+}
+
+/** Keep a protected profile snapshot so a disconnected firm remains visible in the global directory. */
+export async function saveTenantRegistrySnapshot(tenantId: string, snapshot: Record<string, unknown>): Promise<void> {
+  const envelope = encryptSecret(JSON.stringify({ tenantId: tenantId.toLowerCase(), snapshot }));
+  await saveTenantRegistrySnapshotRecord(tenantId, JSON.stringify(envelope));
+}
+
+export async function getTenantRegistrySnapshot(tenantId: string): Promise<Record<string, unknown> | null> {
+  const encoded = await getTenantRegistrySnapshotRecord(tenantId);
+  if (!encoded) return null;
+  try {
+    const envelope = JSON.parse(encoded) as { ciphertext: string; nonce: string; authTag: string };
+    const decoded = JSON.parse(decryptSecret(envelope)) as { tenantId?: string; snapshot?: unknown };
+    if (decoded.tenantId?.toLowerCase() !== tenantId.toLowerCase() || !decoded.snapshot || typeof decoded.snapshot !== 'object' || Array.isArray(decoded.snapshot)) {
+      throw new Error('claims');
+    }
+    return decoded.snapshot as Record<string, unknown>;
+  } catch {
+    throw new HttpError(503, 'The saved firm profile cannot be decrypted. Check TENANT_CREDENTIAL_ENCRYPTION_KEY before reconnecting.');
   }
 }
 
@@ -479,6 +531,7 @@ export async function connectTenantSupabase(
   const verifiedAt = new Date().toISOString();
   const connection: TenantConnection = { tenantId, url, secretKey, projectRef, schemaVersion, verifiedAt };
   const cookieValue = encryptConnection(connection);
+  await saveTenantConnectionRecord(tenantId, cookieValue);
   if (Buffer.byteLength(cookieValue, 'utf8') > 3600) {
     throw new HttpError(400, 'This Supabase key is too large to store safely in a browser connection cookie.');
   }
@@ -522,11 +575,8 @@ export async function upgradeTenantSupabaseSchema(
   req: Request,
   res: Response,
 ): Promise<{ schemaVersion: number; projectRef: string; appliedMigrations: string[] }> {
-  const requestWithCookies = req as RequestWithTenantCookies;
-  const encoded = requestWithCookies.cookies?.[tenantConnectionCookieName(tenantId)];
-  if (!encoded || typeof encoded !== 'string') {
-    throw new HttpError(409, 'Reconnect this firm’s existing Supabase project before upgrading its schema.');
-  }
+  const encoded = await loadTenantConnectionRecord(tenantId);
+  if (!encoded) throw new HttpError(409, 'Reconnect this firm’s existing Supabase project before upgrading its schema.');
   const connection = decryptConnection(tenantId, encoded);
   const migration = await applyTenantMigrations(
     connection.url,
@@ -555,28 +605,25 @@ export async function upgradeTenantSupabaseSchema(
   };
 }
 
-export function getTenantSupabaseConnectionCookie(tenantId: string): string {
-  const requestWithCookies = currentRequest() as RequestWithTenantCookies | undefined;
-  const cookieValue = requestWithCookies?.cookies?.[tenantConnectionCookieName(tenantId)];
-  if (!cookieValue || typeof cookieValue !== 'string') {
-    throw new HttpError(409, 'Connect this clinic’s own Supabase project before starting a voice session.');
+export async function getTenantSupabaseConnectionCookie(tenantId: string): Promise<string> {
+  const encoded = await loadTenantConnectionRecord(tenantId);
+  if (!encoded) {
+    throw new HttpError(409, 'Connect this firm’s own Supabase project before starting a voice session.');
   }
-  // Authentication/decryption is performed by getTenantSupabase before this is
-  // returned to a short-lived signed voice token.
-  return cookieValue;
+  // This encrypted, tenant-bound value is included only in a short-lived signed voice token.
+  return encoded;
 }
 
 export async function getTenantSupabase(tenantId: string): Promise<SupabaseClient> {
-  const requestWithCookies = currentRequest() as RequestWithTenantCookies | undefined;
-  const cookieValue = requestWithCookies?.cookies?.[tenantConnectionCookieName(tenantId)];
-  if (!cookieValue || typeof cookieValue !== 'string') {
+  const encoded = await loadTenantConnectionRecord(tenantId);
+  if (!encoded) {
     throw new HttpError(409, 'Connect this firm’s own Supabase project in Provider Connections before using this workspace.');
   }
-  const fingerprint = createHash('sha256').update(cookieValue).digest('hex');
+  const fingerprint = createHash('sha256').update(encoded).digest('hex');
   const cached = clients.get(tenantId);
   if (cached?.cookieFingerprint === fingerprint) return cached.client;
 
-  const connection = decryptConnection(tenantId, cookieValue);
+  const connection = decryptConnection(tenantId, encoded);
   const client = createServerSupabaseClient(connection.url, connection.secretKey);
   clients.set(tenantId, { cookieFingerprint: fingerprint, client, connection });
   return client;
@@ -588,9 +635,8 @@ export async function getTenantSupabaseStatus(tenantId: string): Promise<{
   schemaVersion?: number;
   lastVerifiedAt?: string;
 }> {
-  const requestWithCookies = currentRequest() as RequestWithTenantCookies | undefined;
-  const cookieValue = requestWithCookies?.cookies?.[tenantConnectionCookieName(tenantId)];
-  if (!cookieValue || typeof cookieValue !== 'string') return { configured: false };
+  const cookieValue = await loadTenantConnectionRecord(tenantId);
+  if (!cookieValue) return { configured: false };
   const connection = decryptConnection(tenantId, cookieValue);
   const result = await (await getTenantSupabase(tenantId))
     .from('dentdesk_schema_version')
@@ -609,7 +655,9 @@ export async function getTenantSupabaseStatus(tenantId: string): Promise<{
   };
 }
 
-export function disconnectTenantSupabase(tenantId: string, req: Request, res: Response): void {
+export async function disconnectTenantSupabase(tenantId: string, req: Request, res: Response): Promise<void> {
+  // This is now a shared disconnect: it removes the central credential for all devices.
+  await deleteTenantConnectionRecord(tenantId);
   const name = tenantConnectionCookieName(tenantId);
   const responseWithCookies = res as unknown as ResponseWithTenantCookies;
   responseWithCookies.clearCookie(name, {
