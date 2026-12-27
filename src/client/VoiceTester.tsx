@@ -359,6 +359,23 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     }
   }
 
+  useEffect(() => {
+    const onWindowError = () => {
+      recordClientDiagnostic('browser_uncaught_error', 'error', { fatal: true });
+    };
+    const onUnhandledRejection = () => {
+      // Persist only a stable error category; rejection messages can contain
+      // caller text, provider responses or sensitive request data.
+      recordClientDiagnostic('browser_unhandled_rejection', 'warning', { fatal: false });
+    };
+    window.addEventListener('error', onWindowError);
+    window.addEventListener('unhandledrejection', onUnhandledRejection);
+    return () => {
+      window.removeEventListener('error', onWindowError);
+      window.removeEventListener('unhandledrejection', onUnhandledRejection);
+    };
+  }, [tenant.id]);
+
   function recordClientDiagnostic(
     code: string,
     severity: 'warning' | 'error' = 'error',
