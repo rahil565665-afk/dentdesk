@@ -1585,7 +1585,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               fatal?: unknown;
               processor?: unknown;
               processorUsable?: unknown;
+              processorKind?: unknown;
               recoverableByFallback?: unknown;
+              speechOutputUnavailable?: unknown;
               calendarConfigured?: unknown;
               registeredTools?: unknown;
               calendarConfigurationError?: unknown;
