@@ -52,11 +52,20 @@ async function redisRequest<T>(path: string, body?: unknown): Promise<T> {
     throw new HttpError(503, 'The shared firm directory could not complete the request. Check the Redis service and retry.');
   }
   const payload: unknown = await response.json().catch(() => null);
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+  if (!payload || typeof payload !== 'object') {
     throw new HttpError(503, 'The shared firm directory returned an invalid response.');
   }
+  // Upstash /multi-exec returns one result object per Redis command, while a
+  // normal command returns { result }. Preserve both response shapes.
+  if (Array.isArray(payload)) {
+    if (payload.some((item) => !item || typeof item !== 'object' || 'error' in item)) {
+      console.error('[tenant-registry] Redis transaction returned a command error');
+      throw new HttpError(503, 'The shared firm directory could not complete the request.');
+    }
+    return payload as T;
+  }
   const record = payload as { result?: unknown; error?: unknown };
-  if (typeof record.error === 'string' || (Array.isArray(payload) && payload.some((item) => Boolean(item && typeof item === 'object' && 'error' in item)))) {
+  if (typeof record.error === 'string') {
     console.error('[tenant-registry] Redis command returned an error');
     throw new HttpError(503, 'The shared firm directory could not complete the request.');
   }
