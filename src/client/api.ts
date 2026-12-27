@@ -1,3 +1,5 @@
+import type { Company, IntegrationStatus, SessionUser } from './types.js';
+
 const LOCAL_DIRECTORY_KEY = 'counseldesk.connected-clinics.v1';
 
 type LocalDirectoryEntry = Pick<Company, 'id' | 'slug' | 'name' | 'business_type' | 'is_active' | 'timezone' | 'receptionist_config'> & {
