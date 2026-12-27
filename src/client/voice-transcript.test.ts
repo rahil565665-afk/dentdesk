@@ -77,6 +77,31 @@ test('unusable live voice processors recover only when no approval is pending', 
   assert.ok(handler.includes('No action was replayed'));
 });
 
+test('Cartesia processor errors with a configured Gemini fallback do not restart the active voice session', () => {
+  const browser = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  const server = readFileSync(new URL('../../agent/main.py', import.meta.url), 'utf8');
+  const handler = browser.split("if (message.type === 'repair.runtime.diagnostic')")[1]?.split(
+    "if (message.type === 'repair.stt.status')",
+  )[0] ?? '';
+  assert.match(server, /recoverableByFallback": recoverable_by_fallback/);
+  assert.match(server, /stt_fallback_available=\(/);
+  assert.match(server, /tts_fallback_available=\(/);
+  assert.match(handler, /message\.recoverableByFallback === true/);
+  assert.match(handler, /message\.provider === 'cartesia'/);
+  assert.match(handler, /if \(recoverableByFallback\) \{[\s\S]*?setError\(''\);[\s\S]*?else if \(processorUsable === false\)/);
+  assert.match(handler, /primary-provider-error-handled-by-gemini-fallback/);
+});
+
+test('non-fatal speech-provider errors are audited without flashing a blocking banner', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  const handler = source.split('onError: (message) => {')[1]?.split('onTransportStateChanged:')[0] ?? '';
+  const fallbackGuard = handler.indexOf("if (!failure.fatal && failure.kind === 'speech')");
+  const blockingBanner = handler.indexOf('setError(failure.message)');
+  assert.ok(fallbackGuard >= 0);
+  assert.ok(blockingBanner > fallbackGuard, 'non-fatal speech errors must return before showing the blocking error banner');
+  assert.match(handler, /nonfatal-speech-provider-error-delegated-to-fallback/);
+});
+
 test('keeps the upstream Pipecat interruption-audio fix pinned', () => {
   const packageJson = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
     dependencies: Record<string, string>;
