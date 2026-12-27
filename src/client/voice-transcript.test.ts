@@ -97,7 +97,7 @@ test('text-only receptionist mode authenticates the same session but requests no
   assert.match(source, /mediaManager:\s*selectedTextOnly\s*\?\s*createTextOnlyMediaManager\(\)\s*as never/);
   assert.match(source, /if \(selectedTextOnly\) \{\s*\/\/ The socket is open,[\s\S]*?voicePhaseRef\.current = 'connecting';\s*setStatus\('connecting'\);[\s\S]*?return;/);
   assert.match(source, /serverReadyRef\.current = true/);
-  assert.match(source, /!serverReadyRef\.current \|\| pendingFunctionCallIdsRef\.current\.size > 0 \|\| !content \|\| sendingText/);
+  assert.match(source, /!serverReadyRef\.current \|\| pendingFunctionCallIdsRef\.current\.size > 0 \|\| !content \|\| sendingText \|\| textSmokeRef\.current\.running \|\| textScriptRef\.current\.running/);
   assert.match(source, /!serverReadyRef\.current \|\| !clientRef\.current \|\| textSmokeRef\.current\.running/);
   assert.match(source, /onBotLlmText:\s*\(data\)\s*=>/);
   assert.match(source, /Run 3-step text smoke test/);
@@ -202,10 +202,11 @@ test('a fatal runtime error cancels the active text smoke timeout immediately', 
 });
 
 
-test('manual messages and smoke restarts are blocked while a Pipecat function call is still running', () => {
+test('manual messages, smoke tests and custom scripts cannot overlap active Pipecat calls or each other', () => {
   const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
-  assert.ok(source.includes('pendingFunctionCallIdsRef.current.size > 0 || !content'));
-  assert.ok(source.includes('textSmokeRef.current.running || pendingFunctionCallIdsRef.current.size > 0'));
+  assert.ok(source.includes('pendingFunctionCallIdsRef.current.size > 0 || !content || sendingText || textSmokeRef.current.running || textScriptRef.current.running'));
+  assert.ok(source.includes('textScriptRef.current.running || textSmokeRef.current.running'));
+  assert.ok(source.includes('textSmokeRef.current.running || textScriptRef.current.running'));
   assert.ok(source.includes('disabled={!serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0'));
   assert.ok(source.includes('if (pendingFunctionCallIdsRef.current.size > 0 || !smoke.awaitingAssistantResponse)'));
 });
