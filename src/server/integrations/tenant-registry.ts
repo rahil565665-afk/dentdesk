@@ -11,7 +11,7 @@ function config(): { url: string; key: string } {
   const key = process.env.PLATFORM_SUPABASE_SECRET_KEY?.trim() ?? '';
   try {
     const url = new URL(process.env.PLATFORM_SUPABASE_URL?.trim() ?? '');
-    if (url.protocol !== 'https:' || !/^[a-z0-9]{20}\\.supabase\\.co$/i.test(url.hostname) || url.port || url.username || url.password || url.pathname !== '/' || url.search || url.hash || !key) throw new Error();
+    if (url.protocol !== 'https:' || !/^[a-z0-9]{20}\.supabase\.co$/i.test(url.hostname) || url.port || url.username || url.password || url.pathname !== '/' || url.search || url.hash || !key) throw new Error();
     return { url: url.origin, key };
   } catch { throw new HttpError(503, 'Configure the central Supabase URL and server secret in Vercel.'); }
 }
