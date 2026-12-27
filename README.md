@@ -1,12 +1,12 @@
 # CounselDesk
 
-> **Architecture decision:** CounselDesk does **not** use, require, or provision a platform-wide Supabase project, central tenant registry, central credential database, or shared database for clinics. Each clinic independently connects its own Supabase project in its own workspace. That clinic's project is the source of truth for its workspace configuration, encrypted provider credentials, call records, and consultation records. There is no `PLATFORM_SUPABASE_URL` or `PLATFORM_SUPABASE_SECRET_KEY` environment variable.
+> **Architecture decision:** Each law firm keeps its own Supabase project as the source of truth for its workspace configuration, encrypted provider credentials, call records, and consultation records. A small shared Upstash Redis registry stores the global firm ID index, encrypted Supabase connection credentials, and encrypted display snapshots so the same firms are discoverable from every authorized device. It is not a shared firm database: operational records and provider secrets remain isolated in each firm's own Supabase project. There is no `PLATFORM_SUPABASE_URL` or `PLATFORM_SUPABASE_SECRET_KEY` environment variable.
 
 CounselDesk is a passcode-protected dashboard for configuring and testing AI legal-intake assistants. The dashboard, Node API, and Python/Pipecat voice runtime are intended to run in **one Vercel project and one Production deployment**. Creating a clinic creates a workspace record in that clinic's own Supabase project; it does not create another hosting service, Vercel project, deployment, or hostname.
 
 ## Supabase and clinic isolation
 
-**Every clinic connects its own independent Supabase project. There is no central Supabase project and no central registry.**
+**Every firm connects its own independent Supabase project.** The shared registry contains only the global directory index, encrypted connection records, and encrypted profile snapshots needed for cross-device discovery and connection recovery.
 
 Inside a clinic workspace, an administrator enters that clinic's Supabase project URL and secret/service-role key. The application verifies the connection and stores the clinic's workspace settings, encrypted integration credentials, call logs, and consultation metadata in that same clinic project. No other clinic's settings, credentials, calls, or consultations are stored there.
 
@@ -24,23 +24,23 @@ A project secret/service-role key is sufficient for normal server-side table acc
 
 A project already at schema version 3 or later needs no migration token. A project at schema version 2 still needs a one-time Supabase Management API token with `database_migrations_read` and `database_migrations_write` permissions to apply migration 0003. If setup stops partway through, retrying checks migration history and applies only the missing migrations. Never run these migrations in a shared platform database. New-firm onboarding checks for an existing `dentdesk_firm` workspace, then assigns a fresh tenant ID; it does not attempt to adopt legacy call or appointment rows. Those historical rows are left untouched and are not visible to the new workspace. **Connect existing clinic** is a separate recovery path and requires the operational records in that project to identify exactly one legacy tenant ID.
 
-### Where clinic connections are kept
+### Where firm connections are kept
 
-The browser keeps a **local, non-secret directory** of connected clinics in its own `localStorage`. It contains workspace identifiers, display names, configuration summaries, and connection status only. It does not contain Supabase URLs, Supabase keys, Gemini keys, Cartesia keys, or Cal.com keys. Each connection cookie is path-scoped to `/api/tenants/<clinic-id>` so the browser does not send every clinic's cookie with unrelated API requests.
+The shared directory is stored in **Upstash Redis REST**, using a dedicated database and server-only `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` environment variables. A Redis set indexes registered firm IDs. Each firm has a hash containing its encrypted Supabase connection and an encrypted profile snapshot. The directory is read only after dashboard authentication; it is never sent to unauthenticated clients.
 
-Each clinic's Supabase URL and secret key are encrypted by the Node server using AES-256-GCM. Current connections use a `v2` cookie encrypted with a per-clinic key derived from `TENANT_CREDENTIAL_ENCRYPTION_KEY`; legacy `v1` cookies remain readable using the old session-key derivation. The encrypted connection is returned as an HttpOnly, Secure (on HTTPS), SameSite cookie scoped to that clinic ID. The Node API decrypts it only when handling requests for that clinic. For voice, Node embeds the selected clinic's opaque encrypted cookie in a short-lived, tenant-bound signed token. Python validates that token, accepts the current `v2` or legacy `v1` cookie format, and forwards the encrypted cookie to the Node API over the authenticated bridge. Python does not decrypt it and never receives the plaintext Supabase URL or key.
+Each firm's Supabase URL and secret key are encrypted by the Node server using AES-256-GCM with a tenant-bound key derived from `TENANT_CREDENTIAL_ENCRYPTION_KEY`. The encrypted connection is saved in the shared registry, so another device or a fresh Vercel function instance can open the same firm's own Supabase project without asking for the key again. Plaintext database credentials and the Upstash token are never sent to browser code. Redis snapshots are encrypted too; the firm's own Supabase project remains the authoritative source for the live profile and all operational data.
 
-Provider credentials (Gemini, Cartesia, Cal.com, and retained Twilio fields) are encrypted with AES-256-GCM and stored in the **same clinic's own** `dentdesk_tenant_integrations` table. The Python runtime receives only the active clinic's provider credentials over the short-lived authenticated bridge.
+For compatibility, existing path-scoped HttpOnly connection cookies are accepted as a one-time migration source. The browser sends each existing cookie only to that firm's matching API path; the server verifies the saved project, then writes the encrypted credential to the shared registry. Old local directory entries are imported automatically on the first authenticated visit from a browser that still has them. If a browser no longer has an old directory entry or its connection cookie has expired, the firm's data is still in its own Supabase project; use **Connect existing clinic** once to restore its shared connection.
 
-**Browser/device limitation:** the clinic directory and each clinic's connection cookie are local to the browser where that clinic was connected. When using a different browser, a new device, or a cleared browser profile, use **Connect existing clinic** and enter that clinic's own Supabase URL and secret key. The app looks for exactly one existing CounselDesk workspace row in that project, reconnects using its existing clinic ID, and adds only a non-secret summary to that browser's directory. This is intentional: without a central registry, CounselDesk cannot discover clinics or retrieve their connections from another device.
+Provider credentials (Gemini, Cartesia, Cal.com, and retained Twilio fields) remain encrypted with AES-256-GCM in the **same firm's own** `dentdesk_tenant_integrations` table. The Python runtime receives only the active firm's provider credentials over the short-lived authenticated bridge.
 
 ## Runtime architecture
 
 - **Vercel:** one project hosts the Vite dashboard, Node/Express API, and shared FastAPI/Pipecat WebSocket function at `/api/voice`.
-- **Node API:** reads and writes the selected clinic's own Supabase project using that clinic's encrypted browser connection cookie.
+- **Node API:** reads and writes the selected firm's own Supabase project using its encrypted connection retrieved from the shared registry.
 - **Python voice runtime:** one shared Pipecat application handles all clinics. A short-lived tenant-bound voice token identifies the active clinic. The Python task-local `ContextVar` holds the opaque connection cookie only for that WebSocket session, and forwards it to the Node bridge.
 - **Clinic database:** each clinic's own Supabase project holds that clinic's workspace settings, encrypted provider keys, call records, consultation records, and related operational metadata.
-- **Browser directory:** `localStorage` stores non-secret clinic labels and workspace summaries for this browser only. It is not a server-side directory or database.
+- **Shared registry:** Upstash Redis stores firm IDs, encrypted Supabase connections, and encrypted profile snapshots for cross-device access. The per-firm Supabase project remains the source of truth for live firm configuration, provider keys, calls, and appointments.
 - **Providers:** Gemini powers conversation reasoning. Speech can use Gemini or Cartesia. Cal.com is optional. Provider keys are configured separately for each clinic.
 
 The app does not use a Cloudflare Worker, D1 registry, Render service provisioning, or per-clinic voice hosting in this target architecture.
@@ -65,7 +65,9 @@ Required:
 - `DASHBOARD_ADMIN_PASSCODE` — 8–128 characters.
 - `DASHBOARD_SESSION_SECRET` — at least 32 bytes. Signs dashboard sessions and is retained only to decrypt legacy `v1` connection cookies. Current `v2` connection cookies use the stable `TENANT_CREDENTIAL_ENCRYPTION_KEY`.
 - `PLATFORM_JWT_SIGNING_SECRET` — a 32-byte signing key used only to derive tenant-scoped voice/bridge token keys. The legacy variable name does **not** mean that a platform database exists.
-- `TENANT_CREDENTIAL_ENCRYPTION_KEY` — stable 32-byte AES-256-GCM key encoded as 64 hexadecimal characters; encrypts provider credentials before they are stored in each clinic's database.
+- `TENANT_CREDENTIAL_ENCRYPTION_KEY` — stable 32-byte AES-256-GCM key encoded as 64 hexadecimal characters; encrypts provider credentials in each firm's database and the shared registry's database connection/profile records.
+- `UPSTASH_REDIS_REST_URL` — HTTPS REST endpoint for the dedicated shared tenant-registry Redis database.
+- `UPSTASH_REDIS_REST_TOKEN` — server-only Upstash database token with read/write access. Keep it in Vercel Production and Preview environment secrets, never in client variables.
 - `APP_PUBLIC_URL` — exact HTTPS origin used by the dashboard and shared voice runtime.
 
 Optional server-side provisioning credential:
@@ -78,7 +80,7 @@ Optional server-side defaults:
 
 Prefer entering provider credentials separately in each clinic's Integrations page. They are encrypted and stored in that clinic's Supabase project. Never put secrets in `VITE_*` variables or client source.
 
-**Not required and must not be added:** `PLATFORM_SUPABASE_URL`, `PLATFORM_SUPABASE_SECRET_KEY`, or any shared Supabase registry credentials. Each clinic supplies its own Supabase connection through the application UI.
+**Not required:** `PLATFORM_SUPABASE_URL` and `PLATFORM_SUPABASE_SECRET_KEY`. Do not add a shared Supabase project. Upstash is only the encrypted directory/connection registry; each firm continues to supply and own its own Supabase database.
 
 Keep `DASHBOARD_SESSION_SECRET` and `TENANT_CREDENTIAL_ENCRYPTION_KEY` stable. Changing them without a controlled migration/rotation can invalidate clinic connection cookies or make saved provider credentials unrecoverable. Do not paste secrets into chat or commit them to source control.
 
@@ -120,7 +122,7 @@ The clinics' own Supabase projects and operational records are separate from tha
 5. If no workspace row or operational tenant UUID exists in that project, the app cannot infer an old clinic ID. Use Add new clinic only when there are no existing records to preserve or you have separately recovered the original ID.
 6. Test its calls and consultation records, and verify another clinic cannot access them.
 
-Because there is no central registry, repeat the connection step on each browser/device that needs to access that clinic. Do not create or configure a shared Platform Supabase project.
+Once the firm's encrypted connection has been imported into the shared registry, it is automatically available to every authorized device and survives Vercel redeployments. Existing firms are imported from the old browser directory and its per-firm cookies on first login. If those browser records are no longer present, connect the existing firm once from **Connect existing clinic**; do not create a new firm or overwrite the original Supabase project.
 
 ## Automated provider integration test lab
 
