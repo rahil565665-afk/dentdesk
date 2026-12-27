@@ -298,7 +298,7 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   const calcomApiKey = integration.calcomApiKey || process.env.CALCOM_API_KEY?.trim() || '';
   // Migration authority is always supplied per firm, never inherited from a shared Vercel env var.
   const supabaseManagementToken = integration.supabaseManagementToken?.trim() ?? '';
-  const voiceOutputMode = input.receptionist_config.voice_output_mode ?? 'cartesia';
+  const voiceOutputMode = input.receptionist_config.voice_output_mode ?? 'native';
   if (!geminiApiKey) throw new HttpError(400, 'A Gemini API key is required for conversation reasoning.');
   if (voiceOutputMode === 'cartesia' && (!cartesiaApiKey || !cartesiaVoiceId)) {
     throw new HttpError(400, 'Cartesia mode requires both a Cartesia API key and a Cartesia voice ID. Select Gemini mode or provide both.');
