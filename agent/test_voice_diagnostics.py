@@ -8,7 +8,9 @@ from voice_diagnostics import (
     VoiceAudioIngressMetrics,
     VoiceDiagnosticJournal,
     classify_voice_provider_error,
+    classify_voice_processor_kind,
     is_cartesia_error_recoverable_by_fallback,
+    should_recover_gemini_llm_error,
 )
 
 
@@ -70,6 +72,79 @@ class VoiceDiagnosticsTests(unittest.TestCase):
                 False,
                 stt_fallback_available=True,
                 tts_fallback_available=True,
+            )
+        )
+
+    def test_processor_kind_classification_distinguishes_llm_stt_tts_and_switchers(self):
+        class GoogleLLMService:
+            pass
+
+        class GeminiSTTService:
+            pass
+
+        class GeminiTTSService:
+            pass
+
+        class ServiceSwitcher:
+            pass
+
+        llm = GoogleLLMService()
+        stt_service = GeminiSTTService()
+        tts_service = GeminiTTSService()
+        stt_switcher = ServiceSwitcher()
+        tts_switcher = ServiceSwitcher()
+
+        classify = lambda processor: classify_voice_processor_kind(
+            processor,
+            llm_processor=llm,
+            stt_switcher=stt_switcher,
+            tts_switcher=tts_switcher,
+        )
+        self.assertEqual(classify(llm), "llm")
+        self.assertEqual(classify(stt_service), "stt")
+        self.assertEqual(classify(tts_service), "tts")
+        self.assertEqual(classify(stt_switcher), "stt")
+        self.assertEqual(classify(tts_switcher), "tts")
+
+    def test_only_actual_gemini_llm_errors_may_retry_a_generation(self):
+        class GoogleLLMService:
+            pass
+
+        class GeminiSTTService:
+            pass
+
+        class GeminiTTSService:
+            pass
+
+        class ServiceSwitcher:
+            pass
+
+        llm = GoogleLLMService()
+        self.assertTrue(should_recover_gemini_llm_error(llm, llm, False))
+        self.assertFalse(should_recover_gemini_llm_error(GeminiSTTService(), llm, False))
+        self.assertFalse(should_recover_gemini_llm_error(GeminiTTSService(), llm, False))
+        self.assertFalse(should_recover_gemini_llm_error(ServiceSwitcher(), llm, False))
+        self.assertFalse(should_recover_gemini_llm_error(llm, llm, True))
+
+    def test_gemini_tts_errors_are_not_misclassified_as_cartesia_fallback(self):
+        self.assertFalse(
+            is_cartesia_error_recoverable_by_fallback(
+                "gemini",
+                "ServiceSwitcher",
+                False,
+                stt_fallback_available=True,
+                tts_fallback_available=True,
+                processor_kind="tts",
+            )
+        )
+        self.assertTrue(
+            is_cartesia_error_recoverable_by_fallback(
+                "cartesia",
+                "ServiceSwitcher",
+                False,
+                stt_fallback_available=True,
+                tts_fallback_available=True,
+                processor_kind="tts",
             )
         )
 
