@@ -460,7 +460,7 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
       }
     }
     await disconnectTenantSupabase(id, req, res);
-    if (registryEntryRemoved) await deleteTenantRegistryEntry(id);
+    if (registryEntryRemoved || !connectionEstablished) await deleteTenantRegistryEntry(id);
     throw error;
   }
 }));
