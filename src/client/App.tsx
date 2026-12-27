@@ -622,7 +622,7 @@ function Integrations({ tenant }: { tenant: Company }) {
           </form>
         </section>
         {supabaseStatus.configured && <div className="modal-actions"><button className="button ghost" disabled={saving} onClick={() => void disconnectSupabase()}>Disconnect shared connection</button></div>}
-        <div className="secret-footnote"><ShieldCheck size={15} />The one-time migration token is never saved. Database keys remain in a firm-scoped encrypted HttpOnly cookie and are never returned to the browser.</div>
+        <div className="secret-footnote"><ShieldCheck size={15} />The one-time migration token is never saved. Database keys are encrypted in the shared server-side registry and are never returned to the browser.</div>
       </> : <>
         {provider === 'calcom' && <div className="privacy-note"><ShieldCheck size={16} /><span>Use a numeric event type ID, or an event slug with either the owner’s username or the team slug. A slug alone cannot identify a Cal.com calendar.</span></div>}
         {provider === 'twilio' && <><div className="alert">Credentials only — not connected.</div><div className="privacy-note"><ShieldCheck size={16} /><span>This app does not validate or use these credentials, call Twilio, configure webhooks, route phone calls, or enable phone transport. Phone integration remains disconnected.</span></div></>}
@@ -738,7 +738,7 @@ function ConnectExistingClinicModal({ onClose, onConnect, onOpenWorkspace }: {
           {connecting && <div className="login-progress" role="status" aria-live="polite">Verifying this project's schema and locating its existing clinic workspace.</div>}
         </form>
       </> : <>
-        <div className="privacy-note"><ShieldCheck size={16} /><span>{connected.name} was found in its own Supabase project and connected to this browser.</span></div>
+        <div className="privacy-note"><ShieldCheck size={16} /><span>{connected.name} was found in its own Supabase project and its encrypted connection was saved to the shared firm registry.</span></div>
         <div className="readiness-list">
           <div className="readiness-row"><span className="provider-name">Clinic</span><span className="readiness-state ok"><i />{connected.name}</span></div>
           <div className="readiness-row"><span className="provider-name">Connection</span><span className="readiness-state">Verified and saved centrally</span></div>
