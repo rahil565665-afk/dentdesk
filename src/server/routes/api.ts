@@ -256,6 +256,9 @@ apiRouter.post('/tenants/migrate-local', asyncRoute(async (req, res) => {
   const input = parseBody(z.object({ entries: z.array(legacyDirectoryEntrySchema).max(200) }).strict(), req.body);
   for (const entry of input.entries) {
     const id = entry.id.toLowerCase();
+    // Never let an old browser cache overwrite a profile already stored centrally.
+    // The per-firm database remains authoritative for connected workspaces.
+    if (await getTenantRegistrySnapshot(id)) continue;
     // The caller's legacy cookies are path-scoped to each individual firm URL.
     // This request cannot receive them; the client follows with one GET per firm
     // so the correct cookie is sent and migrated by loadTenantConnectionRecord().
