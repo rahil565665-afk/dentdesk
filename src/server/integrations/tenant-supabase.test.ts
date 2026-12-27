@@ -364,12 +364,14 @@ function makeLegacyV1ConnectionCookie(tenantId: string): string {
   return ['v1', nonce.toString('base64url'), ciphertext.toString('base64url'), cipher.getAuthTag().toString('base64url')].join('.');
 }
 
-test('continues to decrypt legacy V1 firm cookies until the dashboard session secret is rotated', async () => {
+test('migrates a legacy V1 firm cookie to stable V2 central encryption before session rotation', async () => {
   configure();
   const cookieValue = makeLegacyV1ConnectionCookie(TENANT_A);
+  let schemaChecks = 0;
   globalThis.fetch = withPlatformRegistry(async (input: string | URL | globalThis.Request) => {
     const url = input instanceof globalThis.Request ? input.url : String(input);
     if (url.startsWith('https://abcdefghijklmnopqrst.supabase.co/rest/v1/dentdesk_schema_version')) {
+      schemaChecks += 1;
       return json([{ version: 3 }]);
     }
     throw new Error(`Unexpected request: ${url}`);
@@ -378,6 +380,15 @@ test('continues to decrypt legacy V1 firm cookies until the dashboard session se
   const status = await runWithRequestContext(context.req, () => getTenantSupabaseStatus(TENANT_A));
   assert.equal(status.configured, true);
   assert.equal(status.schemaVersion, 3);
+  assert.match(registryRows.get(TENANT_A)?.connection ?? '', /^v2\\./);
+  assert.notEqual(registryRows.get(TENANT_A)?.connection, cookieValue);
+
+  // Once imported, the central V2 record must survive dashboard session rotation.
+  process.env.DASHBOARD_SESSION_SECRET = 'd'.repeat(64);
+  const afterRotation = await runWithRequestContext(context.req, () => getTenantSupabaseStatus(TENANT_A));
+  assert.equal(afterRotation.configured, true);
+  assert.equal(afterRotation.schemaVersion, 3);
+  assert.equal(schemaChecks, 2);
 });
 
 test('reports a clear reconnect requirement for legacy V1 cookies after dashboard secret rotation', async () => {
