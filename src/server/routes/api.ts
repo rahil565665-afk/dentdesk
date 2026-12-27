@@ -32,11 +32,16 @@ import {
   getTenantSupabaseStatus,
   getTenantSupabase,
   getTenantSupabaseConnectionCookie,
+  tenantConnectionCookieName,
+  migrateLegacyTenantConnection,
+  getTenantRegistrySnapshot,
+  saveTenantRegistrySnapshot,
   getTenantIntegrationSecret,
   isVoiceDatabaseSchemaReady,
   upgradeTenantSupabaseSchema,
   saveTenantIntegrationSecret,
 } from '../integrations/tenant-supabase.js';
+import { listTenantRegistryIds } from '../integrations/tenant-registry.js';
 import { calcomIntegrationStatus, cartesiaIntegrationStatus, type ProviderIntegrationStatus } from '../integrations/provider-status.js';
 import { runTenantIntegrationTests } from '../integrations/integration-tests.js';
 
@@ -235,6 +240,76 @@ apiRouter.get('/session', asyncRoute(async (req, res) => {
 apiRouter.post('/auth/login', asyncRoute(async (req, res) => { await login(req, res); }));
 apiRouter.post('/auth/logout', asyncRoute(async (req, res) => { logout(req, res); }));
 
+const legacyDirectoryEntrySchema = z.object({
+  id: z.string().uuid(),
+  slug: z.string().trim().min(1).max(80),
+  name: z.string().trim().min(1).max(160),
+  business_type: z.string().trim().min(1).max(80),
+  is_active: z.boolean(),
+  timezone: z.string().trim().min(1).max(80),
+  receptionist_config: z.record(z.string(), z.unknown()),
+  integration_status: z.record(z.string(), z.unknown()).optional(),
+}).strict();
+
+/** Import the pre-registry browser directory once, then serve all devices from the shared registry. */
+apiRouter.post('/tenants/migrate-local', asyncRoute(async (req, res) => {
+  await requirePlatformAdmin(req);
+  const input = parseBody(z.object({ entries: z.array(legacyDirectoryEntrySchema).max(200) }).strict(), req.body);
+  let migratedCount = 0;
+  let disconnectedCount = 0;
+  for (const entry of input.entries) {
+    const id = entry.id.toLowerCase();
+    // Preserve the visible firm profile even where the old browser no longer has its connection cookie.
+    await saveTenantRegistrySnapshot(id, { ...entry, id });
+    const encoded = req.cookies?.[tenantConnectionCookieName(id)];
+    if (!encoded || typeof encoded !== 'string') {
+      disconnectedCount += 1;
+      continue;
+    }
+    try {
+      await migrateLegacyTenantConnection(id, encoded);
+      const company = await getCompany(id);
+      await saveTenantRegistrySnapshot(id, company as unknown as Record<string, unknown>);
+      migratedCount += 1;
+    } catch (error) {
+      console.warn('[tenant-registry] legacy firm import could not verify connection', {
+        tenantId: id,
+        errorType: error instanceof Error ? error.name : 'UnknownError',
+      });
+      disconnectedCount += 1;
+    }
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, migratedCount, disconnectedCount });
+}));
+
+/** The authenticated global directory is sourced from durable server-side storage, never localStorage. */
+apiRouter.get('/tenants', asyncRoute(async (req, res) => {
+  await requirePlatformAdmin(req);
+  const ids = await listTenantRegistryIds();
+  const tenants = await Promise.all(ids.map(async (id) => {
+    try {
+      const company = await getCompany(id);
+      return { ...company, connectionStatus: 'connected' as const };
+    } catch {
+      const snapshot = await getTenantRegistrySnapshot(id);
+      if (snapshot) return { ...snapshot, connectionStatus: 'disconnected' as const };
+      return {
+        id,
+        slug: `firm-${id.slice(0, 8)}`,
+        name: `Firm ${id.slice(0, 8)}`,
+        business_type: 'law_firm',
+        is_active: false,
+        timezone: 'America/New_York',
+        receptionist_config: { firm_name: `Firm ${id.slice(0, 8)}`, profile_needs_setup: true },
+        connectionStatus: 'disconnected' as const,
+      };
+    }
+  }));
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ tenants });
+}));
+
 const createTenantSchema = z.object({
   name: z.string().trim().min(1).max(160),
   slug: z.string().trim().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80),
@@ -274,6 +349,7 @@ apiRouter.post('/tenants/connect-existing', asyncRoute(async (req, res) => {
   const discovered = await discoverExistingTenantWorkspace(input.url, input.secretKey);
   await connectTenantSupabase(discovered.tenantId, input.url, input.secretKey, req, res);
   const tenant = await getCompany(discovered.tenantId);
+  await saveTenantRegistrySnapshot(discovered.tenantId, tenant as unknown as Record<string, unknown>);
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     tenant,
@@ -400,7 +476,7 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
         });
       }
     }
-    disconnectTenantSupabase(id, req, res);
+    await disconnectTenantSupabase(id, req, res);
     throw error;
   }
 }));
@@ -525,8 +601,8 @@ apiRouter.post('/tenants/:tenantId/supabase/upgrade-schema', asyncRoute(async (r
 apiRouter.delete('/tenants/:tenantId/supabase', asyncRoute(async (req, res) => {
   const id = tenantId(req);
   await requireTenantRole(req, id, ['owner']);
-  disconnectTenantSupabase(id, req, res);
-  res.json({ ok: true, message: 'This browser has disconnected from the firm’s Supabase project. No database or records were deleted.' });
+  await disconnectTenantSupabase(id, req, res);
+  res.json({ ok: true, message: 'The shared Supabase connection has been disconnected across all devices. The firm database and its records were not deleted.' });
 }));
 
 apiRouter.get('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => {
@@ -744,7 +820,7 @@ apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => 
     if (voiceOutputMode === 'cartesia' && (!(cartesia?.apiKey || process.env.CARTESIA_API_KEY) || !nestedRecord(receptionist.cartesia).voice_id)) {
       throw new HttpError(409, 'Configure the Cartesia API key and voice ID before using Cartesia output.');
     }
-    const tenantConnection = getTenantSupabaseConnectionCookie(id);
+    const tenantConnection = await getTenantSupabaseConnectionCookie(id);
     const token = await new SignJWT({ tenantId: id, purpose: 'voice', voiceOutputMode, tenantConnection })
       .setProtectedHeader({ alg: 'HS256' })
       .setIssuedAt()
