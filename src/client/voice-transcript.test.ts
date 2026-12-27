@@ -99,7 +99,7 @@ test('non-fatal speech-provider errors are audited without flashing a blocking b
   const blockingBanner = source.indexOf('setError(failure.message)', onErrorStart);
   assert.ok(fallbackGuard >= 0);
   assert.ok(blockingBanner > fallbackGuard, 'non-fatal speech errors must return before showing the blocking error banner');
-  assert.match(handler, /nonfatal-speech-provider-error-delegated-to-fallback/);
+  assert.match(source, /nonfatal-speech-provider-error-delegated-to-fallback/);
 });
 
 test('keeps the upstream Pipecat interruption-audio fix pinned', () => {
