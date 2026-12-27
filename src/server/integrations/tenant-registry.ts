@@ -7,13 +7,27 @@ function id(value: string): string {
   if (!UUID_RE.test(value)) throw new HttpError(400, 'Firm identifier is invalid.');
   return value.toLowerCase();
 }
+function isSupabaseServerSecretKey(value: string): boolean {
+  if (value.startsWith('sb_secret_')) return true;
+  if (value.startsWith('sb_publishable_')) return false;
+  const parts = value.split('.');
+  if (parts.length !== 3 || !parts[1]) return false;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { role?: unknown };
+    return payload.role === 'service_role';
+  } catch {
+    return false;
+  }
+}
 function config(): { url: string; key: string } {
   const key = process.env.PLATFORM_SUPABASE_SECRET_KEY?.trim() ?? '';
   try {
     const url = new URL(process.env.PLATFORM_SUPABASE_URL?.trim() ?? '');
-    if (url.protocol !== 'https:' || !/^[a-z0-9]{20}\.supabase\.co$/i.test(url.hostname) || url.port || url.username || url.password || url.pathname !== '/' || url.search || url.hash || !key) throw new Error();
+    if (url.protocol !== 'https:' || !/^[a-z0-9]{20}\.supabase\.co$/i.test(url.hostname)
+      || url.port || url.username || url.password || url.pathname !== '/' || url.search || url.hash
+      || !isSupabaseServerSecretKey(key)) throw new Error();
     return { url: url.origin, key };
-  } catch { throw new HttpError(503, 'Configure the central Supabase URL and server secret in Vercel.'); }
+  } catch { throw new HttpError(503, 'Configure the central Supabase URL and a server-only secret/service_role key in Vercel.'); }
 }
 export function isTenantRegistryConfigured(): boolean {
   try { config(); return true; } catch { return false; }
