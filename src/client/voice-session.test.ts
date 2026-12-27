@@ -22,7 +22,24 @@ import {
   VOICE_RESPONSE_WARNING_MS,
   shouldReportUnexpectedDisconnect,
   shouldRecoverFromFatalVoiceError,
+  isPipecatPreReadyDisconnectError,
 } from './voice-session.js';
+
+test('recognizes Pipecat disconnect cancellation before bot-ready', () => {
+  assert.equal(
+    isPipecatPreReadyDisconnectError(new Error('disconnect() was called before the bot was ready.')),
+    true,
+  );
+  assert.equal(
+    isPipecatPreReadyDisconnectError({ name: 'ConnectionCancelledError', message: 'Connection cancelled.' }),
+    true,
+  );
+});
+
+test('does not misclassify unrelated voice startup failures as pre-ready cancellation', () => {
+  assert.equal(isPipecatPreReadyDisconnectError(new Error('Microphone permission denied')), false);
+  assert.equal(isPipecatPreReadyDisconnectError(null), false);
+});
 
 test('voice heartbeat checks run every five seconds and use a thirty-second acknowledgement threshold', () => {
   assert.equal(VOICE_HEARTBEAT_INTERVAL_MS, 5_000);
