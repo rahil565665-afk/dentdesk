@@ -25,6 +25,41 @@ def classify_voice_provider_error(error: Any) -> str:
     return "provider_error"
 
 
+def classify_voice_processor_kind(
+    processor: Any,
+    *,
+    llm_processor: Any,
+    stt_switcher: Any,
+    tts_switcher: Any,
+) -> str:
+    """Classify pipeline failures by role, not just vendor name."""
+    if processor is None:
+        return "other"
+    if processor is llm_processor:
+        return "llm"
+    if processor is stt_switcher and stt_switcher is not None:
+        return "stt"
+    if processor is tts_switcher and tts_switcher is not None:
+        return "tts"
+    name = type(processor).__name__.casefold()
+    if "tts" in name or "synth" in name:
+        return "tts"
+    if "stt" in name or "transcrib" in name:
+        return "stt"
+    if "llm" in name or "language" in name:
+        return "llm"
+    return "other"
+
+
+def should_recover_gemini_llm_error(
+    processor: Any,
+    llm_processor: Any,
+    fatal: bool,
+) -> bool:
+    """Retry generation only for an error raised by the actual conversation LLM."""
+    return processor is not None and processor is llm_processor and not fatal
+
+
 def is_cartesia_error_recoverable_by_fallback(
     provider: str,
     processor_name: str,
@@ -32,6 +67,7 @@ def is_cartesia_error_recoverable_by_fallback(
     *,
     stt_fallback_available: bool,
     tts_fallback_available: bool,
+    processor_kind: str | None = None,
 ) -> bool:
     """Identify Cartesia processor failures covered by the session's warm Gemini fallback.
 
@@ -41,7 +77,7 @@ def is_cartesia_error_recoverable_by_fallback(
     """
     if provider != "cartesia" or fatal:
         return False
-    processor = (processor_name or "").casefold()
+    processor = f"{processor_kind or ''} {processor_name or ''}".casefold()
     if "stt" in processor:
         return bool(stt_fallback_available)
     if "tts" in processor:
