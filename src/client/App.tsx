@@ -480,7 +480,7 @@ function Integrations({ tenant }: { tenant: Company }) {
   }
 
   async function disconnectSupabase() {
-    if (!window.confirm('Disconnect this firm's shared Supabase connection on every device? No database or records will be deleted, but all devices will lose access until it is reconnected.')) return;
+    if (!window.confirm('Disconnect this firm’s shared Supabase connection on every device? No database or records will be deleted, but all devices will lose access until it is reconnected.')) return;
     setSaving(true);
     setNotice('');
     try {
