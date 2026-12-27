@@ -62,7 +62,7 @@ if __package__:
     from .calcom import CalComClient, CalComError
     from .availability import get_open_consultation_slots
     from .scheduling import AvailabilityWindowError, find_exact_available_slot
-    from .voice_diagnostics import AudioIngressWatchdog, VoiceAudioIngressMetrics, VoiceDiagnosticJournal, classify_voice_provider_error
+    from .voice_diagnostics import AudioIngressWatchdog, VoiceAudioIngressMetrics, VoiceDiagnosticJournal, classify_voice_provider_error, is_cartesia_error_recoverable_by_fallback
     from .supabase_config import (
         TenantConfigError,
         reset_bridge_context,
@@ -79,7 +79,7 @@ else:
     from calcom import CalComClient, CalComError
     from availability import get_open_consultation_slots
     from scheduling import AvailabilityWindowError, find_exact_available_slot
-    from voice_diagnostics import AudioIngressWatchdog, VoiceAudioIngressMetrics, VoiceDiagnosticJournal, classify_voice_provider_error
+    from voice_diagnostics import AudioIngressWatchdog, VoiceAudioIngressMetrics, VoiceDiagnosticJournal, classify_voice_provider_error, is_cartesia_error_recoverable_by_fallback
     from supabase_config import (
         TenantConfigError,
         reset_bridge_context,
@@ -2070,7 +2070,25 @@ RECOVERED SESSION SAFETY (highest priority):
         error_code = classify_voice_provider_error(error_text)
         fatal = getattr(frame, "fatal", False) is True
         processor_usable = getattr(processor, "is_usable", True) is not False
-        severity = "error" if fatal or not processor_usable else "warning"
+        recoverable_by_fallback = is_cartesia_error_recoverable_by_fallback(
+            provider,
+            processor_name,
+            fatal,
+            stt_fallback_available=(
+                stt_switcher is not None and gemini_stt_fallback is not None
+            ),
+            tts_fallback_available=(
+                tts_switcher is not None and cartesia_tts_fallback is not None
+            ),
+        )
+        # A failed Cartesia processor is not a failed voice session when its
+        # Gemini replacement is configured. Keep this as a warning and tell
+        # the browser not to tear down the healthy WebSocket/other processors.
+        severity = (
+            "warning"
+            if recoverable_by_fallback
+            else "error" if fatal or not processor_usable else "warning"
+        )
         record_diagnostic(
             "pipeline_error",
             severity=severity,
@@ -2080,14 +2098,15 @@ RECOVERED SESSION SAFETY (highest priority):
             fatal=fatal,
         )
         session_logger.log(
-            logging.ERROR if severity == "error" else logging.WARNING,
-            "Pipecat pipeline error (session=%s code=%s provider=%s processor=%s fatal=%s processor_usable=%s)",
+            logging.WARNING if recoverable_by_fallback or severity == "warning" else logging.ERROR,
+            "Pipecat pipeline error (session=%s code=%s provider=%s processor=%s fatal=%s processor_usable=%s recoverable_by_fallback=%s)",
             session_id,
             error_code,
             provider,
             processor_name,
             fatal,
             processor_usable,
+            recoverable_by_fallback,
         )
         try:
             await rtvi.send_server_message({
@@ -2095,8 +2114,10 @@ RECOVERED SESSION SAFETY (highest priority):
                 "stage": "pipeline_error",
                 "code": error_code,
                 "fatal": fatal,
+                "provider": provider,
                 "processor": processor_name,
                 "processorUsable": processor_usable,
+                "recoverableByFallback": recoverable_by_fallback,
             })
         except (RuntimeError, OSError):
             pass
