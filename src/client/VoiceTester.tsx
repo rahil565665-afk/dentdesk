@@ -1021,6 +1021,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             const shouldRecover = reconnectRequestedRef.current
               || shouldReportUnexpectedDisconnect(wasIntentionalEnd, runController.signal.aborted, sessionFailed);
             const canRecover = shouldRecover && !runController.signal.aborted && !sessionFailed;
+            if (shouldRecover) {
+              recordClientDiagnostic('voice_transport_disconnected', 'warning', { provider: 'transport' });
+            }
             reconnectRequestedRef.current = false;
             if (canRecover) {
               // A transport disconnect is definitive: abandon the previous start/connect
@@ -1317,6 +1320,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               }
             }
             console.warn('[CounselDesk voice devices]', { event: 'microphone-track-stopped', readyState: track.readyState, at: new Date().toISOString() });
+            if (clientRef.current === client && !runController.signal.aborted) {
+              recordClientDiagnostic('microphone_track_stopped', 'warning', { provider: 'transport' });
+            }
           },
           onDeviceError: (deviceError) => {
             if (deviceError.devices?.includes('mic')) {
@@ -1328,6 +1334,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 errorType: deviceError.type,
                 at: new Date().toISOString(),
               });
+              recordClientDiagnostic('microphone_device_error', 'warning', { provider: 'transport' });
               // Do not disconnect the receptionist: callers may still hear the
               // greeting and the assistant output even if input permission fails.
             }
