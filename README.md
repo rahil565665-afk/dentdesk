@@ -26,7 +26,7 @@ A project already at schema version 3 or later needs no migration token. A proje
 
 ### Where firm connections are kept
 
-The shared directory is stored in **Upstash Redis REST**, using a dedicated database and server-only `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` environment variables. A Redis set indexes registered firm IDs. Each firm has a hash containing its encrypted Supabase connection and a minimal encrypted firm-directory snapshot. The directory is read only after dashboard authentication; it is never sent to unauthenticated clients.
+The shared directory is stored in the central Supabase project in `counseldesk_directory`. Run `supabase/central-directory.sql` in its SQL editor before deployment. Configure `PLATFORM_SUPABASE_URL` and `PLATFORM_SUPABASE_SECRET_KEY` as server-only Vercel variables. The migration enables RLS and restricts access to the service role.
 
 Each firm's Supabase URL and secret key are encrypted by the Node server using AES-256-GCM with a tenant-bound key derived from `TENANT_CREDENTIAL_ENCRYPTION_KEY`. The encrypted connection is saved in the shared registry, so another device or a fresh Vercel function instance can open the same firm's own Supabase project without asking for the key again. Plaintext database credentials and the central Supabase secret are never sent to browser code. Registry snapshots are encrypted and deliberately omit the firm's knowledge base, provider credentials, call logs, appointments, and other operational data; the firm's own Supabase project remains the source of truth for all of that information.
 
@@ -80,7 +80,7 @@ Optional server-side defaults:
 
 Prefer entering provider credentials separately in each clinic's Integrations page. They are encrypted and stored in that clinic's Supabase project. Never put secrets in `VITE_*` variables or client source.
 
-**Not required:** `PLATFORM_SUPABASE_URL` and `PLATFORM_SUPABASE_SECRET_KEY`. Do not add a shared Supabase project. Upstash is only the encrypted directory/connection registry; each firm continues to supply and own its own Supabase database.
+**Required:** the central Supabase URL and secret are server-only bootstrap settings. Firm-specific credentials are entered in the dashboard. Do not use a public or anon key.
 
 Keep `DASHBOARD_SESSION_SECRET` and `TENANT_CREDENTIAL_ENCRYPTION_KEY` stable. Changing them without a controlled migration/rotation can invalidate clinic connection cookies or make saved provider credentials unrecoverable. Do not paste secrets into chat or commit them to source control.
 
