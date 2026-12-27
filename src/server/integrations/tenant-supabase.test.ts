@@ -70,7 +70,7 @@ function requestContext(tenantId: string, cookieValue?: string) {
 }
 
 function withPlatformRegistry(handler: typeof fetch): typeof fetch {
-  return (async (input, init) => {
+  return (async (input: string | URL | Request, init?: RequestInit) => {
     const rawUrl = input instanceof Request ? input.url : String(input);
     const url = new URL(rawUrl);
     if (url.origin !== PLATFORM_SUPABASE_URL || url.pathname !== '/rest/v1/counseldesk_directory') {
@@ -326,7 +326,7 @@ test('stores the firm connection centrally and keeps only an encrypted HttpOnly 
   assert.equal(savedCookie.options.secure, true);
   assert.equal(savedCookie.options.sameSite, 'lax');
   assert.equal(savedCookie.options.path, `/api/tenants/${TENANT_A}`);
-  assert.match(savedCookie.value, /^v2\\./);
+  assert.match(savedCookie.value, /^v2\./);
   assert.equal(savedCookie.value.includes('abcdefghijklmnopqrst'), false);
   assert.equal(savedCookie.value.includes('sb_secret_firm-test-key'), false);
   assert.equal(requests.length, 1);
