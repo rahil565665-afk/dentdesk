@@ -388,7 +388,7 @@ test('migrates a legacy V1 firm cookie to stable V2 central encryption before se
   const afterRotation = await runWithRequestContext(context.req, () => getTenantSupabaseStatus(TENANT_A));
   assert.equal(afterRotation.configured, true);
   assert.equal(afterRotation.schemaVersion, 3);
-  assert.equal(schemaChecks, 2);
+  assert.equal(schemaChecks, 3);
 });
 
 test('reports a clear reconnect requirement for legacy V1 cookies after dashboard secret rotation', async () => {
