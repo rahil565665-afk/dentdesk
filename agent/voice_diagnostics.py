@@ -42,10 +42,12 @@ def classify_voice_processor_kind(
     if processor is tts_switcher and tts_switcher is not None:
         return "tts"
     name = type(processor).__name__.casefold()
-    if "tts" in name or "synth" in name:
-        return "tts"
+    # Check STT before TTS: "stt" ends in "tt" and can otherwise
+    # accidentally match the "tts" substring across the class suffix.
     if "stt" in name or "transcrib" in name:
         return "stt"
+    if "tts" in name or "synth" in name:
+        return "tts"
     if "llm" in name or "language" in name:
         return "llm"
     return "other"
