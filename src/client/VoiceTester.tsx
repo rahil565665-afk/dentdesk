@@ -1203,6 +1203,18 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 // The transport may already be closed. Never block safe error handling.
               }
             }
+            // Cartesia is a replaceable speech processor in this session. Its
+            // transient errors are reported to the server and audit log, but
+            // must not flash a blocking error banner while Gemini failover runs.
+            if (!failure.fatal && failure.kind === 'speech') {
+              console.warn('[CounselDesk voice fallback]', {
+                event: 'nonfatal-speech-provider-error-delegated-to-fallback',
+                sessionId: diagnosticSessionId ?? 'unavailable',
+                code: failure.code,
+                at: diagnosticAt,
+              });
+              return;
+            }
             setError(failure.message);
             if (failure.fatal && selectedTextOnly && textScriptRef.current.running) {
               stopTextScript('Custom text test stopped because the voice runtime reported a fatal session error.', true);
@@ -1658,23 +1670,48 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               const code = typeof message.code === 'string' && /^[a-z0-9_]{1,64}$/i.test(message.code) ? message.code : 'voice_runtime_error';
               const stage = typeof message.stage === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(message.stage) ? message.stage : 'unknown_stage';
               const processor = typeof message.processor === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(message.processor) ? message.processor : null;
-              recordClientDiagnostic(code, message.fatal === true ? 'error' : 'warning', {
-                fatal: message.fatal === true,
-                provider: 'unknown',
-              });
-              console.error('[CounselDesk voice diagnostics]', {
-                event: 'server-runtime-error',
-                sessionId: voiceSessionIdRef.current ?? 'unavailable',
-                stage,
+              const recoverableByFallback = (
+                message.recoverableByFallback === true
+                && message.provider === 'cartesia'
+                && message.fatal !== true
+              );
+              recordClientDiagnostic(
                 code,
-                fatal: message.fatal === true,
-                processor,
-                processorUsable: typeof message.processorUsable === 'boolean' ? message.processorUsable : null,
-                at: new Date().toISOString(),
-              });
+                recoverableByFallback ? 'warning' : message.fatal === true ? 'error' : 'warning',
+                {
+                  fatal: message.fatal === true,
+                  provider: recoverableByFallback ? 'cartesia' : 'unknown',
+                },
+              );
+              if (recoverableByFallback) {
+                console.warn('[CounselDesk voice diagnostics]', {
+                  event: 'primary-provider-error-handled-by-gemini-fallback',
+                  sessionId: voiceSessionIdRef.current ?? 'unavailable',
+                  stage,
+                  code,
+                  processor,
+                  at: new Date().toISOString(),
+                });
+              } else {
+                console.error('[CounselDesk voice diagnostics]', {
+                  event: 'server-runtime-error',
+                  sessionId: voiceSessionIdRef.current ?? 'unavailable',
+                  stage,
+                  code,
+                  fatal: message.fatal === true,
+                  processor,
+                  processorUsable: typeof message.processorUsable === 'boolean' ? message.processorUsable : null,
+                  at: new Date().toISOString(),
+                });
+              }
               const processorUsable = message.processorUsable === false ? false
                 : typeof message.processorUsable === 'boolean' ? message.processorUsable : null;
-              if (processorUsable === false) {
+              if (recoverableByFallback) {
+                // The failed Cartesia processor has a configured Gemini
+                // replacement. Preserve this WebSocket and all other live
+                // processors; only the backend service switcher changes.
+                setError('');
+              } else if (processorUsable === false) {
                 clearTurnResponseTimer();
                 if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
                 endCallTimerRef.current = null;
