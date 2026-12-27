@@ -556,27 +556,26 @@ export async function connectTenantSupabase(
   const schemaVersion = await verifyFirmProject(url, secretKey);
   const verifiedAt = new Date().toISOString();
   const connection: TenantConnection = { tenantId, url, secretKey, projectRef, schemaVersion, verifiedAt };
-  const cookieValue = encryptConnection(connection);
-  if (Buffer.byteLength(cookieValue, 'utf8') > 3600) {
-    throw new HttpError(400, 'This Supabase key is too large to store safely in a browser connection cookie.');
-  }
-  await saveTenantConnectionRecord(tenantId, cookieValue);
+  // The complete encrypted firm connection exists only in the central registry.
+  // Do not issue or refresh a per-firm connection cookie on new connections.
+  const encryptedConnection = encryptConnection(connection);
+  await saveTenantConnectionRecord(tenantId, encryptedConnection);
 
   const name = tenantConnectionCookieName(tenantId);
   const responseWithCookies = res as unknown as ResponseWithTenantCookies;
-  responseWithCookies.cookie(name, cookieValue, {
-    httpOnly: true,
-    secure: secureRequest(req),
-    sameSite: 'lax',
-    path: tenantConnectionCookiePath(tenantId),
-    maxAge: COOKIE_MAX_AGE_MS,
-  });
-  // Make the newly issued connection available to other operations in this request.
   const requestWithCookies = req as RequestWithTenantCookies;
-  requestWithCookies.cookies = { ...(requestWithCookies.cookies ?? {}), [name]: cookieValue };
+  if (requestWithCookies.cookies?.[name]) {
+    responseWithCookies.clearCookie(name, {
+      httpOnly: true,
+      secure: secureRequest(req),
+      sameSite: 'lax',
+      path: tenantConnectionCookiePath(tenantId),
+    });
+    delete requestWithCookies.cookies[name];
+  }
   const client = createServerSupabaseClient(url, secretKey);
   clients.set(tenantId, {
-    cookieFingerprint: createHash('sha256').update(cookieValue).digest('hex'),
+    cookieFingerprint: createHash('sha256').update(encryptedConnection).digest('hex'),
     client,
     connection,
   });
