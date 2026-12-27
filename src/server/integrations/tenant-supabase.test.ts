@@ -293,7 +293,7 @@ test('reapplies the idempotent first migration when version marker exists but mi
   ]);
 });
 
-test('stores the firm connection centrally and keeps only an encrypted HttpOnly bridge cookie', async () => {
+test('stores the firm connection only in the encrypted central registry, never in a browser cookie', async () => {
   configure();
   const requests: Array<{ url: string; headers: Headers }> = [];
   globalThis.fetch = withPlatformRegistry(async (input: string | URL | globalThis.Request, init?: RequestInit) => {
@@ -321,19 +321,14 @@ test('stores the firm connection centrally and keeps only an encrypted HttpOnly 
 
   assert.equal(result.connected, true);
   assert.equal(result.schemaVersion, 3);
-  assert.equal(context.cookieCalls.length, 1);
-  const savedCookie = context.cookieCalls[0]!;
-  assert.equal(savedCookie.name, `counseldesk_tenant_${TENANT_A}`);
-  assert.equal(savedCookie.options.httpOnly, true);
-  assert.equal(savedCookie.options.secure, true);
-  assert.equal(savedCookie.options.sameSite, 'lax');
-  assert.equal(savedCookie.options.path, `/api/tenants/${TENANT_A}`);
-  assert.match(savedCookie.value, /^v2\./);
-  assert.equal(savedCookie.value.includes('abcdefghijklmnopqrst'), false);
-  assert.equal(savedCookie.value.includes('sb_secret_firm-test-key'), false);
-  assert.equal(requests.length, 1);
+  assert.equal(context.cookieCalls.length, 0);
   assert.equal(registryRows.get(TENANT_A)?.disconnected, false);
-  assert.equal(registryRows.get(TENANT_A)?.connection, savedCookie.value);
+  const savedConnection = registryRows.get(TENANT_A)?.connection ?? '';
+  assert.match(savedConnection, /^v2\./);
+  assert.equal(savedConnection.includes('abcdefghijklmnopqrst'), false);
+  assert.equal(savedConnection.includes('sb_secret_firm-test-key'), false);
+  assert.equal(context.req.cookies?.[`counseldesk_tenant_${TENANT_A}`], undefined);
+  assert.equal(requests.length, 1);
 
   // The central registry remains authoritative if the dashboard session secret
   // rotates; firm connections use the separate, stable tenant encryption key.
