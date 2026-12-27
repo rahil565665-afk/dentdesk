@@ -17,8 +17,8 @@ export async function requirePlatformAdmin(req: Request): Promise<AppUser> {
 
 export async function requireTenantRole(req: Request, tenantId: string, roles: string[] = ['owner', 'manager', 'viewer']): Promise<{ user: AppUser; role: string }> {
   const user = await requireUser(req);
-  // This is a single-operator passcode dashboard. The connected clinic list is local to
-  // the signed-in browser, and each clinic's own Supabase database is the source of truth.
+  // This is a single-operator passcode dashboard. Firm discovery is shared across
+  // authenticated devices; each firm's own Supabase database remains its source of truth.
   if (!user.is_platform_admin || !tenantId) throw new HttpError(403, 'Administrator access is required.');
   return { user, role: 'platform_admin' };
 }
