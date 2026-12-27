@@ -183,9 +183,32 @@ export async function migrateLegacyTenantConnection(tenantId: string, encoded: s
   await saveTenantConnectionRecord(tenantId, refreshed);
 }
 
-/** Keep a protected profile snapshot so a disconnected firm remains visible in the global directory. */
+function safeTenantDirectorySnapshot(tenantId: string, value: unknown): Record<string, unknown> {
+  const source = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  const name = typeof source.name === 'string' && source.name.trim() ? source.name.trim().slice(0, 160) : `Firm ${tenantId.slice(0, 8)}`;
+  const slug = typeof source.slug === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(source.slug) ? source.slug : `firm-${tenantId.slice(0, 8)}`;
+  const businessType = source.business_type === 'water_leak_repair' ? 'water_leak_repair' : 'law_firm';
+  const timezone = typeof source.timezone === 'string' && source.timezone.length <= 80 ? source.timezone : 'America/New_York';
+  return {
+    id: tenantId.toLowerCase(),
+    slug,
+    name,
+    business_type: businessType,
+    is_active: source.is_active !== false,
+    timezone,
+    // The registry deliberately contains no knowledge base, legal intake text,
+    // caller records, provider credentials, or other firm operational data.
+    // It stores just enough for a safe directory placeholder while the firm's
+    // own Supabase project remains the authoritative source.
+    receptionist_config: { firm_name: name, profile_needs_setup: true },
+    integration_status: {},
+  };
+}
+
+/** Store only minimal encrypted directory metadata, not the firm's receptionist knowledge base. */
 export async function saveTenantRegistrySnapshot(tenantId: string, snapshot: Record<string, unknown>): Promise<void> {
-  const envelope = encryptSecret(JSON.stringify({ tenantId: tenantId.toLowerCase(), snapshot }));
+  const safeSnapshot = safeTenantDirectorySnapshot(tenantId, snapshot);
+  const envelope = encryptSecret(JSON.stringify({ tenantId: tenantId.toLowerCase(), snapshot: safeSnapshot }));
   await saveTenantRegistrySnapshotRecord(tenantId, JSON.stringify(envelope));
 }
 
@@ -198,9 +221,9 @@ export async function getTenantRegistrySnapshot(tenantId: string): Promise<Recor
     if (decoded.tenantId?.toLowerCase() !== tenantId.toLowerCase() || !decoded.snapshot || typeof decoded.snapshot !== 'object' || Array.isArray(decoded.snapshot)) {
       throw new Error('claims');
     }
-    return decoded.snapshot as Record<string, unknown>;
+    return safeTenantDirectorySnapshot(tenantId, decoded.snapshot);
   } catch {
-    throw new HttpError(503, 'The saved firm profile cannot be decrypted. Check TENANT_CREDENTIAL_ENCRYPTION_KEY before reconnecting.');
+    throw new HttpError(503, 'The saved firm directory record cannot be decrypted. Check TENANT_CREDENTIAL_ENCRYPTION_KEY before reconnecting.');
   }
 }
 
