@@ -1,169 +1,90 @@
-import { currentRequest } from '../request-context.js';
 import { HttpError } from '../http.js';
 
-const TENANT_INDEX_KEY = 'counseldesk:tenant-registry:v1:ids';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const TABLE = 'counseldesk_directory';
 
-function tenantRecordKey(tenantId: string): string {
-  if (!UUID_RE.test(tenantId)) throw new HttpError(400, 'Firm identifier is invalid.');
-  return `counseldesk:tenant-registry:v1:tenant:${tenantId.toLowerCase()}`;
+function id(value: string): string {
+  if (!UUID_RE.test(value)) throw new HttpError(400, 'Firm identifier is invalid.');
+  return value.toLowerCase();
 }
-
-function redisConfig(): { url: string; token: string } {
-  const rawUrl = process.env.UPSTASH_REDIS_REST_URL?.trim() ?? '';
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim() ?? '';
-  let parsed: URL;
-  try { parsed = new URL(rawUrl); } catch { throw new HttpError(503, 'The shared firm directory is not configured. Add UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN to the Vercel project before creating or opening firms.'); }
-  if (parsed.protocol !== 'https:' || parsed.pathname !== '/' || parsed.username || parsed.password || parsed.search || parsed.hash || !token) {
-    throw new HttpError(503, 'The shared firm directory configuration is invalid. Check the Upstash Redis REST URL and token in Vercel.');
-  }
-  return { url: parsed.origin, token };
+function config(): { url: string; key: string } {
+  const key = process.env.PLATFORM_SUPABASE_SECRET_KEY?.trim() ?? '';
+  try {
+    const url = new URL(process.env.PLATFORM_SUPABASE_URL?.trim() ?? '');
+    if (url.protocol !== 'https:' || !/^[a-z0-9]{20}\\.supabase\\.co$/i.test(url.hostname) || url.port || url.username || url.password || url.pathname !== '/' || url.search || url.hash || !key) throw new Error();
+    return { url: url.origin, key };
+  } catch { throw new HttpError(503, 'Configure the central Supabase URL and server secret in Vercel.'); }
 }
-
 export function isTenantRegistryConfigured(): boolean {
-  try {
-    const rawUrl = process.env.UPSTASH_REDIS_REST_URL?.trim() ?? '';
-    const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim() ?? '';
-    const parsed = new URL(rawUrl);
-    return parsed.protocol === 'https:' && parsed.pathname === '/' && !parsed.username && !parsed.password && !parsed.search && !parsed.hash && Boolean(token);
-  } catch { return false; }
+  try { config(); return true; } catch { return false; }
 }
-
-async function redisRequest<T>(path: string, body?: unknown): Promise<T> {
-  const { url, token } = redisConfig();
-  let response: globalThis.Response;
-  const request = currentRequest() as (import('express').Request & { __tenantRegistrySyncToken?: string }) | undefined;
-  const incomingSyncToken = request?.__tenantRegistrySyncToken || request?.get('upstash-sync-token');
+async function request(path: string, method = 'GET', body?: unknown, prefer?: string): Promise<unknown> {
+  const { url, key } = config();
+  let response: Response;
   try {
-    response = await fetch(`${url}${path}`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        ...(incomingSyncToken ? { 'Upstash-Sync-Token': incomingSyncToken } : {}),
-      },
+    response = await fetch(`${url}/rest/v1/${TABLE}${path}`, {
+      method, redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8000),
+      headers: { apikey: key, ...(!key.startsWith('sb_secret_') ? { Authorization: `Bearer ${key}` } : {}),
+        'Content-Type': 'application/json', Accept: 'application/json', ...(prefer ? { Prefer: prefer } : {}) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(8_000),
-      redirect: 'error',
-      cache: 'no-store',
     });
-  } catch {
-    throw new HttpError(503, 'The shared firm directory is temporarily unreachable. Check the Redis connection and retry.');
-  }
-  // Carry Upstash's primary-state checkpoint through this request and back to
-  // the browser. The next API call can then read from a replica only after it
-  // has caught up with the write performed by this call.
-  const nextSyncToken = response.headers.get('upstash-sync-token');
-  if (nextSyncToken) {
-    if (request) {
-      request.__tenantRegistrySyncToken = nextSyncToken;
-      (request as import('express').Request & { res?: import('express').Response }).res?.setHeader('upstash-sync-token', nextSyncToken);
-    }
-  }
+  } catch { throw new HttpError(503, 'The central firm directory is temporarily unavailable.'); }
   if (!response.ok) {
-    console.error('[tenant-registry] Redis request failed', { status: response.status });
-    throw new HttpError(503, 'The shared firm directory could not complete the request. Check the Redis service and retry.');
+    console.error('[tenant-registry] Supabase request failed', { status: response.status });
+    throw new HttpError(503, 'The central firm directory could not complete the request. Check its Supabase configuration and migration.');
   }
-  const payload: unknown = await response.json().catch(() => null);
-  if (!payload || typeof payload !== 'object') {
-    throw new HttpError(503, 'The shared firm directory returned an invalid response.');
-  }
-  // Upstash /multi-exec returns one result object per Redis command, while a
-  // normal command returns { result }. Preserve both response shapes.
-  if (Array.isArray(payload)) {
-    if (payload.some((item) => !item || typeof item !== 'object' || 'error' in item)) {
-      console.error('[tenant-registry] Redis transaction returned a command error');
-      throw new HttpError(503, 'The shared firm directory could not complete the request.');
-    }
-    return payload as T;
-  }
-  const record = payload as { result?: unknown; error?: unknown };
-  if (typeof record.error === 'string') {
-    console.error('[tenant-registry] Redis command returned an error');
-    throw new HttpError(503, 'The shared firm directory could not complete the request.');
-  }
-  return record.result as T;
+  if (response.status === 204 || method === 'DELETE' || (prefer?.includes('return=minimal'))) return null;
+  try { return await response.json(); } catch { throw new HttpError(503, 'Invalid central directory response.'); }
 }
-
-async function redisTransaction(commands: string[][]): Promise<void> {
-  const result = await redisRequest<unknown[]>('/multi-exec', commands);
-  if (!Array.isArray(result) || result.some((item) => !item || typeof item !== 'object' || 'error' in item)) {
-    throw new HttpError(503, 'The shared firm directory could not commit its update.');
-  }
+async function row(tenantId: string): Promise<Record<string, unknown> | null> {
+  const data = await request(`?id=eq.${id(tenantId)}&select=id,connection,snapshot,disconnected`);
+  if (!Array.isArray(data) || data.length > 1) throw new HttpError(503, 'Invalid central directory response.');
+  return data[0] ?? null;
 }
-
-/** Read the encrypted, tenant-bound Supabase connection record. */
+async function patch(tenantId: string, fields: Record<string, unknown>): Promise<void> {
+  await request('?on_conflict=id', 'POST', { id: id(tenantId), ...fields }, 'resolution=merge-duplicates,return=minimal');
+}
 export async function getTenantConnectionRecord(tenantId: string): Promise<string | null> {
-  if (process.env.NODE_ENV === 'test' && !isTenantRegistryConfigured()) return null;
-  const value = await redisRequest<unknown>('/', ['HGET', tenantRecordKey(tenantId), 'connection']);
-  return typeof value === 'string' && value.length > 0 ? value : null;
+  const value = (await row(tenantId))?.connection;
+  return typeof value === 'string' && value ? value : null;
 }
-
-/** Atomically persist a connection and clear any previous disconnect tombstone. */
 export async function saveTenantConnectionRecord(tenantId: string, encryptedConnection: string): Promise<void> {
-  if (process.env.NODE_ENV === 'test' && !isTenantRegistryConfigured()) return;
-  if (!encryptedConnection || encryptedConnection.length > 12_000) throw new HttpError(400, 'The firm connection record is invalid.');
-  await redisTransaction([
-    ['HSET', tenantRecordKey(tenantId), 'connection', encryptedConnection],
-    ['HDEL', tenantRecordKey(tenantId), 'disconnected'],
-  ]);
+  if (!encryptedConnection || encryptedConnection.length > 12000) throw new HttpError(400, 'Invalid firm connection.');
+  await patch(tenantId, { connection: encryptedConnection, disconnected: false });
 }
-
-/** Check a disconnect tombstone so a stale browser cookie cannot resurrect credentials. */
 export async function isTenantConnectionDisabled(tenantId: string): Promise<boolean> {
-  if (process.env.NODE_ENV === 'test' && !isTenantRegistryConfigured()) return false;
-  const value = await redisRequest<unknown>('/', ['HGET', tenantRecordKey(tenantId), 'disconnected']);
-  return value === '1';
+  return (await row(tenantId))?.disconnected === true;
 }
-
-/** Remove the shared database connection for every device; keep the firm visible. */
 export async function deleteTenantConnectionRecord(tenantId: string): Promise<void> {
-  if (process.env.NODE_ENV === 'test' && !isTenantRegistryConfigured()) return;
-  await redisTransaction([
-    ['HDEL', tenantRecordKey(tenantId), 'connection'],
-    ['HSET', tenantRecordKey(tenantId), 'disconnected', '1'],
-  ]);
+  await patch(tenantId, { connection: null, disconnected: true });
 }
-
-/** Remove a failed onboarding attempt completely from the shared directory. */
 export async function deleteTenantRegistryEntry(tenantId: string): Promise<void> {
-  if (process.env.NODE_ENV === 'test' && !isTenantRegistryConfigured()) return;
-  await redisTransaction([
-    ['DEL', tenantRecordKey(tenantId)],
-    ['SREM', TENANT_INDEX_KEY, tenantId.toLowerCase()],
-  ]);
+  await request(`?id=eq.${id(tenantId)}`, 'DELETE');
 }
-
-/** Store or retrieve an encrypted snapshot used to show a firm while its DB is unreachable. */
 export async function getTenantRegistrySnapshotRecord(tenantId: string): Promise<string | null> {
-  if (process.env.NODE_ENV === 'test' && !isTenantRegistryConfigured()) return null;
-  const value = await redisRequest<unknown>('/', ['HGET', tenantRecordKey(tenantId), 'snapshot']);
-  return typeof value === 'string' && value.length > 0 ? value : null;
+  const value = (await row(tenantId))?.snapshot;
+  return typeof value === 'string' && value ? value : null;
 }
-
 export async function saveTenantRegistrySnapshotRecord(tenantId: string, encryptedSnapshot: string): Promise<void> {
-  if (process.env.NODE_ENV === 'test' && !isTenantRegistryConfigured()) return;
-  if (!encryptedSnapshot || encryptedSnapshot.length > 100_000) throw new HttpError(400, 'The firm profile snapshot is invalid.');
-  await redisTransaction([
-    ['HSET', tenantRecordKey(tenantId), 'snapshot', encryptedSnapshot],
-    ['SADD', TENANT_INDEX_KEY, tenantId.toLowerCase()],
-  ]);
+  if (!encryptedSnapshot || encryptedSnapshot.length > 100000) throw new HttpError(400, 'Invalid firm profile.');
+  await patch(tenantId, { snapshot: encryptedSnapshot });
 }
-
-/** List all registered firm IDs independently of any browser or device. */
 export async function listTenantRegistryIds(): Promise<string[]> {
-  if (process.env.NODE_ENV === 'test' && !isTenantRegistryConfigured()) return [];
-  const result = await redisRequest<unknown>('/', ['SMEMBERS', TENANT_INDEX_KEY]);
-  if (!Array.isArray(result)) throw new HttpError(503, 'The shared firm directory returned an invalid firm list.');
-  return [...new Set(result.filter((item): item is string => typeof item === 'string' && UUID_RE.test(item)).map((item) => item.toLowerCase()))].sort();
-}
-
-
-/** Verify the configured shared registry can execute commands, not just parse its URL. */
-export async function verifyTenantRegistryConnection(): Promise<void> {
-  const result = await redisRequest<unknown>('/', ['PING']);
-  if (result !== 'PONG') {
-    throw new HttpError(503, 'The shared firm directory did not respond to its health check.');
+  const ids: string[] = [];
+  // PostgREST has a configurable maximum row count; keyset pagination avoids truncation.
+  let cursor = '';
+  for (;;) {
+    const data = await request(`?select=id&snapshot=not.is.null&order=id.asc&limit=100${cursor ? '&id=gt.' + cursor : ''}`);
+    if (!Array.isArray(data)) throw new HttpError(503, 'Invalid directory list.');
+    if (!data.length) break;
+    for (const item of data) {
+      if (!item || typeof item.id !== 'string' || !UUID_RE.test(item.id) || item.id <= cursor) throw new HttpError(503, 'Invalid directory ordering.');
+      cursor = item.id; ids.push(cursor);
+    }
   }
+  return ids;
+}
+export async function verifyTenantRegistryConnection(): Promise<void> {
+  const data = await request('?select=id,connection,snapshot,disconnected&limit=1');
+  if (!Array.isArray(data)) throw new HttpError(503, 'Invalid directory health response.');
 }
