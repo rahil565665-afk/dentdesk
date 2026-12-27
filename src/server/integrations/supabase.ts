@@ -402,7 +402,9 @@ export async function listVoiceDiagnosticEvents(tenantId: string, limit = 100): 
   const db = await getTenantSupabase(tenantId);
   const result = await db.from('dentdesk_audit_events')
     .select('id,event_type,details,created_at')
-    .like('event_type', 'voice.%')
+    // Include voice lifecycle/failure records plus the existing provider
+    // integration-test run summaries in one chronological human-test timeline.
+    .or('event_type.like.voice.*,event_type.eq.integration_test_run')
     .order('created_at', { ascending: false })
     .limit(boundedLimit);
   if (result.error) {
