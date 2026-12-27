@@ -171,6 +171,24 @@ export const api = {
   ),
   deploymentStatus: async (id: string) => request<Record<string, unknown>>(`/api/tenants/${encodeURIComponent(id)}/deployment-status`),
   usage: async (id: string) => request<UsageSummary>(`/api/tenants/${encodeURIComponent(id)}/usage`),
+  recordVoiceDiagnostic: async (id: string, event: {
+    sessionId: string;
+    at: string;
+    stage: 'client_runtime_error';
+    severity: 'warning' | 'error';
+    code: string;
+    provider?: 'gemini' | 'cartesia' | 'calcom' | 'transport' | 'unknown';
+    processor?: string;
+    fatal?: boolean;
+    durationMs?: number;
+    count?: number;
+    charCount?: number;
+    mode?: 'native' | 'cartesia';
+    textOnly?: boolean;
+  }) => request<{ ok: boolean; saved: number }>(
+    `/api/tenants/${encodeURIComponent(id)}/voice-diagnostics`,
+    { method: 'POST', body: JSON.stringify({ events: [event] }), keepalive: true } as RequestInit,
+  ),
   voiceDiagnostics: async (id: string, limit = 100) => request<{ events: Array<{ id: string; event_type: string; details: Record<string, unknown>; created_at: string }> }>(`/api/tenants/${encodeURIComponent(id)}/voice-diagnostics?limit=${Math.max(1, Math.min(200, Math.trunc(limit)))}`),
   calls: async (id: string) => (await request<{ calls: any[] }>(`/api/tenants/${encodeURIComponent(id)}/calls`)).calls,
 };
