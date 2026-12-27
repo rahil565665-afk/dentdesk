@@ -298,8 +298,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     running: boolean;
     messages: string[];
     index: number;
+    awaitingAssistantResponse: boolean;
     timeout: number | null;
-  }>({ running: false, messages: [], index: -1, timeout: null });
+  }>({ running: false, messages: [], index: -1, awaitingAssistantResponse: false, timeout: null });
   const textSmokeRef = useRef<{
     running: boolean;
     step: number;
@@ -539,7 +540,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     const script = textScriptRef.current;
     if (script.timeout !== null) window.clearTimeout(script.timeout);
     const completedTurns = Math.max(0, script.index + 1);
-    textScriptRef.current = { running: false, messages: [], index: -1, timeout: null };
+    textScriptRef.current = { running: false, messages: [], index: -1, awaitingAssistantResponse: false, timeout: null };
     setTextScriptRunning(false);
     appendTranscript({ role: 'system', text: message });
     if (failed) {
@@ -566,6 +567,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       return;
     }
     script.index = nextIndex;
+    script.awaitingAssistantResponse = true;
     const message = script.messages[nextIndex]!;
     appendTranscript({ role: 'system', text: `Custom test turn ${nextIndex + 1}/${script.messages.length}.` });
     appendTranscript({ role: 'user', text: message });
@@ -594,7 +596,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       return;
     }
     setError('');
-    textScriptRef.current = { running: true, messages: parsed.messages, index: -1, timeout: null };
+    textScriptRef.current = { running: true, messages: parsed.messages, index: -1, awaitingAssistantResponse: false, timeout: null };
     setTextScriptRunning(true);
     advanceTextScript();
   }
@@ -793,7 +795,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     if (textSmokeRef.current.timeout !== null) window.clearTimeout(textSmokeRef.current.timeout);
     textSmokeRef.current = { running: false, step: 0, toolRequired: false, toolSeen: false, toolSucceeded: false, toolErrorCode: null, awaitingAssistantResponse: false, timeout: null };
     if (textScriptRef.current.timeout !== null) window.clearTimeout(textScriptRef.current.timeout);
-    textScriptRef.current = { running: false, messages: [], index: -1, timeout: null };
+    textScriptRef.current = { running: false, messages: [], index: -1, awaitingAssistantResponse: false, timeout: null };
     setTextScriptRunning(false);
     pendingFunctionCallIdsRef.current.clear();
     const runId = ++startGenerationRef.current;
@@ -1409,8 +1411,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 advanceTextSmoke();
               }
             } else if (textScriptRef.current.running) {
-              if (pendingFunctionCallIdsRef.current.size > 0) return;
               const script = textScriptRef.current;
+              if (pendingFunctionCallIdsRef.current.size > 0 || !script.awaitingAssistantResponse) return;
+              script.awaitingAssistantResponse = false;
               if (script.timeout !== null) window.clearTimeout(script.timeout);
               script.timeout = window.setTimeout(advanceTextScript, 150);
             } else if (pendingFunctionCallIdsRef.current.size === 0 && !sessionFailed && voicePhaseRef.current !== 'error') {
@@ -2227,7 +2230,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     if (textSmokeRef.current.timeout !== null) window.clearTimeout(textSmokeRef.current.timeout);
     textSmokeRef.current = { running: false, step: 0, toolRequired: false, toolSeen: false, toolSucceeded: false, toolErrorCode: null, awaitingAssistantResponse: false, timeout: null };
     if (textScriptRef.current.timeout !== null) window.clearTimeout(textScriptRef.current.timeout);
-    textScriptRef.current = { running: false, messages: [], index: -1, timeout: null };
+    textScriptRef.current = { running: false, messages: [], index: -1, awaitingAssistantResponse: false, timeout: null };
     setTextScriptRunning(false);
     setTextSmokeRunning(false);
     startGenerationRef.current += 1;
@@ -2381,5 +2384,41 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     </section>
     {pending && <div className="modal-backdrop"><section className="modal-card confirm-modal" role="dialog" aria-modal="true" aria-labelledby="consultation-confirmation-title"><div className="confirm-icon"><ShieldAlert size={20} /></div><div className="eyebrow">CALLER APPROVAL REQUIRED</div><h2 id="consultation-confirmation-title">Confirm consultation action</h2><p>{pending.summary}</p><div className="confirm-warning">Nothing will be changed until you approve this action.</div><div className="modal-actions"><button className="button ghost" onClick={() => decide(false)}><X size={15} /> Don’t proceed</button><button className="button primary" onClick={() => decide(true)}><Check size={15} /> Approve action</button></div></section></div>}
     </div>
+    <section className="panel voice-diagnostic-panel">
+      <div className="panel-head">
+        <div>
+          <div className="eyebrow">HUMAN TEST AUDIT LOG</div>
+          <h2>Recent voice diagnostics</h2>
+          <p>Content-free error and lifecycle records from browser tests and the firm voice runtime. Caller messages, credentials and provider payloads are not displayed here.</p>
+        </div>
+        <button className="button secondary" onClick={() => void refreshDiagnostics()} disabled={diagnosticsLoading}>
+          {diagnosticsLoading ? 'Refreshing…' : 'Refresh log'}
+        </button>
+      </div>
+      {diagnosticsError && <div className="alert warning">{diagnosticsError}</div>}
+      {diagnostics.length > 0 ? (
+        <div className="readiness-list">
+          {diagnostics.slice(0, 30).map((event) => {
+            const severity = typeof event.details.severity === 'string' ? event.details.severity : 'info';
+            const code = typeof event.details.code === 'string' ? event.details.code : 'no_code';
+            const provider = typeof event.details.provider === 'string' ? event.details.provider : 'unknown';
+            const stage = event.event_type.replace(/^voice\./, '');
+            return <div className="readiness-row diagnostic-event" key={event.id}>
+              <span className="provider-name">
+                <strong>{stage}</strong>
+                <small>{code} · {provider} · {new Date(event.created_at).toLocaleString()}</small>
+              </span>
+              <span className={`readiness-state ${severity === 'error' ? 'failed' : severity === 'warning' ? 'warning' : ''}`}>
+                <i />{severity}
+              </span>
+            </div>;
+          })}
+        </div>
+      ) : (
+        <div className="panel empty-activity">
+          {diagnosticsLoading ? 'Loading diagnostic history…' : 'No voice diagnostics have been saved for this firm yet.'}
+        </div>
+      )}
+    </section>
   </>;
 }
