@@ -441,8 +441,8 @@ test('upgrades an existing connected firm to schema v3 using only a one-time Man
   );
   assert.equal(original.schemaVersion, 2);
 
-  // The upgrade reads the already-encrypted URL/key from the firm's cookie.
-  // No Supabase URL or project key is passed again.
+  // The upgrade reads the encrypted connection from central storage.
+  // No browser cookie, Supabase URL, or project key is passed again.
   const upgraded = await runWithRequestContext(context.req, () =>
     upgradeTenantSupabaseSchema(TENANT_A, managementToken, context.req, context.res),
   );
@@ -451,9 +451,11 @@ test('upgrades an existing connected firm to schema v3 using only a one-time Man
   assert.equal(upgraded.projectRef, 'abcde…qrst');
   assert.deepEqual(upgraded.appliedMigrations, ['202612250003_dentdesk_tenant_foreign_key_compatibility']);
   assert.deepEqual(postedMigrations, ['202612250003_dentdesk_tenant_foreign_key_compatibility']);
-  assert.equal(context.cookieCalls.length, 2);
-  assert.match(context.cookieCalls[1]!.value, /^v2\./);
-  assert.equal(context.cookieCalls[1]!.value.includes(managementToken), false);
+  assert.equal(context.cookieCalls.length, 0);
+  const savedConnection = registryRows.get(TENANT_A)?.connection ?? '';
+  assert.ok(savedConnection);
+  assert.equal(savedConnection.includes(managementToken), false);
+  assert.equal(savedConnection.includes('sb_secret_firm-test-key'), false);
 });
 
 test('verifies legacy service_role JWT keys with both apikey and Authorization headers', async () => {
