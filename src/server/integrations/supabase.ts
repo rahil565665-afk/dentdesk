@@ -1,7 +1,7 @@
 import type {} from '../express.js';
 import type { Company } from '../types.js';
 import type { ProviderIntegrationStatus } from './provider-status.js';
-import { getTenantSupabase } from './tenant-supabase.js';
+import { getTenantSupabase, saveTenantRegistrySnapshot } from './tenant-supabase.js';
 import { HttpError } from '../http.js';
 
 export type ManagedCompany = Company & {
@@ -110,7 +110,11 @@ export async function createCompany(input: {
     integration_status: {},
   }).select('*').single();
   if (result.error?.code === '23505') throw new HttpError(409, 'A workspace with this slug or identifier already exists in this Supabase project.');
-  return mapCompany(unwrap(result) as Record<string, unknown>);
+  const company = mapCompany(unwrap(result) as Record<string, unknown>);
+  // The firm DB remains the source of truth; this encrypted snapshot is used only
+  // to keep the shared directory visible if that database is temporarily offline.
+  await saveTenantRegistrySnapshot(input.id, company as unknown as Record<string, unknown>);
+  return company;
 }
 
 export async function updateCompany(tenantId: string, changes: Partial<Pick<ManagedCompany,
@@ -147,7 +151,18 @@ export async function updateCompany(tenantId: string, changes: Partial<Pick<Mana
     .eq('id', tenantId)
     .select('*')
     .single();
-  return mapCompany(unwrap(result) as Record<string, unknown>);
+  const company = mapCompany(unwrap(result) as Record<string, unknown>);
+  try {
+    await saveTenantRegistrySnapshot(tenantId, company as unknown as Record<string, unknown>);
+  } catch (error) {
+    // Do not turn a successful firm-database update into an API failure solely
+    // because its optional directory snapshot could not be refreshed.
+    console.error('[tenant-registry] profile snapshot refresh failed', {
+      tenantId,
+      errorType: error instanceof Error ? error.name : 'UnknownError',
+    });
+  }
+  return company;
 }
 
 export async function updateIntegrationStatus(tenantId: string, provider: string, status: ProviderIntegrationStatus): Promise<ManagedCompany> {
