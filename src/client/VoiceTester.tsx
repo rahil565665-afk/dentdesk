@@ -1682,6 +1682,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                   if (textSmokeRef.current.running) {
                     stopTextSmoke("Smoke test stopped because the voice runtime marked a processor unavailable (" + code + ").", true);
                   }
+                  if (textScriptRef.current.running) {
+                    stopTextScript("Custom text test stopped because the voice runtime marked a processor unavailable (" + code + ").", true);
+                  }
                   voicePhaseRef.current = 'error';
                   setStatus('error');
                   if (clientRef.current === client) clientRef.current = null;
