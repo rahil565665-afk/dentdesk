@@ -666,7 +666,7 @@ test('rolls back the partially created firm row and encrypted provider secrets a
       context.res,
     );
     await deleteCompany(TENANT_A);
-    disconnectTenantSupabase(TENANT_A, context.req, context.res);
+    await disconnectTenantSupabase(TENANT_A, context.req, context.res);
   });
 
   assert.deepEqual(deleted.sort(), ['firm', 'integrations']);
