@@ -531,10 +531,10 @@ export async function connectTenantSupabase(
   const verifiedAt = new Date().toISOString();
   const connection: TenantConnection = { tenantId, url, secretKey, projectRef, schemaVersion, verifiedAt };
   const cookieValue = encryptConnection(connection);
-  await saveTenantConnectionRecord(tenantId, cookieValue);
   if (Buffer.byteLength(cookieValue, 'utf8') > 3600) {
     throw new HttpError(400, 'This Supabase key is too large to store safely in a browser connection cookie.');
   }
+  await saveTenantConnectionRecord(tenantId, cookieValue);
 
   const name = tenantConnectionCookieName(tenantId);
   const responseWithCookies = res as unknown as ResponseWithTenantCookies;
