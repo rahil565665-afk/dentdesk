@@ -41,8 +41,6 @@ function readLegacyDirectory(): LocalDirectoryEntry[] {
   }
 }
 
-let registrySyncToken: string | undefined;
-
 async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 25_000): Promise<T> {
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
@@ -52,15 +50,12 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 25_0
       'Content-Type': 'application/json',
       ...(init.headers ?? {}),
     });
-    if (registrySyncToken) headers.set('Upstash-Sync-Token', registrySyncToken);
     const response = await fetch(path, {
       credentials: 'same-origin',
       ...init,
       headers,
       signal: controller.signal,
     });
-    const nextSyncToken = response.headers.get('upstash-sync-token');
-    if (nextSyncToken) registrySyncToken = nextSyncToken;
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
       const message = body && typeof body.error === 'string' ? body.error : `Request failed (${response.status}).`;
