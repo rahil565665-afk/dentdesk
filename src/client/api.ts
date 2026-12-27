@@ -1,5 +1,3 @@
-import type { Company, IntegrationStatus, SessionUser } from './types.js';
-
 const LOCAL_DIRECTORY_KEY = 'counseldesk.connected-clinics.v1';
 
 type LocalDirectoryEntry = Pick<Company, 'id' | 'slug' | 'name' | 'business_type' | 'is_active' | 'timezone' | 'receptionist_config'> & {
@@ -24,7 +22,7 @@ function directoryEntry(company: Company): LocalDirectoryEntry {
   };
 }
 
-function readDirectory(): LocalDirectoryEntry[] {
+function readLegacyDirectory(): LocalDirectoryEntry[] {
   try {
     const raw = window.localStorage.getItem(LOCAL_DIRECTORY_KEY);
     if (!raw) return [];
@@ -39,17 +37,6 @@ function readDirectory(): LocalDirectoryEntry[] {
   } catch {
     return [];
   }
-}
-
-function writeDirectory(entries: LocalDirectoryEntry[]): void {
-  try { window.localStorage.setItem(LOCAL_DIRECTORY_KEY, JSON.stringify(entries.slice(0, 200))); }
-  catch { /* The app still works for this session if browser storage is unavailable. */ }
-}
-
-function upsertDirectory(company: Company): void {
-  const next = directoryEntry(company);
-  const entries = readDirectory().filter((entry) => entry.id !== next.id);
-  writeDirectory([next, ...entries]);
 }
 
 async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 25_000): Promise<T> {
@@ -128,43 +115,35 @@ export const api = {
   getSession: async () => request<{ authenticated: boolean; user: SessionUser | null }>('/api/session', {}, 20_000),
   login: async (passcode: string) => request<{ ok: boolean }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ passcode }) }, 20_000),
   logout: async () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
-  // The firm directory is local to this browser. Each saved entry contains no Supabase or provider secret.
+  // Import this browser's pre-shared-registry entries once. After that, every device
+  // loads the directory directly from the authenticated server-side registry.
   tenants: async () => {
-    const entries = readDirectory();
-    return Promise.all(entries.map(async (entry) => {
-      try {
-        const current = await request<{ tenant: Company }>(`/api/tenants/${encodeURIComponent(entry.id)}`);
-        const tenant = { ...current.tenant, connectionStatus: 'connected' as const };
-        upsertDirectory(tenant);
-        return tenant;
-      } catch {
-        return { ...entry, connectionStatus: 'disconnected' as const } as Company;
-      }
-    }));
+    const legacyEntries = readLegacyDirectory();
+    if (legacyEntries.length) {
+      await request<{ ok: boolean; migratedCount: number; disconnectedCount: number }>('/api/tenants/migrate-local', {
+        method: 'POST',
+        body: JSON.stringify({ entries: legacyEntries }),
+      });
+      try { window.localStorage.removeItem(LOCAL_DIRECTORY_KEY); } catch { /* The shared registry is already authoritative. */ }
+    }
+    return (await request<{ tenants: Company[] }>('/api/tenants')).tenants;
   },
-  getTenant: async (id: string) => { const tenant = { ...(await request<{ tenant: Company }>(`/api/tenants/${encodeURIComponent(id)}`)).tenant, connectionStatus: 'connected' as const }; upsertDirectory(tenant); return tenant; },
-  createTenant: async (input: NewTenantInput) => {
-    const tenant = { ...(await request<{ tenant: Company }>('/api/tenants', { method: 'POST', body: JSON.stringify(input) }, 240_000)).tenant, connectionStatus: 'connected' as const };
-    upsertDirectory(tenant);
-    return tenant;
-  },
-  updateTenant: async (id: string, changes: Record<string, unknown>) => {
-    const tenant = { ...(await request<{ tenant: Company }>(`/api/tenants/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(changes) })).tenant, connectionStatus: 'connected' as const };
-    upsertDirectory(tenant);
-    return tenant;
-  },
+  getTenant: async (id: string) => (await request<{ tenant: Company }>(`/api/tenants/${encodeURIComponent(id)}`)).tenant,
+  createTenant: async (input: NewTenantInput) =>
+    (await request<{ tenant: Company }>('/api/tenants', { method: 'POST', body: JSON.stringify(input) }, 240_000)).tenant,
+  updateTenant: async (id: string, changes: Record<string, unknown>) =>
+    (await request<{ tenant: Company }>(`/api/tenants/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(changes) })).tenant,
   connectExistingSupabase: async (url: string, secretKey: string, managementToken = '') => {
     const result = await request<{ tenant: Company; supabase: { configured: boolean; projectRef: string; schemaVersion: number; lastVerifiedAt: string } }>('/api/tenants/connect-existing', {
       method: 'POST',
       body: JSON.stringify({ url, secretKey, managementToken }),
     }, 180_000);
-    const tenant = { ...result.tenant, connectionStatus: 'connected' as const };
-    upsertDirectory(tenant);
-    return tenant;
+    return { ...result.tenant, connectionStatus: 'connected' as const };
   },
   supabaseStatus: async (id: string) => (await request<{ supabase: { configured: boolean; projectRef?: string; schemaVersion?: number; lastVerifiedAt?: string } }>(`/api/tenants/${encodeURIComponent(id)}/supabase`)).supabase,
   upgradeSupabaseSchema: async (id: string, managementToken: string) => request<{ ok: boolean; schemaVersion: number; projectRef: string; appliedMigrations: string[]; message: string }>(`/api/tenants/${encodeURIComponent(id)}/supabase/upgrade-schema`, { method: 'POST', body: JSON.stringify({ managementToken }) }, 180_000),
-  connectSupabase: async (id: string, url: string, secretKey: string, workspace: Company, managementToken = '') => { const result = await request<{ ok: boolean; supabase: { configured: boolean; projectRef: string; schemaVersion: number }; message: string }>(`/api/tenants/${encodeURIComponent(id)}/supabase`, { method: 'PUT', body: JSON.stringify({ url, secretKey, managementToken, workspace: directoryEntry(workspace) }) }, 180_000); await api.getTenant(id); return result; },
+  connectSupabase: async (id: string, url: string, secretKey: string, workspace: Company, managementToken = '') =>
+    request<{ ok: boolean; supabase: { configured: boolean; projectRef: string; schemaVersion: number }; message: string }>(`/api/tenants/${encodeURIComponent(id)}/supabase`, { method: 'PUT', body: JSON.stringify({ url, secretKey, managementToken, workspace: directoryEntry(workspace) }) }, 180_000),
   disconnectSupabase: async (id: string) => request<{ ok: boolean; message: string }>(`/api/tenants/${encodeURIComponent(id)}/supabase`, { method: 'DELETE' }),
   integrations: async (id: string) => (await request<{ integrations: Record<string, IntegrationStatus> }>(`/api/tenants/${encodeURIComponent(id)}/integrations`)).integrations,
   updateIntegration: async (id: string, provider: string, values: Record<string, unknown>) => request<{ ok: boolean; provider: string; message: string }>(`/api/tenants/${encodeURIComponent(id)}/integrations`, { method: 'PUT', body: JSON.stringify({ provider, ...values }) }),
