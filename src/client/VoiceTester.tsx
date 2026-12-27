@@ -772,8 +772,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   async function sendTextMessage() {
     const client = clientRef.current;
     const content = textDraft.trim();
-    if (!client || !textOnlyRef.current || !serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0
-      || textSmokeRef.current.running || textScriptRef.current.running || !content || sendingText) return;
+    if (!client || !textOnlyRef.current || !serverReadyRef.current || pendingFunctionCallIdsRef.current.size > 0 || !content || sendingText || textSmokeRef.current.running || textScriptRef.current.running) return;
     setSendingText(true);
     setTextDraft("");
     setError("");
