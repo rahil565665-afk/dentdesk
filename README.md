@@ -6,7 +6,7 @@ CounselDesk is a passcode-protected dashboard for configuring and testing AI leg
 
 ## Supabase and clinic isolation
 
-**Every firm connects its own independent Supabase project.** The shared registry contains only the global directory index, encrypted connection records, and encrypted profile snapshots needed for cross-device discovery and connection recovery.
+**Every firm connects its own independent Supabase project.** The shared registry contains only the global directory index, encrypted connection records, and minimal encrypted firm-directory snapshots needed for cross-device discovery and connection recovery.
 
 Inside a clinic workspace, an administrator enters that clinic's Supabase project URL and secret/service-role key. The application verifies the connection and stores the clinic's workspace settings, encrypted integration credentials, call logs, and consultation metadata in that same clinic project. No other clinic's settings, credentials, calls, or consultations are stored there.
 
@@ -26,9 +26,9 @@ A project already at schema version 3 or later needs no migration token. A proje
 
 ### Where firm connections are kept
 
-The shared directory is stored in **Upstash Redis REST**, using a dedicated database and server-only `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` environment variables. A Redis set indexes registered firm IDs. Each firm has a hash containing its encrypted Supabase connection and an encrypted profile snapshot. The directory is read only after dashboard authentication; it is never sent to unauthenticated clients.
+The shared directory is stored in **Upstash Redis REST**, using a dedicated database and server-only `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` environment variables. A Redis set indexes registered firm IDs. Each firm has a hash containing its encrypted Supabase connection and a minimal encrypted firm-directory snapshot. The directory is read only after dashboard authentication; it is never sent to unauthenticated clients.
 
-Each firm's Supabase URL and secret key are encrypted by the Node server using AES-256-GCM with a tenant-bound key derived from `TENANT_CREDENTIAL_ENCRYPTION_KEY`. The encrypted connection is saved in the shared registry, so another device or a fresh Vercel function instance can open the same firm's own Supabase project without asking for the key again. Plaintext database credentials and the Upstash token are never sent to browser code. Redis snapshots are encrypted too; the firm's own Supabase project remains the authoritative source for the live profile and all operational data.
+Each firm's Supabase URL and secret key are encrypted by the Node server using AES-256-GCM with a tenant-bound key derived from `TENANT_CREDENTIAL_ENCRYPTION_KEY`. The encrypted connection is saved in the shared registry, so another device or a fresh Vercel function instance can open the same firm's own Supabase project without asking for the key again. Plaintext database credentials and the Upstash token are never sent to browser code. Registry snapshots are encrypted and deliberately omit the firm's knowledge base, provider credentials, call logs, appointments, and other operational data; the firm's own Supabase project remains the source of truth for all of that information.
 
 For compatibility, existing path-scoped HttpOnly connection cookies are accepted as a one-time migration source. The browser sends each existing cookie only to that firm's matching API path; the server verifies the saved project, then writes the encrypted credential to the shared registry. Old local directory entries are imported automatically on the first authenticated visit from a browser that still has them. If a browser no longer has an old directory entry or its connection cookie has expired, the firm's data is still in its own Supabase project; use **Connect existing clinic** once to restore its shared connection.
 
