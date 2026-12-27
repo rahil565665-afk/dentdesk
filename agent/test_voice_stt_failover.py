@@ -80,9 +80,9 @@ class GeminiFallbackTurnFrameAdapterTests(unittest.IsolatedAsyncioTestCase):
             finalized=True,
         )
 
-        await adapter.process_frame(interim_one, FrameDirection.UPSTREAM)
-        await adapter.process_frame(interim_two, FrameDirection.UPSTREAM)
-        await adapter.process_frame(final, FrameDirection.UPSTREAM)
+        await adapter.process_frame(interim_one, FrameDirection.DOWNSTREAM)
+        await adapter.process_frame(interim_two, FrameDirection.DOWNSTREAM)
+        await adapter.process_frame(final, FrameDirection.DOWNSTREAM)
 
         frames = [frame for frame, _direction in emitted]
         self.assertEqual(
@@ -95,7 +95,7 @@ class GeminiFallbackTurnFrameAdapterTests(unittest.IsolatedAsyncioTestCase):
                 ProposedUserStoppedSpeakingFrame,
             ],
         )
-        self.assertTrue(all(direction == FrameDirection.UPSTREAM for _frame, direction in emitted))
+        self.assertTrue(all(direction == FrameDirection.DOWNSTREAM for _frame, direction in emitted))
         self.assertFalse(adapter._turn_open)
 
     async def test_final_transcript_without_interim_still_forms_a_complete_turn(self):
@@ -113,7 +113,7 @@ class GeminiFallbackTurnFrameAdapterTests(unittest.IsolatedAsyncioTestCase):
             finalized=True,
         )
 
-        await adapter.process_frame(final, FrameDirection.UPSTREAM)
+        await adapter.process_frame(final, FrameDirection.DOWNSTREAM)
 
         self.assertEqual(
             [type(frame) for frame in emitted],
@@ -139,7 +139,7 @@ class GeminiFallbackTurnFrameAdapterTests(unittest.IsolatedAsyncioTestCase):
             finalized=True,
         )
 
-        await adapter.process_frame(final, FrameDirection.UPSTREAM)
+        await adapter.process_frame(final, FrameDirection.DOWNSTREAM)
 
         self.assertEqual(emitted, [final])
 

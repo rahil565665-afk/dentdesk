@@ -161,7 +161,7 @@ class GeminiFallbackTurnFrameAdapter(FrameProcessor):
 
     async def process_frame(self, frame: Any, direction: FrameDirection):
         await super().process_frame(frame, direction)
-        if direction != FrameDirection.UPSTREAM or not self._is_active():
+        if direction != FrameDirection.DOWNSTREAM or not self._is_active():
             if isinstance(frame, ProposedUserStoppedSpeakingFrame):
                 self._turn_open = False
             await self.push_frame(frame, direction)
