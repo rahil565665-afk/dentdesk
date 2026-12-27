@@ -49,6 +49,7 @@ from pipecat.services.cartesia.turns.stt import CartesiaTurnsSTTService
 from pipecat.services.google.gemini_live.stt import GeminiSTTService
 from pipecat.services.google.llm import GoogleLLMService
 from pipecat.services.google.tts import GeminiTTSService
+from pipecat.services.tts_service import TextAggregationMode
 from pipecat.services.llm_service import FunctionCallParams
 from pipecat.transcriptions.language import Language
 from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
@@ -63,6 +64,7 @@ if __package__:
     from .availability import get_open_consultation_slots
     from .scheduling import AvailabilityWindowError, find_exact_available_slot
     from .voice_diagnostics import AudioIngressWatchdog, VoiceAudioIngressMetrics, VoiceDiagnosticJournal, classify_voice_provider_error
+    from .voice_tts_batching import TTSMessageBatcher
     from .supabase_config import (
         TenantConfigError,
         reset_bridge_context,
@@ -80,6 +82,7 @@ else:
     from availability import get_open_consultation_slots
     from scheduling import AvailabilityWindowError, find_exact_available_slot
     from voice_diagnostics import AudioIngressWatchdog, VoiceAudioIngressMetrics, VoiceDiagnosticJournal, classify_voice_provider_error
+    from voice_tts_batching import TTSMessageBatcher
     from supabase_config import (
         TenantConfigError,
         reset_bridge_context,
@@ -1805,6 +1808,7 @@ RECOVERED SESSION SAFETY (highest priority):
     def create_gemini_tts_service() -> GeminiTTSService:
         return GeminiTTSService(
             api_key=gemini_key,
+            text_aggregation_mode=TextAggregationMode.SENTENCE,
             settings=GeminiTTSService.Settings(
                 model=os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts"),
                 voice=os.getenv("GEMINI_TTS_VOICE", "Kore"),
@@ -1815,9 +1819,11 @@ RECOVERED SESSION SAFETY (highest priority):
 
     tts_switcher: ServiceSwitcher | None = None
     cartesia_tts_service: Any | None = None
+    gemini_tts_service: GeminiTTSService | None = None
     cartesia_tts_fallback: GeminiTTSService | None = None
     if mode == "native":
-        tts = create_gemini_tts_service()
+        gemini_tts_service = create_gemini_tts_service()
+        tts = gemini_tts_service
     else:
         voice_id = clinic.get("cartesia_voice_id", "").strip()
         from pipecat.services.cartesia.tts import CartesiaTTSService
@@ -1830,7 +1836,8 @@ RECOVERED SESSION SAFETY (highest priority):
         # Cartesia is the preferred voice, but an accepted WebSocket request can
         # still produce zero audio. Gemini TTS is already authenticated for the
         # conversation and provides a separate output path for that case.
-        cartesia_tts_fallback = create_gemini_tts_service()
+        gemini_tts_service = create_gemini_tts_service()
+        cartesia_tts_fallback = gemini_tts_service
         tts_switcher = ServiceSwitcher(
             services=[cartesia_tts_service, cartesia_tts_fallback],
             strategy_type=ServiceSwitcherStrategyFailover,
@@ -1883,6 +1890,12 @@ RECOVERED SESSION SAFETY (highest priority):
         params=PipelineParams(enable_metrics=False, enable_usage_metrics=False),
     )
     rtvi = worker.rtvi
+    tts_message_batcher = TTSMessageBatcher(worker.queue_frames) if not text_only else None
+
+    async def queue_tts_message(message: str) -> None:
+        if tts_message_batcher is not None:
+            await tts_message_batcher.enqueue(message)
+
     turn_diagnostics = {"turn": 0, "inferences": 0, "assistant_responses": 0, "stt_updates": 0}
 
     if tts_switcher is not None and cartesia_tts_fallback is not None:
@@ -1918,13 +1931,11 @@ RECOVERED SESSION SAFETY (highest priority):
                     type(exc).__name__,
                 )
             try:
-                await worker.queue_frames([
-                    TTSSpeakFrame(
-                        "I'm sorry, I had a brief audio problem and switched to a backup voice. "
-                        "I may have missed part of the conversation. Could you please repeat "
-                        "your last answer so I can continue safely?"
-                    )
-                ])
+                await queue_tts_message(
+                    "I'm sorry, I had a brief audio problem and switched to a backup voice. "
+                    "I may have missed part of the conversation. Could you please repeat "
+                    "your last answer so I can continue safely?"
+                )
             except Exception as exc:
                 session_logger.error(
                     "Could not queue the backup-voice recovery prompt (exception_type=%s)",
@@ -1933,6 +1944,34 @@ RECOVERED SESSION SAFETY (highest priority):
 
     turn_logger = logging.getLogger("voice.turns")
     record_diagnostic("pipeline_ready", code="worker_pipeline_built", provider="gemini")
+
+    async def signal_provider_quota_exhausted(provider: str, component: str, error_code: str) -> None:
+        if text_only or session_diagnostics.get("quota_notice_sent"):
+            return
+        session_diagnostics["quota_notice_sent"] = True
+        record_diagnostic(
+            "provider_quota_exhausted",
+            severity="error",
+            code=error_code,
+            provider=provider if provider in {"gemini", "cartesia"} else "unknown",
+            processor=component,
+            fatal=False,
+        )
+        session_logger.error(
+            "Voice provider usage limit exhausted (session=%s provider=%s component=%s)",
+            session_id,
+            provider,
+            component,
+        )
+        try:
+            await rtvi.send_server_message({
+                "type": "repair.quota.exhausted",
+                "provider": provider,
+                "component": component,
+                "code": error_code,
+            })
+        except (RuntimeError, OSError):
+            pass
 
     async def send_llm_fallback(error_code: str) -> None:
         if llm_recovery_state["fallback_sent"] or llm_recovery_state["closing"] or gate.pending:
@@ -1956,7 +1995,7 @@ RECOVERED SESSION SAFETY (highest priority):
             pass
         if not text_only:
             try:
-                await worker.queue_frames([TTSSpeakFrame(message)])
+                await queue_tts_message(message)
             except Exception as exc:
                 session_logger.error(
                     "Could not queue safe LLM recovery speech (session=%s exception_type=%s)",
@@ -2089,6 +2128,9 @@ RECOVERED SESSION SAFETY (highest priority):
             fatal,
             processor_usable,
         )
+        if error_code == "provider_rate_limited":
+            await signal_provider_quota_exhausted(provider, processor_name, error_code)
+            return
         try:
             await rtvi.send_server_message({
                 "type": "repair.runtime.diagnostic",
@@ -2220,11 +2262,34 @@ RECOVERED SESSION SAFETY (highest priority):
                 processor=type(service).__name__,
                 count=audio_ingress_metrics.frame_count,
             )
+            if active and error_code == "provider_rate_limited":
+                await signal_provider_quota_exhausted(provider_code, type(service).__name__, error_code)
             if active:
                 await publish_stt_status()
 
     for provider_service, provider_code, provider_label in stt_provider_services:
         register_stt_provider_events(provider_service, provider_code, provider_label)
+
+    if gemini_tts_service is not None and not text_only:
+        tts_logger = logging.getLogger("voice.tts")
+
+        def is_active_tts_service(service: Any) -> bool:
+            return tts_switcher is None or tts_switcher.strategy.active_service is service
+
+        @gemini_tts_service.event_handler("on_connection_error")
+        async def on_gemini_tts_connection_error(_service: Any, error: str) -> None:
+            error_code = classify_voice_provider_error(error)
+            active = is_active_tts_service(gemini_tts_service)
+            record_diagnostic(
+                "tts_provider_error",
+                severity="error",
+                code=error_code,
+                provider="gemini",
+                processor="GeminiTTSService",
+                count=turn_diagnostics["assistant_responses"],
+            )
+            if active and error_code == "provider_rate_limited":
+                await signal_provider_quota_exhausted("gemini", "GeminiTTSService", error_code)
 
     if stt_switcher is not None and gemini_stt_fallback is not None:
         @stt_switcher.strategy.event_handler("on_service_switched")
@@ -2262,12 +2327,10 @@ RECOVERED SESSION SAFETY (highest priority):
             # Avoid queuing two recovery prompts for the same interruption.
             if not session_diagnostics.get("tts_fallback_notice_sent"):
                 try:
-                    await worker.queue_frames([
-                        TTSSpeakFrame(
-                            "I had a brief speech-recognition problem, but the call is still active. "
-                            "Could you please repeat the last thing you said so I can continue?"
-                        )
-                    ])
+                    await queue_tts_message(
+                        "I had a brief speech-recognition problem, but the call is still active. "
+                        "Could you please repeat the last thing you said so I can continue?"
+                    )
                 except Exception as exc:
                     stt_logger.error(
                         "Could not queue the speech-recognition recovery prompt (exception_type=%s)",
@@ -2419,9 +2482,7 @@ RECOVERED SESSION SAFETY (highest priority):
             # A failed/empty recognition turn must not leave the caller hearing
             # nothing. This is a fixed, safe retry prompt; it does not trigger a
             # second LLM turn or replay the firm's greeting.
-            await worker.queue_frames([
-                TTSSpeakFrame("I'm sorry, I didn't catch that. Could you please repeat?")
-            ])
+            await queue_tts_message("I'm sorry, I didn't catch that. Could you please repeat?")
 
     @assistant_aggregator.event_handler("on_assistant_turn_started")
     async def on_assistant_turn_started(_aggregator: Any) -> None:
@@ -2654,9 +2715,7 @@ RECOVERED SESSION SAFETY (highest priority):
                     "Repeating interrupted assistant question after transport recovery (session=%s)",
                     session_id,
                 )
-                await worker.queue_frames([
-                    TTSSpeakFrame("The connection briefly interrupted. I'll repeat my last question. " + replay_question)
-                ])
+                await queue_tts_message("The connection briefly interrupted. I'll repeat my last question. " + replay_question)
             session_logger.info(
                 "Browser conversation resume %s (%d messages; attempt=%d; elapsed_ms=%d)",
                 "accepted" if restored else "rejected",
@@ -2735,7 +2794,7 @@ RECOVERED SESSION SAFETY (highest priority):
         logging.getLogger("voice.session").info(
             "RTVI client-ready received; speaking the single opening greeting"
         )
-        await worker.queue_frames([TTSSpeakFrame(greeting)])
+        await queue_tts_message(greeting)
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(_transport: Any, _client: Any) -> None:
