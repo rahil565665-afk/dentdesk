@@ -158,3 +158,12 @@ export async function listTenantRegistryIds(): Promise<string[]> {
   if (!Array.isArray(result)) throw new HttpError(503, 'The shared firm directory returned an invalid firm list.');
   return [...new Set(result.filter((item): item is string => typeof item === 'string' && UUID_RE.test(item)).map((item) => item.toLowerCase()))].sort();
 }
+
+
+/** Verify the configured shared registry can execute commands, not just parse its URL. */
+export async function verifyTenantRegistryConnection(): Promise<void> {
+  const result = await redisRequest<unknown>('/', ['PING']);
+  if (result !== 'PONG') {
+    throw new HttpError(503, 'The shared firm directory did not respond to its health check.');
+  }
+}
