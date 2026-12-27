@@ -120,10 +120,20 @@ export const api = {
   tenants: async () => {
     const legacyEntries = readLegacyDirectory();
     if (legacyEntries.length) {
-      await request<{ ok: boolean; migratedCount: number; disconnectedCount: number }>('/api/tenants/migrate-local', {
+      await request<{ ok: boolean; importedProfiles: number }>('/api/tenants/migrate-local', {
         method: 'POST',
         body: JSON.stringify({ entries: legacyEntries }),
       });
+      // Legacy cookies are scoped to /api/tenants/<firm-id>, so migrate each
+      // connection through its own route. Failures leave the shared profile
+      // visible as disconnected and can be repaired from Provider Connections.
+      await Promise.all(legacyEntries.map(async (entry) => {
+        try {
+          await request(`/api/tenants/${encodeURIComponent(entry.id)}/supabase`);
+        } catch {
+          // A missing/expired old cookie does not block directory migration.
+        }
+      }));
       try { window.localStorage.removeItem(LOCAL_DIRECTORY_KEY); } catch { /* The shared registry is already authoritative. */ }
     }
     return (await request<{ tenants: Company[] }>('/api/tenants')).tenants;
