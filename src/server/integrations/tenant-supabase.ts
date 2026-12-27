@@ -166,7 +166,18 @@ async function loadTenantConnectionRecord(tenantId: string): Promise<string | nu
   const requestWithCookies = currentRequest() as RequestWithTenantCookies | undefined;
   const legacy = requestWithCookies?.cookies?.[tenantConnectionCookieName(tenantId)];
   if (!legacy || typeof legacy !== 'string') return null;
-  decryptConnection(tenantId, legacy);
+  const connection = decryptConnection(tenantId, legacy);
+  if (legacy.startsWith('v1.')) {
+    // V1 records use DASHBOARD_SESSION_SECRET. Re-encrypt them immediately
+    // with the stable TENANT_CREDENTIAL_ENCRYPTION_KEY before central storage,
+    // so a later dashboard-session rotation cannot strand the firm connection.
+    await migrateLegacyTenantConnection(tenantId, legacy);
+    const migrated = await getTenantConnectionRecord(tenantId);
+    if (!migrated || !migrated.startsWith('v2.')) {
+      throw new HttpError(503, 'The legacy firm connection could not be migrated to central encryption. Reconnect the firm in Provider Connections.');
+    }
+    return migrated;
+  }
   await saveTenantConnectionRecord(tenantId, legacy);
   return legacy;
 }
