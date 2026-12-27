@@ -86,14 +86,13 @@ export async function getTenantConnectionRecord(tenantId: string): Promise<strin
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
-/** Atomically persist a connection and add its firm ID to the global directory. */
+/** Atomically persist a connection and clear any previous disconnect tombstone. */
 export async function saveTenantConnectionRecord(tenantId: string, encryptedConnection: string): Promise<void> {
   if (process.env.NODE_ENV === 'test' && !isTenantRegistryConfigured()) return;
   if (!encryptedConnection || encryptedConnection.length > 12_000) throw new HttpError(400, 'The firm connection record is invalid.');
   await redisTransaction([
     ['HSET', tenantRecordKey(tenantId), 'connection', encryptedConnection],
     ['HDEL', tenantRecordKey(tenantId), 'disconnected'],
-    ['SADD', TENANT_INDEX_KEY, tenantId.toLowerCase()],
   ]);
 }
 
