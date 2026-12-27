@@ -283,7 +283,7 @@ test('stores each clinic connection in a clinic-scoped encrypted HttpOnly cookie
   // Clear the in-memory client so the next request must decrypt the cookie
   // again after the dashboard login/session secret has been rotated.
   const cookieValue = savedCookie.value;
-  disconnectTenantSupabase(TENANT_A, context.req, context.res);
+  await disconnectTenantSupabase(TENANT_A, context.req, context.res);
   (context.req as Request & { cookies?: Record<string, string> }).cookies = {
     [`counseldesk_tenant_${TENANT_A}`]: cookieValue,
   };
@@ -626,7 +626,7 @@ test('rejects publishable keys and malformed project URLs before making a networ
   assert.equal(called, false);
 });
 
-test('disconnect clears only the current clinic browser cookie and leaves its database untouched', () => {
+test('disconnect clears the shared registry connection and current browser cookie without deleting firm data', async () => {
   configure();
   const context = requestContext(TENANT_A, 'opaque-encrypted-cookie');
   disconnectTenantSupabase(TENANT_A, context.req, context.res);
