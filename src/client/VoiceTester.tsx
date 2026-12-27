@@ -1585,7 +1585,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               fatal?: unknown;
               processor?: unknown;
               processorUsable?: unknown;
+              processorKind?: unknown;
               recoverableByFallback?: unknown;
+              speechOutputUnavailable?: unknown;
               calendarConfigured?: unknown;
               registeredTools?: unknown;
               calendarConfigurationError?: unknown;
@@ -1707,11 +1709,30 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               }
               const processorUsable = message.processorUsable === false ? false
                 : typeof message.processorUsable === 'boolean' ? message.processorUsable : null;
+              const speechOutputUnavailable = (
+                message.speechOutputUnavailable === true
+                && message.processorKind === 'tts'
+                && message.fatal !== true
+              );
               if (recoverableByFallback) {
                 // The failed Cartesia processor has a configured Gemini
                 // replacement. Preserve this WebSocket and all other live
                 // processors; only the backend service switcher changes.
                 setError('');
+              } else if (speechOutputUnavailable) {
+                // A TTS provider/quota failure does not mean STT, the LLM or
+                // the browser transport has failed. Keep this call connected.
+                const speechMessage = code === 'provider_rate_limited'
+                  ? 'Assistant speech is temporarily unavailable because the speech provider is rate-limited. The call remains connected; please try again shortly.'
+                  : 'Assistant speech is temporarily unavailable. The call remains connected; please try again shortly.';
+                setError(speechMessage);
+                console.warn('[CounselDesk voice diagnostics]', {
+                  event: 'speech-output-unavailable-session-preserved',
+                  sessionId: voiceSessionIdRef.current ?? 'unavailable',
+                  code,
+                  processor,
+                  at: new Date().toISOString(),
+                });
               } else if (processorUsable === false) {
                 clearTurnResponseTimer();
                 if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);

@@ -92,6 +92,22 @@ test('Cartesia processor errors with a configured Gemini fallback do not restart
   assert.match(handler, /primary-provider-error-handled-by-gemini-fallback/);
 });
 
+test('Gemini TTS quota errors preserve the live voice session instead of entering transport recovery', () => {
+  const browser = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  const server = readFileSync(new URL('../../agent/main.py', import.meta.url), 'utf8');
+  const handler = browser.split("if (message.type === 'repair.runtime.diagnostic')")[1]?.split(
+    "if (message.type === 'repair.stt.status')",
+  )[0] ?? '';
+  assert.match(server, /should_recover_gemini_llm_error\(processor, llm, fatal\)/);
+  assert.match(server, /processor_kind == "tts"[\s\S]*?speech_output_unavailable/);
+  assert.match(server, /processor is tts_switcher/);
+  assert.match(handler, /message\.speechOutputUnavailable === true/);
+  const speechBranch = handler.indexOf('} else if (speechOutputUnavailable) {');
+  const disconnectBranch = handler.indexOf('} else if (processorUsable === false) {');
+  assert.ok(speechBranch >= 0 && disconnectBranch > speechBranch);
+  assert.match(handler, /speech-output-unavailable-session-preserved/);
+});
+
 test('non-fatal speech-provider errors are audited without flashing a blocking banner', () => {
   const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
   const onErrorStart = source.indexOf('onError: (message) => {');
