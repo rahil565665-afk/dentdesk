@@ -25,6 +25,30 @@ def classify_voice_provider_error(error: Any) -> str:
     return "provider_error"
 
 
+def is_cartesia_error_recoverable_by_fallback(
+    provider: str,
+    processor_name: str,
+    fatal: bool,
+    *,
+    stt_fallback_available: bool,
+    tts_fallback_available: bool,
+) -> bool:
+    """Identify Cartesia processor failures covered by the session's warm Gemini fallback.
+
+    The processor itself may become unusable during failover. That does not mean
+    the WebSocket/session is unusable, so the browser must not reconnect the
+    entire call when one of these configured fallbacks can take over.
+    """
+    if provider != "cartesia" or fatal:
+        return False
+    processor = (processor_name or "").casefold()
+    if "stt" in processor:
+        return bool(stt_fallback_available)
+    if "tts" in processor:
+        return bool(tts_fallback_available)
+    return False
+
+
 
 class VoiceDiagnosticJournal:
     """Bounded, content-free session journal suitable for Vercel logs and firm audit storage."""
