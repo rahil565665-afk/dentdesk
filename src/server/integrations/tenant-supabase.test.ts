@@ -629,7 +629,7 @@ test('rejects publishable keys and malformed project URLs before making a networ
 test('disconnect clears the shared registry connection and current browser cookie without deleting firm data', async () => {
   configure();
   const context = requestContext(TENANT_A, 'opaque-encrypted-cookie');
-  disconnectTenantSupabase(TENANT_A, context.req, context.res);
+  await disconnectTenantSupabase(TENANT_A, context.req, context.res);
   assert.equal(context.clearCalls.length, 1);
   assert.equal(context.clearCalls[0]!.name, `counseldesk_tenant_${TENANT_A}`);
   assert.equal(context.clearCalls[0]!.options.path, `/api/tenants/${TENANT_A}`);
