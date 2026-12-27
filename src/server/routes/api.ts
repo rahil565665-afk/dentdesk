@@ -39,7 +39,7 @@ import {
   upgradeTenantSupabaseSchema,
   saveTenantIntegrationSecret,
 } from '../integrations/tenant-supabase.js';
-import { listTenantRegistryIds } from '../integrations/tenant-registry.js';
+import { deleteTenantRegistryEntry, listTenantRegistryIds } from '../integrations/tenant-registry.js';
 import { calcomIntegrationStatus, cartesiaIntegrationStatus, type ProviderIntegrationStatus } from '../integrations/provider-status.js';
 import { runTenantIntegrationTests } from '../integrations/integration-tests.js';
 
@@ -447,9 +447,11 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   } catch (error) {
     // The project was proven empty before this random ID was issued. Remove any
     // workspace/credential rows that may have committed before a later write failed.
+    let registryEntryRemoved = false;
     if (connectionEstablished) {
       try {
         await deleteCompany(id);
+        registryEntryRemoved = true;
       } catch (cleanupError) {
         console.error('[tenant-provisioning] rollback incomplete', {
           tenantId: id,
@@ -458,6 +460,7 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
       }
     }
     await disconnectTenantSupabase(id, req, res);
+    if (registryEntryRemoved) await deleteTenantRegistryEntry(id);
     throw error;
   }
 }));
