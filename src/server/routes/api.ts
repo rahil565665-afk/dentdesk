@@ -39,7 +39,7 @@ import {
   upgradeTenantSupabaseSchema,
   saveTenantIntegrationSecret,
 } from '../integrations/tenant-supabase.js';
-import { deleteTenantRegistryEntry, listTenantRegistryIds } from '../integrations/tenant-registry.js';
+import { deleteTenantRegistryEntry, listTenantRegistryIds, verifyTenantRegistryConnection } from '../integrations/tenant-registry.js';
 import { calcomIntegrationStatus, cartesiaIntegrationStatus, type ProviderIntegrationStatus } from '../integrations/provider-status.js';
 import { runTenantIntegrationTests } from '../integrations/integration-tests.js';
 
@@ -220,14 +220,15 @@ apiRouter.post('/agent/appointments/reschedule', asyncRoute(async (req, res) => 
   res.json({ ok: true });
 }));
 
-apiRouter.get('/health', (_req: Request, res: import('express').Response) => {
+apiRouter.get('/health', asyncRoute(async (_req: Request, res: import('express').Response) => {
   try {
     assertServerConfig();
-    res.json({ ok: true, service: 'counseldesk-dashboard', configurationReady: true });
+    await verifyTenantRegistryConnection();
+    res.json({ ok: true, service: 'counseldesk-dashboard', configurationReady: true, sharedDirectoryReady: true });
   } catch {
-    res.status(503).json({ ok: false, service: 'counseldesk-dashboard', configurationReady: false });
+    res.status(503).json({ ok: false, service: 'counseldesk-dashboard', configurationReady: false, sharedDirectoryReady: false });
   }
-});
+}));
 
 apiRouter.get('/session', asyncRoute(async (req, res) => {
   if (!req.user) return res.json({ authenticated: false, user: null });
