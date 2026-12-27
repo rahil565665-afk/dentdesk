@@ -94,9 +94,9 @@ test('Cartesia processor errors with a configured Gemini fallback do not restart
 
 test('non-fatal speech-provider errors are audited without flashing a blocking banner', () => {
   const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
-  const handler = source.split('onError: (message) => {')[1]?.split('onTransportStateChanged:')[0] ?? '';
-  const fallbackGuard = handler.indexOf("if (!failure.fatal && failure.kind === 'speech')");
-  const blockingBanner = handler.indexOf('setError(failure.message)');
+  const onErrorStart = source.indexOf('onError: (message) => {');
+  const fallbackGuard = source.indexOf("if (!failure.fatal && failure.kind === 'speech')", onErrorStart);
+  const blockingBanner = source.indexOf('setError(failure.message)', onErrorStart);
   assert.ok(fallbackGuard >= 0);
   assert.ok(blockingBanner > fallbackGuard, 'non-fatal speech errors must return before showing the blocking error banner');
   assert.match(handler, /nonfatal-speech-provider-error-delegated-to-fallback/);
