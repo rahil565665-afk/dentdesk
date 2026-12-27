@@ -20,9 +20,13 @@ import { runWithRequestContext } from '../request-context.js';
 
 const TENANT_A = '00000000-0000-4000-8000-000000000001';
 const TENANT_B = '00000000-0000-4000-8000-000000000002';
-const envKeys = ['DASHBOARD_SESSION_SECRET', 'TENANT_CREDENTIAL_ENCRYPTION_KEY', 'NODE_ENV'];
+const envKeys = ['DASHBOARD_SESSION_SECRET', 'TENANT_CREDENTIAL_ENCRYPTION_KEY', 'PLATFORM_SUPABASE_URL', 'PLATFORM_SUPABASE_SECRET_KEY', 'NODE_ENV'];
 const originalEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
 const originalFetch = globalThis.fetch;
+const PLATFORM_SUPABASE_URL = 'https://zyxwvutsrqponmlkjihg.supabase.co';
+const PLATFORM_SUPABASE_SECRET_KEY = 'sb_secret_platform-test-key';
+type RegistryRow = { id: string; connection: string | null; snapshot: string | null; disconnected: boolean };
+const registryRows = new Map<string, RegistryRow>();
 
 afterEach(() => {
   for (const key of envKeys) {
@@ -34,9 +38,12 @@ afterEach(() => {
 });
 
 function configure() {
+  registryRows.clear();
   process.env.NODE_ENV = 'test';
   process.env.DASHBOARD_SESSION_SECRET = 'c'.repeat(64);
   process.env.TENANT_CREDENTIAL_ENCRYPTION_KEY = 'a'.repeat(64);
+  process.env.PLATFORM_SUPABASE_URL = PLATFORM_SUPABASE_URL;
+  process.env.PLATFORM_SUPABASE_SECRET_KEY = PLATFORM_SUPABASE_SECRET_KEY;
 }
 
 function json(payload: unknown, status = 200, headers: Record<string, string> = {}) {
@@ -62,11 +69,55 @@ function requestContext(tenantId: string, cookieValue?: string) {
   return { req, res, cookieCalls, clearCalls };
 }
 
+function withPlatformRegistry(handler: typeof fetch): typeof fetch {
+  return (async (input, init) => {
+    const rawUrl = input instanceof Request ? input.url : String(input);
+    const url = new URL(rawUrl);
+    if (url.origin !== PLATFORM_SUPABASE_URL || url.pathname !== '/rest/v1/counseldesk_directory') {
+      return handler(input, init);
+    }
+
+    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    assert.equal(headers.get('apikey'), PLATFORM_SUPABASE_SECRET_KEY);
+    assert.equal(headers.get('authorization'), null);
+
+    if (method === 'POST') {
+      const body = JSON.parse(String(init?.body)) as Partial<RegistryRow> & { id: string };
+      const previous = registryRows.get(body.id) ?? {
+        id: body.id, connection: null, snapshot: null, disconnected: false,
+      };
+      registryRows.set(body.id, { ...previous, ...body });
+      return new Response(null, { status: 204 });
+    }
+
+    if (method === 'DELETE') {
+      const filter = url.searchParams.get('id');
+      if (!filter?.startsWith('eq.')) throw new Error('Registry DELETE must be scoped to one firm ID.');
+      registryRows.delete(filter.slice(3));
+      return new Response(null, { status: 204 });
+    }
+
+    if (method === 'GET') {
+      const filter = url.searchParams.get('id');
+      let rows = [...registryRows.values()].sort((left, right) => left.id.localeCompare(right.id));
+      if (filter?.startsWith('eq.')) rows = rows.filter((row) => row.id === filter.slice(3));
+      if (filter?.startsWith('gt.')) rows = rows.filter((row) => row.id > filter.slice(3));
+      if (url.searchParams.get('snapshot') === 'not.is.null') rows = rows.filter((row) => row.snapshot !== null);
+      const parsedLimit = Number(url.searchParams.get('limit') ?? '100');
+      const limit = Number.isInteger(parsedLimit) && parsedLimit >= 0 ? parsedLimit : 100;
+      return json(rows.slice(0, limit));
+    }
+
+    throw new Error(`Unexpected central registry request: ${method} ${url}`);
+  }) as typeof fetch;
+}
+
 test('automatically applies all three fixed migrations to a fresh firm project and verifies schema v3', async () => {
   configure();
   const migrationRequests: Array<{ name: string; query: string }> = [];
   let currentVersion = 0;
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
@@ -125,7 +176,7 @@ test('automatically applies all three fixed migrations to a fresh firm project a
 test('does not need a Management API token when firm schema version 3 is already installed', async () => {
   configure();
   let managementCalls = 0;
-  globalThis.fetch = (async (input: string | URL | Request) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request) => {
     const url = input instanceof Request ? input.url : String(input);
     if (url.includes('/rest/v1/dentdesk_schema_version')) return json([{ version: 3 }]);
     managementCalls += 1;
@@ -143,7 +194,7 @@ test('does not need a Management API token when firm schema version 3 is already
 
 test('requires a one-time Management API token to upgrade an existing schema v2 database', async () => {
   configure();
-  globalThis.fetch = (async (input: string | URL | Request) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request) => {
     const url = input instanceof Request ? input.url : String(input);
     if (url.includes('/rest/v1/dentdesk_schema_version')) return json([{ version: 2 }]);
     throw new Error(`Unexpected request: ${url}`);
@@ -156,7 +207,7 @@ test('requires a one-time Management API token to upgrade an existing schema v2 
 
 test('explains the one-time Management API permission required for a fresh firm project', async () => {
   configure();
-  globalThis.fetch = (async (input: string | URL | Request) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request) => {
     const url = input instanceof Request ? input.url : String(input);
     if (url.includes('/rest/v1/dentdesk_schema_version')) return json({ message: 'relation does not exist' }, 404);
     throw new Error(`Unexpected request: ${url}`);
@@ -176,7 +227,7 @@ test('uses migration history to avoid rerunning applied migrations during a part
   configure();
   const posts: string[] = [];
   let currentVersion = 1;
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     if (url.includes('/rest/v1/dentdesk_schema_version')) {
@@ -211,7 +262,7 @@ test('reapplies the idempotent first migration when version marker exists but mi
   configure();
   let currentVersion = 1;
   const posts: string[] = [];
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     if (url.includes('/rest/v1/dentdesk_schema_version')) {
@@ -240,10 +291,10 @@ test('reapplies the idempotent first migration when version marker exists but mi
   ]);
 });
 
-test('stores each clinic connection in a clinic-scoped encrypted HttpOnly cookie', async () => {
+test('stores the firm connection centrally and keeps only an encrypted HttpOnly bridge cookie', async () => {
   configure();
   const requests: Array<{ url: string; headers: Headers }> = [];
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     requests.push({ url, headers });
@@ -275,18 +326,15 @@ test('stores each clinic connection in a clinic-scoped encrypted HttpOnly cookie
   assert.equal(savedCookie.options.secure, true);
   assert.equal(savedCookie.options.sameSite, 'lax');
   assert.equal(savedCookie.options.path, `/api/tenants/${TENANT_A}`);
-  assert.match(savedCookie.value, /^v2\./);
+  assert.match(savedCookie.value, /^v2\\./);
   assert.equal(savedCookie.value.includes('abcdefghijklmnopqrst'), false);
   assert.equal(savedCookie.value.includes('sb_secret_firm-test-key'), false);
   assert.equal(requests.length, 1);
+  assert.equal(registryRows.get(TENANT_A)?.disconnected, false);
+  assert.equal(registryRows.get(TENANT_A)?.connection, savedCookie.value);
 
-  // Clear the in-memory client so the next request must decrypt the cookie
-  // again after the dashboard login/session secret has been rotated.
-  const cookieValue = savedCookie.value;
-  await disconnectTenantSupabase(TENANT_A, context.req, context.res);
-  (context.req as Request & { cookies?: Record<string, string> }).cookies = {
-    [`counseldesk_tenant_${TENANT_A}`]: cookieValue,
-  };
+  // The central registry remains authoritative if the dashboard session secret
+  // rotates; firm connections use the separate, stable tenant encryption key.
   process.env.DASHBOARD_SESSION_SECRET = 'd'.repeat(64);
   const status = await runWithRequestContext(context.req, () => getTenantSupabaseStatus(TENANT_A));
   assert.equal(status.configured, true);
@@ -322,7 +370,7 @@ function makeLegacyV1ConnectionCookie(tenantId: string): string {
 test('continues to decrypt legacy V1 firm cookies until the dashboard session secret is rotated', async () => {
   configure();
   const cookieValue = makeLegacyV1ConnectionCookie(TENANT_A);
-  globalThis.fetch = (async (input: string | URL | Request) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request) => {
     const url = input instanceof Request ? input.url : String(input);
     if (url.startsWith('https://abcdefghijklmnopqrst.supabase.co/rest/v1/dentdesk_schema_version')) {
       return json([{ version: 3 }]);
@@ -339,7 +387,7 @@ test('reports a clear reconnect requirement for legacy V1 cookies after dashboar
   configure();
   const cookieValue = makeLegacyV1ConnectionCookie(TENANT_A);
   process.env.DASHBOARD_SESSION_SECRET = 'd'.repeat(64);
-  globalThis.fetch = (async () => {
+  globalThis.fetch = withPlatformRegistry(async () => {
     throw new Error('A rotated V1 cookie must fail before reaching the database');
   }) as typeof fetch;
   const context = requestContext(TENANT_A, cookieValue);
@@ -354,7 +402,7 @@ test('upgrades an existing connected firm to schema v3 using only a one-time Man
   let currentVersion = 2;
   const postedMigrations: string[] = [];
   const managementToken = 'sbp_one_time_migration_test_token';
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
@@ -416,7 +464,7 @@ test('verifies legacy service_role JWT keys with both apikey and Authorization h
   const legacyServiceRoleKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.signature';
   let apikeyHeader = '';
   let authorizationHeader = '';
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     assert.ok(url.startsWith('https://abcdefghijklmnopqrst.supabase.co/rest/v1/dentdesk_schema_version'));
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
@@ -443,7 +491,7 @@ test('verifies legacy service_role JWT keys with both apikey and Authorization h
 test('discovers exactly one existing clinic from the Supabase project that is connected', async () => {
   configure();
   const requested: string[] = [];
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     requested.push(url);
@@ -468,7 +516,7 @@ test('discovers exactly one existing clinic from the Supabase project that is co
 
 test('does not invent a clinic when a database has no workspace or existing operational records', async () => {
   configure();
-  globalThis.fetch = (async (input: string | URL | Request) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request) => {
     const url = input instanceof Request ? input.url : String(input);
     if (url.includes('/dentdesk_schema_version')) return json([{ version: 2 }]);
     if (url.includes('/dentdesk_firm')) return json([]);
@@ -485,7 +533,7 @@ test('does not invent a clinic when a database has no workspace or existing oper
 test('recovers the original clinic ID from existing call records and creates only a profile placeholder', async () => {
   configure();
   let insertedProfile: Record<string, unknown> | null = null;
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     if (url.includes('/dentdesk_schema_version')) return json([{ version: 2 }]);
@@ -516,7 +564,7 @@ test('recovers the original clinic ID from existing call records and creates onl
 
 test('rejects a clinic project containing multiple workspace rows', async () => {
   configure();
-  globalThis.fetch = (async (input: string | URL | Request) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request) => {
     const url = input instanceof Request ? input.url : String(input);
     if (url.includes('/dentdesk_schema_version')) return json([{ version: 2 }]);
     if (url.includes('/dentdesk_firm')) return json([{ id: TENANT_A }, { id: TENANT_B }]);
@@ -531,7 +579,7 @@ test('rejects a clinic project containing multiple workspace rows', async () => 
 
 test('reads only the active clinic connection and rejects a different clinic ID', async () => {
   configure();
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     if (url.startsWith('https://abcdefghijklmnopqrst.supabase.co/rest/v1/dentdesk_schema_version')) {
@@ -561,7 +609,7 @@ test('stores and retrieves provider credentials in the clinic database, not in a
   configure();
   let savedEnvelope: Record<string, unknown> | null = null;
   const requests: string[] = [];
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
@@ -607,7 +655,7 @@ test('stores and retrieves provider credentials in the clinic database, not in a
 test('rejects publishable keys and malformed project URLs before making a network request', async () => {
   configure();
   let called = false;
-  globalThis.fetch = (async () => {
+  globalThis.fetch = withPlatformRegistry(async () => {
     called = true;
     return json([]);
   }) as typeof fetch;
@@ -626,20 +674,32 @@ test('rejects publishable keys and malformed project URLs before making a networ
   assert.equal(called, false);
 });
 
-test('disconnect clears the shared registry connection and current browser cookie without deleting firm data', async () => {
+test('disconnect disables the shared registry connection and prevents stale device cookies from restoring it', async () => {
   configure();
+  globalThis.fetch = withPlatformRegistry(async () => {
+    throw new Error('A disconnected firm must not contact its tenant database.');
+  }) as typeof fetch;
   const context = requestContext(TENANT_A, 'opaque-encrypted-cookie');
   await disconnectTenantSupabase(TENANT_A, context.req, context.res);
   assert.equal(context.clearCalls.length, 1);
   assert.equal(context.clearCalls[0]!.name, `counseldesk_tenant_${TENANT_A}`);
   assert.equal(context.clearCalls[0]!.options.path, `/api/tenants/${TENANT_A}`);
   assert.equal((context.req.cookies as Record<string, string>)[`counseldesk_tenant_${TENANT_A}`], undefined);
+  assert.equal(registryRows.get(TENANT_A)?.connection, null);
+  assert.equal(registryRows.get(TENANT_A)?.disconnected, true);
+
+  (context.req as Request & { cookies?: Record<string, string> }).cookies = {
+    [`counseldesk_tenant_${TENANT_A}`]: 'stale-device-cookie',
+  };
+  const status = await runWithRequestContext(context.req, () => getTenantSupabaseStatus(TENANT_A));
+  assert.deepEqual(status, { configured: false });
+  assert.equal(registryRows.get(TENANT_A)?.disconnected, true);
 });
 
 test('rolls back the partially created firm row and encrypted provider secrets after onboarding fails', async () => {
   configure();
   const deleted: string[] = [];
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     if (url.includes('/rest/v1/dentdesk_schema_version')) return json([{ version: 2 }]);
@@ -676,7 +736,7 @@ test('rolls back the partially created firm row and encrypted provider secrets a
 test('surfaces the sanitized SQL error when Supabase rejects migration 0002', async () => {
   configure();
   let submittedSecondMigration = false;
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     if (url.includes('/rest/v1/dentdesk_schema_version')) return json([{ version: 1 }]);
@@ -729,7 +789,7 @@ test('creates a fresh firm without adopting or scanning legacy operational rows 
     integration_status: {},
     created_at: '2026-12-25T00:00:00.000Z',
   };
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     const parsed = new URL(url);
@@ -797,7 +857,7 @@ test('requires firm schema v3 before enabling voice call persistence', () => {
 test('does not report reschedule persistence when the original dashboard appointment is missing', async () => {
   configure();
   const requests: string[] = [];
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     requests.push(`${method} ${url}`);
@@ -832,7 +892,7 @@ test('does not report reschedule persistence when the original dashboard appoint
 test('updates an existing appointment in place when Cal.com retains the booking UID', async () => {
   configure();
   const appointmentWrites: Array<{ method: string; body: Record<string, unknown> }> = [];
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     if (url.includes('/rest/v1/dentdesk_schema_version')) return json([{ version: 3 }]);
@@ -884,7 +944,7 @@ test('updates an existing appointment in place when Cal.com retains the booking 
 test('archives the old row only after the replacement reschedule record is saved', async () => {
   configure();
   const appointmentWrites: Array<{ method: string; body: Record<string, unknown> }> = [];
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     if (url.includes('/rest/v1/dentdesk_schema_version')) return json([{ version: 3 }]);
@@ -934,7 +994,7 @@ test('archives the old row only after the replacement reschedule record is saved
 
 test('does not report cancellation persistence when no appointment row was updated', async () => {
   configure();
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  globalThis.fetch = withPlatformRegistry(async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     if (url.includes('/rest/v1/dentdesk_schema_version')) return json([{ version: 3 }]);
