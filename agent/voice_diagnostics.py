@@ -10,10 +10,13 @@ from typing import Any
 def classify_voice_provider_error(error: Any) -> str:
     """Map provider error text to a stable code without returning/logging its payload."""
     value = str(error or "").casefold()
+    if any(marker in value for marker in (
+        "429", "rate limit", "too many requests", "quota", "resource_exhausted",
+        "insufficient_quota", "insufficient quota", "exceeded your current quota",
+    )):
+        return "provider_rate_limited"
     if any(marker in value for marker in ("401", "403", "unauthorized", "forbidden", "invalid api key", "authentication")):
         return "provider_auth_rejected"
-    if any(marker in value for marker in ("429", "rate limit", "too many requests", "quota")):
-        return "provider_rate_limited"
     if any(marker in value for marker in ("503", "502", "504", "service unavailable", "overloaded", "temporarily unavailable")):
         return "provider_temporarily_unavailable"
     if any(marker in value for marker in ("timeout", "timed out", "deadline exceeded")):
@@ -39,7 +42,7 @@ class VoiceDiagnosticJournal:
         "client_runtime_error", "stt_provider_connected", "stt_provider_disconnected",
         "stt_provider_error", "stt_provider_failover", "tts_provider_connected",
         "tts_provider_disconnected", "tts_provider_error", "tts_provider_failover",
-        "audio_ingress_stalled", "audio_ingress_restored",
+        "provider_quota_exhausted", "audio_ingress_stalled", "audio_ingress_restored",
     }
 
     def __init__(self, session_id: str, *, max_events: int = 80) -> None:
