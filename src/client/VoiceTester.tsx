@@ -23,6 +23,7 @@ import {
   shouldReportUnexpectedDisconnect,
   shouldRecoverFromHeartbeatTimeout,
   shouldRecoverFromFatalVoiceError,
+  isPipecatPreReadyDisconnectError,
 } from './voice-session.js';
 import { getAudioPlaybackFailure } from './voice-audio.js';
 import { shouldRenderAssistantOutput } from './voice-transcript.js';
@@ -707,6 +708,11 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     let intentionalEnd = false;
     let sessionFailed = false;
     let websocketConnectAttempted = false;
+    // Pipecat owns cancellation while connect() is waiting for bot-ready.
+    // A second app-level disconnect rejects the pending handshake and masks
+    // the original provider/startup error with a misleading cancellation.
+    let pipecatConnectStarted = false;
+    let pipecatConnectResolved = false;
     runAbortRef.current = runController;
     try {
       const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id, resumeSession, selectedTextOnly);
@@ -1070,7 +1076,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               resumeAckTimerRef.current = null;
               if (clientRef.current === client) clientRef.current = null;
               setAudioClient(null);
-              void client.disconnect().catch(() => {});
+              if (pipecatConnectResolved) void client.disconnect().catch(() => {});
             } else if (shouldRecoverFromFatalVoiceError(failure.fatal, false, failure.code) && !selectedTextOnly) {
               // The failed Pipecat worker cannot resume, but the browser can
               // establish a fresh worker and restore bounded caller/assistant
@@ -1086,7 +1092,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               rolloverTimerRef.current = null;
               if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
               resumeAckTimerRef.current = null;
-              void client.disconnect().catch(() => {});
+              if (pipecatConnectResolved) void client.disconnect().catch(() => {});
             } else if (failure.fatal) {
               sessionFailed = true;
               setPending(null);
@@ -1101,7 +1107,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               setStatus('error');
               if (clientRef.current === client) clientRef.current = null;
               setAudioClient(null);
-              void client.disconnect().catch(() => {});
+              if (pipecatConnectResolved) void client.disconnect().catch(() => {});
             } else {
               // Provider/network errors with fatal=false do not prove the browser
               // WebSocket is dead. Keep microphone, audio and heartbeat alive.
@@ -1501,7 +1507,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                   setStatus('error');
                   if (clientRef.current === client) clientRef.current = null;
                   setAudioClient(null);
-                  void client.disconnect().catch(() => {});
+                  if (pipecatConnectResolved) void client.disconnect().catch(() => {});
                 } else if (pendingRef.current) {
                   sessionFailed = true;
                   setError('The voice processor failed while caller approval was pending. No action was replayed; review the firm activity before starting another call.');
@@ -1511,13 +1517,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                   pendingRef.current = null;
                   if (clientRef.current === client) clientRef.current = null;
                   setAudioClient(null);
-                  void client.disconnect().catch(() => {});
+                  if (pipecatConnectResolved) void client.disconnect().catch(() => {});
                 } else if (shouldRecoverFromFatalVoiceError(true, false, code)) {
                   reconnectRequestedRef.current = true;
                   setError('A voice processor became unavailable. Reconnecting and restoring the conversation…');
                   voicePhaseRef.current = 'connecting';
                   setStatus('connecting');
-                  void client.disconnect().catch(() => {});
+                  if (pipecatConnectResolved) void client.disconnect().catch(() => {});
                 } else {
                   sessionFailed = true;
                   setError("Voice runtime diagnostic: " + code + " (" + stage + ").");
@@ -1525,7 +1531,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                   setStatus('error');
                   if (clientRef.current === client) clientRef.current = null;
                   setAudioClient(null);
-                  void client.disconnect().catch(() => {});
+                  if (pipecatConnectResolved) void client.disconnect().catch(() => {});
                 }
               } else {
                 setError("Voice runtime diagnostic: " + code + " (" + stage + ").");
@@ -1964,7 +1970,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       };
       if (!selectedTextOnly) rolloverTimerRef.current = window.setTimeout(maybeRollover, VOICE_CONNECTION_ROLLOVER_MS);
       lastHeartbeatAckRef.current = Date.now();
+      pipecatConnectStarted = true;
       await client.connect({ wsUrl: websocketUrl, token: tokenData.token });
+      pipecatConnectResolved = true;
       if (!runController.signal.aborted && clientRef.current === client && !sessionFailed) {
         // Pipecat only permits sendClientMessage after connect() has resolved.
         startupMetricQueue.markReady();
@@ -2037,9 +2045,16 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       }
     } catch (cause) {
       if (!runController.signal.aborted) {
-        sessionFailed = true;
-        const connectError = websocketConnectAttempted ? getVoiceConnectError(cause) : null;
-        setError(connectError ?? (cause instanceof Error ? cause.message : 'Could not start the voice test. Please try again.'));
+        const wasPipecatPreReadyCancellation = pipecatConnectStarted
+          && !pipecatConnectResolved
+          && isPipecatPreReadyDisconnectError(cause);
+        // onError and Pipecat's internal fail() may already have recorded the
+        // root cause. Do not overwrite it with the secondary disconnect error.
+        if (!(sessionFailed && wasPipecatPreReadyCancellation)) {
+          sessionFailed = true;
+          const connectError = websocketConnectAttempted ? getVoiceConnectError(cause) : null;
+          setError(connectError ?? (cause instanceof Error ? cause.message : 'Could not start the voice test. Please try again.'));
+        }
         voicePhaseRef.current = 'error';
         setStatus('error');
         if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
@@ -2051,7 +2066,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         const client = clientRef.current;
         clientRef.current = null;
         setAudioClient(null);
-        if (client) await client.disconnect().catch(() => {});
+        // The Pipecat SDK disconnects internally when a pending connect() fails.
+        // Only issue an explicit disconnect after bot-ready; otherwise it can
+        // replace the original reason with a secondary cancellation.
+        if (client && (!pipecatConnectStarted || pipecatConnectResolved)) {
+          await client.disconnect().catch(() => {});
+        }
       }
     } finally {
       if (startGenerationRef.current === runId) {
