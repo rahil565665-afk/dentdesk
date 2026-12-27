@@ -480,7 +480,7 @@ function Integrations({ tenant }: { tenant: Company }) {
   }
 
   async function disconnectSupabase() {
-    if (!window.confirm('Disconnect this browser from the firm database? No database or records will be deleted, but voice tests will stop until it is reconnected.')) return;
+    if (!window.confirm('Disconnect this firm's shared Supabase connection on every device? No database or records will be deleted, but all devices will lose access until it is reconnected.')) return;
     setSaving(true);
     setNotice('');
     try {
@@ -621,7 +621,7 @@ function Integrations({ tenant }: { tenant: Company }) {
             </div>
           </form>
         </section>
-        {supabaseStatus.configured && <div className="modal-actions"><button className="button ghost" disabled={saving} onClick={() => void disconnectSupabase()}>Disconnect this browser connection</button></div>}
+        {supabaseStatus.configured && <div className="modal-actions"><button className="button ghost" disabled={saving} onClick={() => void disconnectSupabase()}>Disconnect shared connection</button></div>}
         <div className="secret-footnote"><ShieldCheck size={15} />The one-time migration token is never saved. Database keys remain in a firm-scoped encrypted HttpOnly cookie and are never returned to the browser.</div>
       </> : <>
         {provider === 'calcom' && <div className="privacy-note"><ShieldCheck size={16} /><span>Use a numeric event type ID, or an event slug with either the owner’s username or the team slug. A slug alone cannot identify a Cal.com calendar.</span></div>}
@@ -741,8 +741,8 @@ function ConnectExistingClinicModal({ onClose, onConnect, onOpenWorkspace }: {
         <div className="privacy-note"><ShieldCheck size={16} /><span>{connected.name} was found in its own Supabase project and connected to this browser.</span></div>
         <div className="readiness-list">
           <div className="readiness-row"><span className="provider-name">Clinic</span><span className="readiness-state ok"><i />{connected.name}</span></div>
-          <div className="readiness-row"><span className="provider-name">Connection</span><span className="readiness-state">Verified in this browser</span></div>
-          <div className="readiness-row"><span className="provider-name">Directory</span><span className="readiness-state">This browser only</span></div>
+          <div className="readiness-row"><span className="provider-name">Connection</span><span className="readiness-state">Verified and saved centrally</span></div>
+          <div className="readiness-row"><span className="provider-name">Directory</span><span className="readiness-state">All authorized devices</span></div>
         </div>
         <div className="modal-actions">
           <button type="button" className="button primary" onClick={onOpenWorkspace}>Open clinic workspace</button>
