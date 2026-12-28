@@ -288,7 +288,7 @@ class VoiceDiagnosticJournal:
         "client_runtime_error", "stt_provider_connected", "stt_provider_disconnected",
         "stt_provider_error", "stt_provider_failover", "tts_provider_connected",
         "tts_provider_disconnected", "tts_provider_error", "tts_provider_failover",
-        "audio_ingress_stalled", "audio_ingress_restored", "provider_quota_exceeded", "provider_usage",
+        "audio_ingress_stalled", "audio_ingress_restored", "provider_quota_exceeded", "provider_usage", "provider_usage",
     }
 
     def __init__(self, session_id: str, *, max_events: int = 80) -> None:
