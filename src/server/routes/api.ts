@@ -613,7 +613,12 @@ apiRouter.get('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
   const tenantSupabase = await getTenantSupabaseStatus(id);
   const integrations = {
     gemini: configuredStatus(company, 'gemini'),
-    cartesia: configuredStatus(company, 'cartesia'),
+    cartesia: {
+      configured: false,
+      apiKeyConfigured: false,
+      voiceIdConfigured: false,
+      note: 'Not used. Gemini handles speech recognition and speech output.',
+    },
     calcom: configuredStatus(company, 'calcom'),
     twilio: configuredStatus(company, 'twilio'),
     supabase: { configured: tenantSupabase.configured, updatedAt: tenantSupabase.lastVerifiedAt, note: tenantSupabase.configured ? `Firm project ${tenantSupabase.projectRef} · schema v${tenantSupabase.schemaVersion}` : 'Connect this firm’s own Supabase project.' },
@@ -638,6 +643,9 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
   const id = tenantId(req);
   await requireTenantRole(req, id, ['owner', 'manager']);
   const input = parseBody(integrationUpdateSchema, req.body);
+  if (input.provider === 'cartesia') {
+    throw new HttpError(400, 'Cartesia voice has been retired. Gemini is the primary speech recognition and speech output provider.');
+  }
   const company = await getCompany(id);
   const existingStatus = configuredStatus(company, input.provider);
   const existingSecret = await getTenantIntegrationSecret(id, input.provider);
@@ -732,22 +740,18 @@ apiRouter.post('/tenants/:tenantId/integration-tests', asyncRoute(async (req, re
   integrationTestRunsInFlight.add(id);
   try {
     const company = await getCompany(id);
-    const [gemini, cartesia, calcom, db] = await Promise.all([
+    const [gemini, calcom, db] = await Promise.all([
       getTenantIntegrationSecret(id, 'gemini'),
-      getTenantIntegrationSecret(id, 'cartesia'),
       getTenantIntegrationSecret(id, 'calcom'),
       getTenantSupabase(id),
     ]);
     const config = company.receptionist_config ?? {};
-    const cartesiaConfig = nestedRecord(config.cartesia);
     const result = await runTenantIntegrationTests({
       tenantId: id,
       firmName: company.name,
       timeZone: company.timezone || 'America/New_York',
       receptionistConfig: config,
       geminiApiKey: gemini?.apiKey || process.env.GEMINI_API_KEY || '',
-      cartesiaApiKey: cartesia?.apiKey || process.env.CARTESIA_API_KEY || '',
-      cartesiaVoiceId: typeof cartesiaConfig.voice_id === 'string' ? cartesiaConfig.voice_id.trim() : '',
       calcomApiKey: calcom?.apiKey || process.env.CALCOM_API_KEY || '',
       includeBookingTest: input.includeBookingTest,
     }, { db });
