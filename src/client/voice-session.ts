@@ -8,6 +8,31 @@ export const VOICE_TOKEN_REFRESH_BEFORE_EXPIRY_MS = 30_000;
 export const VOICE_TOKEN_REFRESH_RETRY_MS = 30_000;
 export const MICROPHONE_RECOVERY_DELAYS_MS = [350, 800, 1_500] as const;
 
+export function buildBrowserOpeningGreeting(firmName: string, configuredGreeting?: string): string {
+  const firm = firmName.trim() || 'the law firm';
+  let greeting = typeof configuredGreeting === 'string' ? configuredGreeting.trim() : '';
+  if (!greeting || /^(greet warmly|greet the caller)/i.test(greeting)) {
+    greeting = `Thank you for calling ${firm}. How may I help you today?`;
+  }
+  greeting = greeting.replace(/\s+/g, ' ').trim();
+  const lowered = greeting.toLowerCase();
+  const hasRole = lowered.includes('intake assistant');
+  const hasDisclaimer = lowered.includes('not an attorney');
+  if (hasRole && hasDisclaimer) return greeting;
+
+  const identity = hasRole
+    ? "I'm not an attorney."
+    : hasDisclaimer
+      ? "I'm the firm's intake assistant."
+      : "I'm the firm's intake assistant, not an attorney.";
+  const boundary = greeting.match(/[.!?]\s+/);
+  if (boundary && typeof boundary.index === 'number') {
+    const sentenceEnd = boundary.index + 1;
+    return `${greeting.slice(0, sentenceEnd)} ${identity} ${greeting.slice(boundary.index + boundary[0].length).trimStart()}`;
+  }
+  return `${greeting} ${identity}`;
+}
+
 export function getVoiceTokenRefreshDelayMs(expiresAt: number, now = Date.now()): number {
   if (!Number.isFinite(expiresAt) || !Number.isFinite(now)) return VOICE_TOKEN_REFRESH_RETRY_MS;
   return Math.max(5_000, expiresAt - now - VOICE_TOKEN_REFRESH_BEFORE_EXPIRY_MS);
