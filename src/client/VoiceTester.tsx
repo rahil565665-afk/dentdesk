@@ -1723,6 +1723,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               type?: unknown;
               action?: unknown;
               message?: unknown;
+              text?: unknown;
               sequence?: unknown;
               messageCount?: unknown;
               callLogId?: unknown;
