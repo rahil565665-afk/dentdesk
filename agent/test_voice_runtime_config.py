@@ -68,6 +68,14 @@ class VoiceRuntimeConfigTests(unittest.TestCase):
         self.assertIn("Use varied, brief acknowledgements", prompt)
         self.assertIn("do not offer the same slot again", prompt.lower())
 
+    def test_gemini_clients_disable_hidden_sdk_retries(self):
+        from pathlib import Path
+
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        self.assertEqual(source.count('http_options={"retry_options": {"attempts": 1}}'), 2)
+        self.assertIn("RateLimitRetryGeminiTTSService", source)
+        self.assertIn("GEMINI_TTS_DEFAULT_COOLDOWN_SECONDS", Path(__file__).with_name("voice_tts.py").read_text(encoding="utf-8"))
+
     def test_timeout_retry_budget_is_explicit(self):
         self.assertEqual(VOICE_LLM_RETRY_TIMEOUT_SECONDS, 5.0)
         self.assertEqual(VOICE_LLM_STREAM_IDLE_TIMEOUT_SECONDS, 8.0)
