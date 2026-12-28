@@ -1017,6 +1017,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       utterance.lang = 'en-US';
       utterance.rate = 0.98;
       utterance.pitch = 1;
+      const availableBrowserVoices = window.speechSynthesis.getVoices();
+      const englishBrowserVoice = availableBrowserVoices.find((voice) => voice.localService && /^en[-_]/i.test(voice.lang))
+        ?? availableBrowserVoices.find((voice) => /^en[-_]/i.test(voice.lang));
+      if (englishBrowserVoice) utterance.voice = englishBrowserVoice;
       utterance.onstart = () => console.info('[CounselDesk voice startup]', {
         stage: 'browser-opening-greeting-started',
         elapsedMs: Math.round(performance.now() - browserGreetingRequestedAt),
