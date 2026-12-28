@@ -17,6 +17,7 @@ from voice_tts import (
     GeminiResponseSentenceBatcher,
     RateLimitRetryGeminiTTSService,
     is_retryable_gemini_tts_rate_limit,
+    prepare_gemini_tts_browser_fallback,
 )
 
 
@@ -26,6 +27,12 @@ class GeminiVoiceOutputTests(unittest.TestCase):
         self.assertTrue(is_retryable_gemini_tts_rate_limit("Too many requests"))
         self.assertFalse(is_retryable_gemini_tts_rate_limit("invalid voice name"))
         self.assertFalse(is_retryable_gemini_tts_rate_limit("connection reset"))
+
+    def test_browser_fallback_text_is_bounded_and_empty_text_is_rejected(self):
+        self.assertIsNone(prepare_gemini_tts_browser_fallback(None))
+        self.assertIsNone(prepare_gemini_tts_browser_fallback("   "))
+        self.assertEqual(prepare_gemini_tts_browser_fallback("  Hello caller.  "), "Hello caller.")
+        self.assertEqual(len(prepare_gemini_tts_browser_fallback("x" * 9_000) or ""), 8_000)
 
     def test_tts_retry_and_sentence_batch_windows_are_bounded(self):
         self.assertEqual(GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS, (0.35, 0.9))

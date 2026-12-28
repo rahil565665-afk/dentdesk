@@ -81,7 +81,12 @@ if __package__:
         update_browser_call_log,
         record_voice_diagnostics,
     )
-    from .voice_tts import GeminiResponseSentenceBatcher, RateLimitRetryGeminiTTSService, TextAggregationMode
+    from .voice_tts import (
+        GeminiResponseSentenceBatcher,
+        RateLimitRetryGeminiTTSService,
+        TextAggregationMode,
+        prepare_gemini_tts_browser_fallback,
+    )
 else:
     from calcom import CalComClient, CalComError
     from availability import get_open_consultation_slots
@@ -106,7 +111,12 @@ else:
         update_browser_call_log,
         record_voice_diagnostics,
     )
-    from voice_tts import GeminiResponseSentenceBatcher, RateLimitRetryGeminiTTSService, TextAggregationMode
+    from voice_tts import (
+        GeminiResponseSentenceBatcher,
+        RateLimitRetryGeminiTTSService,
+        TextAggregationMode,
+        prepare_gemini_tts_browser_fallback,
+    )
 
 DEFAULT_GEMINI_TEXT_MODEL = "gemini-3.5-flash-lite"
 LOW_LATENCY_GEMINI_MODELS = frozenset({"gemini-3.1-flash-lite", "gemini-3.5-flash-lite"})
@@ -2172,6 +2182,9 @@ RECOVERED SESSION SAFETY (highest priority):
     tts_sentence_batcher = GeminiResponseSentenceBatcher(batch_size=2)
 
     tts_logger = logging.getLogger("voice.tts")
+    # Keep only the in-flight text needed for a same-session browser fallback.
+    # This is memory-only: it is never written to diagnostics or application logs.
+    tts_fallback_state: dict[str, str | None] = {"text": None}
 
     @tts.event_handler("on_connected")
     async def on_gemini_tts_connected(_service: Any) -> None:
@@ -2213,6 +2226,9 @@ RECOVERED SESSION SAFETY (highest priority):
 
     @tts.event_handler("on_tts_request")
     async def on_gemini_tts_request(_service: Any, _context_id: str, text: str) -> None:
+        # Retain this request only in memory so the active browser can speak it
+        # locally if Gemini rejects the synthesis request. Never persist the text.
+        tts_fallback_state["text"] = prepare_gemini_tts_browser_fallback(text)
         # Character counts let us compare synthesis load without logging legal intake text.
         tts_logger.info(
             "Gemini TTS request started (session=%s chars=%d)",
@@ -2457,6 +2473,20 @@ RECOVERED SESSION SAFETY (highest priority):
         )
         # Preserve every event in server logs, but report at most one notice for
         # each speech direction so the browser does not flash repeated errors.
+        if speech_output_unavailable and not text_only:
+            # Each failed TTS request gets one fallback; duplicate ErrorFrames
+            # cannot replay it because the in-flight text is consumed atomically.
+            fallback_text = tts_fallback_state.pop("text", None)
+            if isinstance(fallback_text, str) and fallback_text.strip():
+                try:
+                    # This message is delivered only to the authenticated live
+                    # session. It is not included in persistent diagnostics.
+                    await rtvi.send_server_message({
+                        "type": "repair.tts.fallback",
+                        "text": fallback_text,
+                    })
+                except (RuntimeError, OSError):
+                    pass
         if not (speech_input_unavailable or speech_output_unavailable) or should_notify_speech or fatal:
             try:
                 await rtvi.send_server_message({

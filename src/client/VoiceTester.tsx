@@ -276,6 +276,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const speechOutputUnavailableRef = useRef(false);
   const pendingBrowserSpeechTextRef = useRef<string[]>([]);
   const browserSpeechFallbackNoticeRef = useRef(false);
+  const browserFallbackSpokenTextRef = useRef('');
   const pendingRef = useRef<Pending | null>(pending);
   const callLogIdRef = useRef<string | null>(null);
   const voicePhaseRef = useRef<VoiceStatus>('idle');
@@ -804,6 +805,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
 
   function cancelBrowserFallbackSpeech() {
     pendingBrowserSpeechTextRef.current = [];
+    browserFallbackSpokenTextRef.current = '';
     try {
       if (typeof window !== 'undefined' && window.speechSynthesis) window.speechSynthesis.cancel();
     } catch {
@@ -815,6 +817,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     if (textOnlyRef.current || !speechOutputUnavailableRef.current || texts.length === 0) return;
     const text = texts.map((item) => item.trim()).filter(Boolean).join(' ');
     if (!text) return;
+    // Track what has been handed to the browser so a later server fallback
+    // message cannot replay it, even when local speech playback is unavailable.
+    browserFallbackSpokenTextRef.current = (browserFallbackSpokenTextRef.current + ' ' + text).trim().slice(-16_000);
     try {
       if (typeof window === 'undefined' || !window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') {
         setError('Gemini speech is temporarily unavailable, and this browser does not provide local speech playback. The conversation remains available in the transcript.');
@@ -879,6 +884,27 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     speakBrowserFallbackSpeech([combined]);
   }
 
+  function handleServerTtsFallback(rawText: string) {
+    const text = rawText.trim().slice(0, 8_000);
+    if (!text || textOnlyRef.current) return;
+    speechOutputUnavailableRef.current = true;
+    const normalize = (value: string) => value.toLowerCase().split(/\s+/).filter(Boolean).join(' ');
+    const normalizedText = normalize(text);
+    const pendingText = pendingBrowserSpeechTextRef.current.join('').trim();
+    if (pendingText) {
+      // LLM-generated responses are already buffered client-side. Flush that
+      // full turn once; the server copy mainly covers direct TTSSpeakFrame
+      // messages such as the opening greeting, which never enters onBotLlmText.
+      flushBrowserFallbackSpeech();
+      const spoken = normalize(browserFallbackSpokenTextRef.current);
+      if (spoken.includes(normalizedText)) return;
+    }
+    const spoken = normalize(browserFallbackSpokenTextRef.current);
+    if (spoken.includes(normalizedText)) return;
+    appendBrowserFallbackTranscript(text);
+    speakBrowserFallbackSpeech([text]);
+  }
+
   function clearTurnResponseTimer() {
     if (turnResponseTimerRef.current !== null) window.clearTimeout(turnResponseTimerRef.current);
     turnResponseTimerRef.current = null;
@@ -922,6 +948,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     speechOutputUnavailableRef.current = false;
     pendingBrowserSpeechTextRef.current = [];
     browserSpeechFallbackNoticeRef.current = false;
+    browserFallbackSpokenTextRef.current = '';
     cancelBrowserFallbackSpeech();
     serverReadyRef.current = false;
     transportConnectedRef.current = false;
@@ -1696,6 +1723,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               type?: unknown;
               action?: unknown;
               message?: unknown;
+              text?: unknown;
               sequence?: unknown;
               messageCount?: unknown;
               callLogId?: unknown;
@@ -1801,6 +1829,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               } else {
                 setError("The voice runtime rejected the typed message (" + code + ").");
               }
+            }
+            if (message.type === 'repair.tts.fallback') {
+              const fallbackText = typeof message.text === 'string' ? message.text : '';
+              handleServerTtsFallback(fallbackText);
             }
             if (message.type === 'repair.runtime.diagnostic') {
               const code = typeof message.code === 'string' && /^[a-z0-9_]{1,64}$/i.test(message.code) ? message.code : 'voice_runtime_error';

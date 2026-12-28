@@ -26,6 +26,15 @@ from pipecat.utils.text.simple_text_aggregator import SimpleTextAggregator
 
 GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS = (0.35, 0.9)
 GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS = 0.06
+GEMINI_TTS_BROWSER_FALLBACK_MAX_CHARS = 8_000
+
+
+def prepare_gemini_tts_browser_fallback(text: Any) -> str | None:
+    """Return bounded, non-empty TTS text for the active browser fallback only."""
+    if not isinstance(text, str):
+        return None
+    prepared = text.strip()[:GEMINI_TTS_BROWSER_FALLBACK_MAX_CHARS].strip()
+    return prepared or None
 
 
 def is_retryable_gemini_tts_rate_limit(error: Any) -> bool:
@@ -255,6 +264,8 @@ class RateLimitRetryGeminiTTSService(GeminiTTSService):
 __all__ = [
     "GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS",
     "GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS",
+    "GEMINI_TTS_BROWSER_FALLBACK_MAX_CHARS",
+    "prepare_gemini_tts_browser_fallback",
     "GeminiResponseSentenceBatcher",
     "RateLimitRetryGeminiTTSService",
     "is_retryable_gemini_tts_rate_limit",
