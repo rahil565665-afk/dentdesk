@@ -1142,9 +1142,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               at: diagnosticAt,
             });
             if (diagnosticSessionId) {
-              const diagnosticProvider = failure.kind === 'model' ? 'gemini'
-                : failure.kind === 'speech' ? 'cartesia'
-                  : failure.kind === 'transport' ? 'transport' : 'unknown';
+              const diagnosticProvider = failure.kind === 'model' || failure.kind === 'speech' ? 'gemini'
+                : failure.kind === 'transport' ? 'transport' : 'unknown';
               const diagnosticEvent = {
                 sessionId: diagnosticSessionId,
                 at: diagnosticAt,
@@ -1210,7 +1209,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             // must not flash a blocking error banner while Gemini failover runs.
             if (!failure.fatal && failure.kind === 'speech') {
               console.warn('[CounselDesk voice fallback]', {
-                event: 'nonfatal-speech-provider-error-delegated-to-fallback',
+                event: 'nonfatal-gemini-speech-error-session-preserved',
                 sessionId: diagnosticSessionId ?? 'unavailable',
                 code: failure.code,
                 at: diagnosticAt,
@@ -1676,40 +1675,24 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               const code = typeof message.code === 'string' && /^[a-z0-9_]{1,64}$/i.test(message.code) ? message.code : 'voice_runtime_error';
               const stage = typeof message.stage === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(message.stage) ? message.stage : 'unknown_stage';
               const processor = typeof message.processor === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(message.processor) ? message.processor : null;
-              const recoverableByFallback = (
-                message.recoverableByFallback === true
-                && message.provider === 'cartesia'
-                && message.fatal !== true
-              );
-              recordClientDiagnostic(
+              const diagnosticProvider = message.provider === 'gemini'
+                ? 'gemini'
+                : message.provider === 'transport' ? 'transport' : 'unknown';
+              recordClientDiagnostic(code, message.fatal === true ? 'error' : 'warning', {
+                fatal: message.fatal === true,
+                provider: diagnosticProvider,
+              });
+              console.warn('[CounselDesk voice diagnostics]', {
+                event: 'server-runtime-error',
+                sessionId: voiceSessionIdRef.current ?? 'unavailable',
+                stage,
                 code,
-                recoverableByFallback ? 'warning' : message.fatal === true ? 'error' : 'warning',
-                {
-                  fatal: message.fatal === true,
-                  provider: recoverableByFallback ? 'cartesia' : 'unknown',
-                },
-              );
-              if (recoverableByFallback) {
-                console.warn('[CounselDesk voice diagnostics]', {
-                  event: 'primary-provider-error-handled-by-gemini-fallback',
-                  sessionId: voiceSessionIdRef.current ?? 'unavailable',
-                  stage,
-                  code,
-                  processor,
-                  at: new Date().toISOString(),
-                });
-              } else {
-                console.error('[CounselDesk voice diagnostics]', {
-                  event: 'server-runtime-error',
-                  sessionId: voiceSessionIdRef.current ?? 'unavailable',
-                  stage,
-                  code,
-                  fatal: message.fatal === true,
-                  processor,
-                  processorUsable: typeof message.processorUsable === 'boolean' ? message.processorUsable : null,
-                  at: new Date().toISOString(),
-                });
-              }
+                provider: diagnosticProvider,
+                fatal: message.fatal === true,
+                processor,
+                processorUsable: typeof message.processorUsable === 'boolean' ? message.processorUsable : null,
+                at: new Date().toISOString(),
+              });
               const processorUsable = message.processorUsable === false ? false
                 : typeof message.processorUsable === 'boolean' ? message.processorUsable : null;
               const speechInputUnavailable = (
@@ -1723,9 +1706,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 && message.fatal !== true
               );
               if (recoverableByFallback) {
-                // The failed Cartesia processor has a configured Gemini
-                // replacement. Preserve this WebSocket and all other live
-                // processors; only the backend service switcher changes.
+                // Gemini is the only voice provider; a speech error does not
+                // imply that the browser transport or conversation model failed.
                 setError('');
               } else if (speechInputUnavailable || speechOutputUnavailable) {
                 // STT/TTS provider failure is not a browser-transport failure.
