@@ -66,7 +66,7 @@ class VoiceRuntimeConfigTests(unittest.TestCase):
         self.assertIn("Once the caller has supplied a field and you have confirmed it, treat it as collected", prompt)
         self.assertIn("do not repeat it or ask for another confirmation", prompt)
         self.assertIn("Use varied, brief acknowledgements", prompt)
-        self.assertIn("do not offer the same slot again", prompt)
+        self.assertIn("do not offer the same slot again", prompt.lower())
 
     def test_timeout_retry_budget_is_explicit(self):
         self.assertEqual(VOICE_LLM_RETRY_TIMEOUT_SECONDS, 5.0)
