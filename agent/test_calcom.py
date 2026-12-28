@@ -240,6 +240,7 @@ class CalComAvailabilityTests(unittest.TestCase):
                         "slug": "matter_type",
                         "label": "Matter type",
                         "required": True,
+                        "hidden": False,
                         "type": "select",
                         "options": [{"value": "family", "label": "Family law"}],
                     },
@@ -247,6 +248,7 @@ class CalComAvailabilityTests(unittest.TestCase):
                         "slug": "optional_note",
                         "label": "Optional note",
                         "required": False,
+                        "hidden": True,
                         "type": "text",
                         "internalSecret": "must-not-escape",
                     },
@@ -266,6 +268,7 @@ class CalComAvailabilityTests(unittest.TestCase):
         self.assertTrue(fields[0]["required"])
         self.assertEqual(fields[0]["options"], [{"value": "family", "label": "Family law"}])
         self.assertNotIn("internalSecret", fields[1])
+        self.assertIs(fields[1]["hidden"], True)
 
     def test_find_existing_booking_uses_exact_attendee_event_and_time_filters(self):
         captured = {}
@@ -292,7 +295,9 @@ class CalComAvailabilityTests(unittest.TestCase):
         self.assertEqual(captured["version"], "2026-05-01")
         self.assertEqual(captured["params"]["attendeeEmail"], "client@example.com")
         self.assertEqual(captured["params"]["eventTypeId"], 123)
-        self.assertEqual(captured["params"]["limit"], 100)
+        self.assertEqual(captured["params"]["take"], 100)
+        self.assertEqual(captured["params"]["afterStart"], "2026-06-01T12:59:00Z")
+        self.assertEqual(captured["params"]["beforeEnd"], "2026-06-02T13:01:00Z")
         self.assertEqual(existing["uid"], "existing-booking-123")
 
     def test_find_existing_booking_ignores_cancelled_or_different_attendee_records(self):
