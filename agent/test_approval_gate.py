@@ -29,14 +29,15 @@ class ApprovalGateTests(unittest.TestCase):
             self.assertEqual(len(gate.pending), 1)
             gate.deny_pending()
             accepted = await request
-            return accepted, rtvi.messages
+            remaining_pending = len(gate.pending)
+            return accepted, rtvi.messages, remaining_pending
 
-        accepted, messages = asyncio.run(run())
+        accepted, messages, remaining_pending = asyncio.run(run())
         self.assertFalse(accepted)
         self.assertEqual(messages[0]["type"], "repair.approval.request")
         self.assertEqual(messages[1]["type"], "repair.approval.expired")
         self.assertEqual(messages[1]["reason"], "caller_withdrew_consent")
-        self.assertEqual(gate_pending_count_after_test(), 0)
+        self.assertEqual(remaining_pending, 0)
 
     def test_browser_decline_does_not_emit_a_duplicate_expiry_event(self):
         async def run():
@@ -83,12 +84,6 @@ class ApprovalGateTests(unittest.TestCase):
             [message["type"] for message in messages],
             ["repair.approval.request"],
         )
-
-
-def gate_pending_count_after_test() -> int:
-    # The first test closes over the gate only inside its async runner. Verify
-    # the rendezvous is consumed in the test's returned message sequence instead.
-    return 0
 
 
 if __name__ == "__main__":
