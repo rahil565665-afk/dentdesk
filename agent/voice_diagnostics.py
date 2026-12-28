@@ -7,6 +7,7 @@ import json
 import re
 import time
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 
@@ -33,7 +34,7 @@ def _parse_retry_delay(value: Any) -> int | None:
 
 def _provider_error_payload(error: Any) -> dict[str, Any] | None:
     """Parse only a structured Google API error envelope; never return its message."""
-    candidates: list[Any] = [error]
+    candidates: list[Any] = [error, getattr(error, "details", None)]
     response = getattr(error, "response", None)
     for candidate in (getattr(response, "text", None), getattr(response, "content", None)):
         if candidate:
@@ -93,6 +94,21 @@ def extract_google_quota_diagnostics(
 
     violations: list[dict[str, Any]] = []
     retry_after: int | None = None
+    response_headers = getattr(response, "headers", None) if response is not None else None
+    if response_headers is not None:
+        try:
+            header_value = response_headers.get("Retry-After") or response_headers.get("retry-after")
+        except (AttributeError, TypeError):
+            header_value = None
+        retry_after = _parse_retry_delay(header_value)
+        if retry_after is None and isinstance(header_value, str):
+            try:
+                retry_date = parsedate_to_datetime(header_value)
+                if retry_date.tzinfo is None:
+                    retry_date = retry_date.replace(tzinfo=timezone.utc)
+                retry_after = max(0, min(int((retry_date - datetime.now(timezone.utc)).total_seconds()), 86_400))
+            except (TypeError, ValueError, OverflowError):
+                pass
     for detail in details:
         if not isinstance(detail, dict):
             continue
@@ -130,15 +146,26 @@ def extract_google_quota_diagnostics(
     quota_text = " ".join(
         item for item in (quota_metric or "", quota_id or "", raw_text[:2_000]) if item
     ).casefold()
-    if any(term in quota_text for term in ("tokens_per_minute", "token_per_minute", "tpm", "input_tokens", "output_tokens")):
+    quota_compact = re.sub(r"[^a-z0-9]+", "", quota_text)
+    if any(term in quota_text for term in ("tokens_per_minute", "token_per_minute", "tpm", "input_tokens", "output_tokens")) or any(
+        term in quota_compact for term in ("tokensperminute", "inputtokensperminute", "outputtokensperminute")
+    ):
         quota_dimension = "tokens_per_minute"
-    elif any(term in quota_text for term in ("requests_per_day", "request_per_day", "per_day", "rpd", "daily quota", "daily limit")):
+    elif any(term in quota_text for term in ("requests_per_day", "request_per_day", "per_day", "rpd", "daily quota", "daily limit")) or any(
+        term in quota_compact for term in ("requestsperday", "requestperday", "perday")
+    ):
         quota_dimension = "requests_per_day"
-    elif any(term in quota_text for term in ("requests_per_minute", "request_per_minute", "per_minute", "rpm")):
+    elif any(term in quota_text for term in ("requests_per_minute", "request_per_minute", "per_minute", "rpm")) or any(
+        term in quota_compact for term in ("requestsperminute", "requestperminute", "perminute")
+    ):
         quota_dimension = "requests_per_minute"
-    elif any(term in quota_text for term in ("concurrent", "parallel_sessions", "session_limit")):
+    elif any(term in quota_text for term in ("concurrent", "parallel_sessions", "session_limit")) or any(
+        term in quota_compact for term in ("concurrentsessions", "maxconcurrent")
+    ):
         quota_dimension = "concurrent_sessions"
-    elif any(term in quota_text for term in ("spend", "billing", "cost_limit", "per_10_min", "10-minute")):
+    elif any(term in quota_text for term in ("spend", "billing", "cost_limit", "per_10_min", "10-minute")) or any(
+        term in quota_compact for term in ("spendlimit", "costlimit", "per10min", "10minute")
+    ):
         quota_dimension = "spend_window"
     elif http_status == 429 or "resource_exhausted" in raw_text.casefold():
         quota_dimension = "unknown"
