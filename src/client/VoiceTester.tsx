@@ -2151,7 +2151,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 return next;
               });
               approvalInFlightRef.current = false;
-              appendTranscript({ role: 'system', text: 'The consultation approval request expired. No calendar change was made.' });
+              appendTranscript({
+                role: 'system',
+                text: message.reason === 'caller_withdrew_consent'
+                  ? 'The caller withdrew consent. The approval was cancelled and no calendar change was made.'
+                  : 'The consultation approval request expired. No calendar change was made.',
+              });
             }
             if (message.type === 'repair.booking.result') {
               approvalInFlightRef.current = false;
