@@ -122,9 +122,22 @@ async def _bridge_request(method: str, path: str, payload: dict[str, Any] | None
     headers = _bridge_headers(tenant_id, signing_secret, tenant_cookie)
     if payload is not None:
         headers["Content-Type"] = "application/json"
+    safe_operation = {
+        "/api/agent/clinic-config": "clinic_config",
+        "/api/agent/call-logs": "call_log_create",
+        "/api/agent/voice-diagnostics": "voice_diagnostics",
+    }.get(path, "other")
+    request_started = time.perf_counter()
     try:
         client = _get_bridge_http_client()
         response = await client.request(method, f"{origin}{path}", headers=headers, json=payload)
+        logging.getLogger("voice.bridge").info(
+            "Tenant bridge request completed (operation=%s method=%s status=%d elapsed_ms=%d)",
+            safe_operation,
+            method,
+            response.status_code,
+            round((time.perf_counter() - request_started) * 1000),
+        )
     except httpx.RequestError:
         raise TenantConfigError("The dashboard data bridge could not be reached") from None
     if response.status_code < 200 or response.status_code >= 300:
