@@ -909,6 +909,24 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         )
         asyncio.run(observer.on_push_frame(pushed))
 
+    def test_tenant_voice_config_can_be_prewarmed_with_a_signed_session_token(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        endpoint = source.split("async def warm_voice_config", 1)[1].split("@APP.websocket", 1)[0]
+        self.assertIn('@APP.post("/api/voice")', source)
+        self.assertIn('request.headers.get("origin"', endpoint)
+        self.assertIn('request.headers.get("x-tenant-id"', endpoint)
+        self.assertIn('_voice_claims_from_token(token_match.group(1), tenant_id)', endpoint)
+        self.assertIn('set_bridge_context(', endpoint)
+        self.assertIn('await load_company_config(tenant_id)', endpoint)
+
+    def test_voice_startup_creates_call_log_without_waiting_before_websocket_ready(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        endpoint = source.split("async def websocket_endpoint", 1)[1].split("if __name__ == \"__main__\"", 1)[0]
+        self.assertIn('asyncio.create_task(insert_browser_call_log(tenant_id))', endpoint)
+        self.assertIn('call_log_state["call_log_task"] = call_log_task', endpoint)
+        self.assertIn('publish_call_log_after_ready', source)
+        self.assertIn('resolved_call_log_id = await asyncio.wait_for(', endpoint)
+
     def test_booking_tool_accepts_e164_callback_and_passes_verified_slot_to_calcom(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
         booking = source.split("async def create_booking(params: FunctionCallParams)", 1)[1].split(
