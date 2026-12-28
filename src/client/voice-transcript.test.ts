@@ -94,8 +94,9 @@ test('existing and new receptionist voice sessions use direct Gemini STT and TTS
 
 test('Gemini caller turns wait for the final transcript rather than interim drafts', () => {
   const server = readFileSync(new URL('../../agent/main.py', import.meta.url), 'utf8');
+  assert.match(server, /VADUserTurnStartStrategy\(\)/);
   assert.match(server, /TranscriptionUserTurnStartStrategy\(use_interim=False\)/);
-  assert.match(server, /UserTurnStrategies\(start=\[TranscriptionUserTurnStartStrategy\(use_interim=False\)\]\)/);
+  assert.match(server, /UserTurnStrategies\(start=\[[\s\S]*?VADUserTurnStartStrategy\(\),[\s\S]*?TranscriptionUserTurnStartStrategy\(use_interim=False\)/);
   assert.doesNotMatch(server, /ExternalUserTurnStrategies/);
 });
 
