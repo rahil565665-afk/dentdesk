@@ -1,8 +1,27 @@
 import assert from 'node:assert/strict';
 import { createTransportReadyMessageQueue } from './voice-session.js';
 import { test } from 'node:test';
+
+test('browser opening greeting matches the server wording and role disclaimer rules', () => {
+  assert.equal(
+    buildBrowserOpeningGreeting(
+      'Northstar Legal Group',
+      'Thank you for calling Northstar Legal Group. Are you calling about a new legal matter or an existing matter?',
+    ),
+    "Thank you for calling Northstar Legal Group. I'm the firm's intake assistant, not an attorney. Are you calling about a new legal matter or an existing matter?",
+  );
+  assert.equal(
+    buildBrowserOpeningGreeting('Northstar Legal Group', ''),
+    "Thank you for calling Northstar Legal Group. I'm the firm's intake assistant, not an attorney. How may I help you today?",
+  );
+  assert.equal(
+    buildBrowserOpeningGreeting('Northstar Legal Group', "I'm the firm's intake assistant. How can I help?"),
+    "I'm the firm's intake assistant. I'm not an attorney. How can I help?",
+  );
+});
 import {
   buildVoiceResumeMessages,
+  buildBrowserOpeningGreeting,
   getMicrophoneRecoveryDelayMs,
   chooseMicrophoneDeviceId,
   getVoiceTokenRefreshDelayMs,
