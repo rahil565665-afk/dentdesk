@@ -105,6 +105,7 @@ test('maps Gemini TTS throttling to a recoverable speech error without exposing 
   assert.equal(result.fatal, false);
   assert.equal(result.kind, 'speech');
   assert.equal(result.code, 'provider_rate_limit');
+  assert.equal(result.speechDirection, 'output');
   assert.match(result.message, /local browser speech/i);
   assert.doesNotMatch(result.message, /private response/);
 });
