@@ -1009,6 +1009,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     }
     startingRef.current = true;
     if (browserGreetingEnabled && browserGreetingText) {
+      const browserGreetingRequestedAt = performance.now();
       const greetingRow: Transcript = { role: 'assistant', text: browserGreetingText };
       setTranscript([greetingRow]);
       conversationRef.current = [greetingRow];
@@ -1018,6 +1019,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       utterance.pitch = 1;
       utterance.onstart = () => console.info('[CounselDesk voice startup]', {
         stage: 'browser-opening-greeting-started',
+        elapsedMs: Math.round(performance.now() - browserGreetingRequestedAt),
         at: new Date().toISOString(),
       });
       utterance.onend = () => console.info('[CounselDesk voice startup]', {
