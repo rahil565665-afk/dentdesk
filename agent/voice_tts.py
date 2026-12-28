@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncGenerator
 from typing import Any
 
@@ -17,7 +18,7 @@ from pipecat.frames.frames import (
     TTSAudioRawFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
-from pipecat.services.google.tts import GeminiTTSService, traced_tts
+from pipecat.services.google.tts import GeminiTTSService
 from pipecat.services.tts_service import TextAggregationMode
 from pipecat.utils.text.simple_text_aggregator import SimpleTextAggregator
 
@@ -147,7 +148,6 @@ class GeminiResponseSentenceBatcher(FrameProcessor):
 class RateLimitRetryGeminiTTSService(GeminiTTSService):
     """Retry short Gemini TTS throttles before surfacing an error to the browser."""
 
-    @traced_tts
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame, None]:
         delays = GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS
         for attempt in range(len(delays) + 1):
@@ -170,8 +170,7 @@ class RateLimitRetryGeminiTTSService(GeminiTTSService):
                 yield retry_error
                 return
 
-            logging = __import__("logging").getLogger("voice.tts")
-            logging.warning(
+            logging.getLogger("voice.tts").warning(
                 "Gemini TTS rate limit; retrying before declaring speech unavailable (attempt=%d/%d)",
                 attempt + 1,
                 len(delays),
