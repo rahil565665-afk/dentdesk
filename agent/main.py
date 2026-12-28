@@ -2825,8 +2825,16 @@ RECOVERED SESSION SAFETY (highest priority):
     @user_aggregator.event_handler("on_user_turn_started")
     async def on_user_turn_started(_aggregator: Any, _strategy: Any) -> None:
         # Gemini Live commits the authoritative caller transcript through
-        # on_user_turn_message_added. Do not double-count start-frame events.
+        # on_user_turn_message_added. Do not double-count start-frame events,
+        # but log local VAD activity so signal reception can be distinguished
+        # from successful transcript commitment in production diagnostics.
         if use_live_voice:
+            turn_logger.info(
+                "Gemini Live caller speech detected by local VAD (session=%s strategy=%s; %s)",
+                session_id,
+                type(_strategy).__name__,
+                audio_ingress_metrics.snapshot(),
+            )
             return
         turn_diagnostics["turn"] += 1
         turn_diagnostics["inferences"] = 0
