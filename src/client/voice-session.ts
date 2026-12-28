@@ -126,7 +126,10 @@ export function buildVoiceResumeMessages(
 }
 
 /** Convert provider errors to safe, actionable text without exposing raw payloads. */
-export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
+export function getVoiceErrorDetails(
+  value: unknown,
+  knownSpeechDirection?: 'input' | 'output',
+): VoiceErrorDetails {
   const message = value && typeof value === 'object' ? value as Record<string, unknown> : {};
   const data = message.data && typeof message.data === 'object'
     ? message.data as Record<string, unknown>
@@ -141,14 +144,17 @@ export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
   const processorHint = [data.processor, data.processorName, data.source, message.processor]
     .filter((item): item is string => typeof item === 'string')
     .join(' ');
-  const normalized = `${rawError} ${processorHint}`.toLowerCase();
+  const providerHint = [data.provider, data.providerName, message.provider]
+    .filter((item): item is string => typeof item === 'string')
+    .join(' ');
+  const normalized = `${rawError} ${processorHint} ${providerHint}`.toLowerCase();
   const retryable = /websocket|transport|network|econnreset|econnaborted|socket hang up|connection (?:closed|lost|reset|failed)|failed to connect/.test(normalized);
-  const speechDirection: VoiceErrorDetails['speechDirection'] = /gemini.*ttsservice|text.to.speech|synthesis/.test(normalized)
+  const speechDirection: VoiceErrorDetails['speechDirection'] = /gemini.*ttsservice|\btts\b|ttsservice|text.to.speech|speech.output|synthesis/.test(normalized)
     ? 'output'
-    : /gemini.*sttservice|speech.recognition|speech.to.text|transcription/.test(normalized)
+    : /gemini.*sttservice|\bstt\b|sttservice|speech.recognition|speech.to.text|transcription/.test(normalized)
       ? 'input'
-      : null;
-  const kind: VoiceErrorKind = /cartesia|text.to.speech|tts|speech output|speech recognition|gemini.*(?:stt|tts)|(?:stt|tts).*gemini/.test(normalized)
+      : knownSpeechDirection ?? null;
+  const kind: VoiceErrorKind = speechDirection !== null || /cartesia|text.to.speech|tts|speech output|speech recognition|gemini.*(?:stt|tts)|(?:stt|tts).*gemini/.test(normalized)
     ? 'speech'
     : /llm completion timeout|gemini|google.*(model|llm|generation)|model.*(timeout|unavailable)/.test(normalized)
       ? 'model'
@@ -162,7 +168,7 @@ export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
     description = speechDirection === 'input'
       ? 'Gemini speech recognition is temporarily unavailable. The live call remains connected, but microphone input may not be transcribed until recognition recovers.'
       : speechDirection === 'output'
-        ? 'Gemini speech output is temporarily unavailable. The live call remains connected; local browser speech may be used while Gemini recovers.'
+        ? 'Gemini speech output is temporarily unavailable. The live call remains connected; local browser speech is being used while Gemini recovers.'
         : 'The speech provider reported a temporary problem. The live call remains connected; check the speech input and output status.';
   } else if (kind === 'timeout') {
     description = 'The assistant took too long to respond. The live call is still open; please wait or try again.';
@@ -170,14 +176,19 @@ export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
     description = 'A voice service reported a temporary network issue. The active browser call is being kept open; it will reconnect automatically if the WebSocket actually drops.';
   }
   const fatal = data.fatal === true;
+  const hasGeminiProvider = /gemini|google.*(model|llm|generation)/.test(normalized) || knownSpeechDirection !== undefined;
   const code = /llm completion timeout/.test(normalized) ? 'llm_completion_timeout'
     : /unauthorized|forbidden|authentication|api key|credential/.test(normalized) ? 'provider_auth_error'
       : /rate.?limit|too many requests|429|resource.?exhausted|quota exceeded/.test(normalized) ? 'provider_rate_limit'
-        : /gemini|google.*(model|llm|generation)/.test(normalized) ? 'gemini_provider_error'
-          : /cartesia|text.to.speech|tts|speech output/.test(normalized) ? 'cartesia_provider_error'
-            : /websocket|network|transport|econnreset|econnaborted|socket hang up/.test(normalized) ? 'transport_error'
-              : /timeout|timed out|deadline exceeded/.test(normalized) ? 'provider_timeout'
-                : fatal ? 'fatal_runtime_error' : 'voice_service_error';
+        : hasGeminiProvider
+          ? speechDirection === 'output' ? 'gemini_tts_provider_error'
+            : speechDirection === 'input' ? 'gemini_stt_provider_error' : 'gemini_provider_error'
+          : /cartesia/.test(normalized) ? 'cartesia_provider_error'
+            : speechDirection === 'output' ? 'speech_output_provider_error'
+              : speechDirection === 'input' ? 'speech_input_provider_error'
+                : /websocket|network|transport|econnreset|econnaborted|socket hang up/.test(normalized) ? 'transport_error'
+                  : /timeout|timed out|deadline exceeded/.test(normalized) ? 'provider_timeout'
+                    : fatal ? 'fatal_runtime_error' : 'voice_service_error';
   if (fatal) description = 'The voice runtime reported a fatal session error. This test call cannot continue; start a new call after checking the firm’s voice connections.';
   return { message: description, fatal, retryable, kind, speechDirection, code };
 }
