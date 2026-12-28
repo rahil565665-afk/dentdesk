@@ -348,7 +348,7 @@ async function runGeminiTtsCheck(
           contents: [{ role: 'user', parts: [{ text: 'CounselDesk integration check. Please say this sentence exactly.' }] }],
           generationConfig: {
             responseModalities: ['AUDIO'],
-            speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: safeString(process.env.GEMINI_TTS_VOICE) || 'Kore' } } },
+            speechConfig: { voiceConfig: { voice: safeString(process.env.GEMINI_TTS_VOICE) || 'Kore' } },
           },
         }),
       },
@@ -406,7 +406,8 @@ async function runGeminiSttCheck(
     let finished = false;
     let connected = false;
     let offset = 0;
-    let transcript = '';
+    let finalTranscript = '';
+    let silenceChunksRemaining = 15;
     let pumpTimer: ReturnType<typeof setTimeout> | null = null;
     const chunkBytes = 2_560;
     const timeout = setTimeout(() => finish('failed',
@@ -433,20 +434,22 @@ async function runGeminiSttCheck(
           pumpTimer = setTimeout(pump, 80);
           return;
         }
-        // Silence tail allows VAD to finalize the synthetic utterance.
-        socket.send(JSON.stringify({ realtimeInput: { audio: {
-          mimeType: 'audio/pcm;rate=16000',
-          data: Buffer.alloc(chunkBytes * 15).toString('base64'),
-        } } }));
+        // Mirror the live browser's 80 ms PCM cadence during the silence tail.
+        // One oversized silence frame can be rejected or endpointed differently
+        // from real microphone audio, making this diagnostic misleading.
+        if (silenceChunksRemaining > 0) {
+          socket.send(JSON.stringify({ realtimeInput: { audio: {
+            mimeType: 'audio/pcm;rate=16000',
+            data: Buffer.alloc(chunkBytes).toString('base64'),
+          } } }));
+          silenceChunksRemaining -= 1;
+          pumpTimer = setTimeout(pump, 80);
+          return;
+        }
         socket.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
         pumpTimer = setTimeout(() => {
-          if (transcript.trim()) {
-            finish('passed', 'Gemini Live received audio and returned a speech transcript.',
-              { transcriptChars: transcript.trim().length, model });
-          } else {
-            finish('failed', 'Gemini Live accepted audio but returned no speech transcript.');
-          }
-        }, 3_000);
+          finish('failed', 'Gemini Live accepted audio but did not return a final speech transcript.');
+        }, 4_000);
       } catch {
         finish('failed', 'Gemini Live could not accept the synthetic audio stream.');
       }
@@ -477,12 +480,10 @@ async function runGeminiSttCheck(
         }
         const content = record(message.serverContent);
         const finalText = safeString(record(content.inputTranscription).text);
-        const interimText = safeString(record(content.interimInputTranscription).text);
-        if (finalText) transcript = (transcript + ' ' + finalText).trim();
-        else if (interimText && !transcript) transcript = interimText;
-        if (content.turnComplete && transcript.trim()) {
-          finish('passed', 'Gemini Live received audio and returned a speech transcript.',
-            { transcriptChars: transcript.trim().length, model });
+        if (finalText) finalTranscript = (finalTranscript + ' ' + finalText).trim();
+        if (content.turnComplete && finalTranscript.trim()) {
+          finish('passed', 'Gemini Live received audio and returned a final speech transcript.',
+            { transcriptChars: finalTranscript.trim().length, model });
           return;
         }
         if (message.error) finish('failed',
@@ -490,7 +491,7 @@ async function runGeminiSttCheck(
       });
       socket.on('error', () => finish('failed', 'Gemini Live speech recognition WebSocket connection failed.'));
       socket.on('close', () => {
-        if (!finished) finish('failed', transcript
+        if (!finished) finish('failed', finalTranscript
           ? 'Gemini Live closed before completing the final transcript.'
           : 'Gemini Live closed before returning a speech transcript.');
       });
