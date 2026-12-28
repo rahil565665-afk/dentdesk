@@ -987,6 +987,27 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       callLogIdRef.current = null;
       recoveryAttemptsRef.current = 0;
     }
+    setPending(null);
+    pendingRef.current = null;
+    voicePhaseRef.current = 'connecting';
+    setStatus('connecting');
+    botSpeakingRef.current = false;
+    callerInterruptingRef.current = false;
+    userDraftRef.current = false;
+    lastUserEventRef.current = null;
+    outputSegmentRef.current = null;
+    assistantOutputSeenRef.current.clear();
+    microphoneStartRequestedRef.current = false;
+    microphoneReadyRef.current = false;
+    setMicrophoneIssue('');
+    if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
+    endCallTimerRef.current = null;
+    if (!tenant.agentUrl?.trim()) {
+      setError('The shared Vercel voice runtime URL is missing for this firm. Reload the firm workspace and try again.');
+      setStatus('error');
+      return;
+    }
+    startingRef.current = true;
     if (browserGreetingEnabled && browserGreetingText) {
       const greetingRow: Transcript = { role: 'assistant', text: browserGreetingText };
       setTranscript([greetingRow]);
@@ -1018,27 +1039,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         requestBrowserGreetingFallback();
       }
     }
-    setPending(null);
-    pendingRef.current = null;
-    voicePhaseRef.current = 'connecting';
-    setStatus('connecting');
-    botSpeakingRef.current = false;
-    callerInterruptingRef.current = false;
-    userDraftRef.current = false;
-    lastUserEventRef.current = null;
-    outputSegmentRef.current = null;
-    assistantOutputSeenRef.current.clear();
-    microphoneStartRequestedRef.current = false;
-    microphoneReadyRef.current = false;
-    setMicrophoneIssue('');
-    if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
-    endCallTimerRef.current = null;
-    if (!tenant.agentUrl?.trim()) {
-      setError('The shared Vercel voice runtime URL is missing for this firm. Reload the firm workspace and try again.');
-      setStatus('error');
-      return;
-    }
-    startingRef.current = true;
     const runController = new AbortController();
     let microphoneRecoveryAttempts = 0;
     let microphoneRecoveryTimer: number | null = null;
