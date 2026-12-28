@@ -25,36 +25,94 @@ class CalComClient:
 
     @staticmethod
     def _safe_validation_fields(payload: Any) -> list[str]:
-        """Extract only known field paths from a Cal.com 400 body; never expose values/messages."""
+        """Extract allow-listed Cal.com field paths from arbitrarily nested errors."""
         allowed = {
             "attendee", "name", "email", "phoneNumber", "timeZone", "start",
             "eventTypeId", "eventTypeSlug", "username", "teamSlug",
-            "lengthInMinutes", "bookingFieldsResponses", "responses",
+            "lengthInMinutes", "bookingFieldsResponses", "responses", "location",
+            "attendeePhoneNumber", "slug", "title", "guests", "metadata",
         }
         found: set[str] = set()
 
-        def visit(value: Any) -> None:
+        def visit(value: Any, depth: int = 0) -> None:
+            if depth > 12:
+                return
             if isinstance(value, list):
-                for item in value:
-                    visit(item)
+                for item in value[:100]:
+                    visit(item, depth + 1)
                 return
             if not isinstance(value, dict):
                 return
-            for key in ("path", "field", "property"):
+
+            for key in ("path", "field", "fieldPath", "fieldName", "property", "propertyName"):
                 raw = value.get(key)
-                parts = raw if isinstance(raw, list) else raw.split(".") if isinstance(raw, str) else []
+                if isinstance(raw, list):
+                    parts = raw
+                elif isinstance(raw, str):
+                    parts = raw.replace("[", ".").replace("]", "").split(".")
+                else:
+                    parts = []
                 safe_parts = [
                     str(part) for part in parts
                     if isinstance(part, str) and str(part) in allowed
                 ]
                 if safe_parts:
                     found.add(".".join(safe_parts))
-            for key in ("issues", "errors", "details", "validationErrors"):
-                if key in value:
-                    visit(value[key])
+
+            # Recurse through nested provider errors without inspecting or logging
+            # scalar values such as the attendee's name, email, or phone.
+            for child in value.values():
+                if isinstance(child, (dict, list)):
+                    visit(child, depth + 1)
 
         visit(payload)
         return sorted(found)[:8]
+
+    @staticmethod
+    def _safe_booking_fields(payload: Any) -> list[dict[str, Any]]:
+        """Return only the minimal question schema needed by the voice agent."""
+        if not isinstance(payload, dict):
+            return []
+        raw_fields = payload.get("bookingFields")
+        if not isinstance(raw_fields, list):
+            return []
+
+        result: list[dict[str, Any]] = []
+        for raw in raw_fields[:40]:
+            if not isinstance(raw, dict):
+                continue
+            slug = raw.get("slug")
+            label = raw.get("label")
+            if not isinstance(slug, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", slug):
+                continue
+            if not isinstance(label, str) or not label.strip():
+                label = slug.replace("_", " ").replace("-", " ").strip().title()
+            field_type = raw.get("type") or raw.get("field") or raw.get("variant")
+            item: dict[str, Any] = {
+                "slug": slug,
+                "label": label.strip()[:160],
+                "required": raw.get("required") is True or raw.get("isRequired") is True,
+            }
+            if isinstance(field_type, str):
+                item["type"] = field_type[:80]
+            options = raw.get("options")
+            if isinstance(options, list):
+                safe_options = []
+                for option in options[:30]:
+                    if isinstance(option, str):
+                        safe_options.append(option[:120])
+                    elif isinstance(option, dict):
+                        value = option.get("value")
+                        option_label = option.get("label")
+                        if isinstance(value, (str, int, float, bool)):
+                            safe_options.append({
+                                "value": value,
+                                "label": str(option_label or value)[:120],
+                            })
+                if safe_options:
+                    item["options"] = safe_options
+            result.append(item)
+        return result
 
     def __init__(
         self,
@@ -184,20 +242,22 @@ class CalComClient:
                 except ValueError:
                     error_payload = None
                 fields = self._safe_validation_fields(error_payload)
+                top_level_keys = sorted(str(key) for key in error_payload.keys())[:12] if isinstance(error_payload, dict) else []
                 logger.warning(
-                    "Cal.com request validation rejected (operation=%s fields=%s elapsed_ms=%d)",
+                    "Cal.com request validation rejected (operation=%s fields=%s response_keys=%s elapsed_ms=%d)",
                     operation,
                     ",".join(fields) if fields else "unavailable",
+                    ",".join(top_level_keys) if top_level_keys else "unavailable",
                     elapsed_ms,
                 )
                 message = (
-                    "Cal.com requires additional or corrected booking fields: "
+                    "Cal.com requires these additional or corrected booking fields: "
                     + ", ".join(fields)
-                    + ". Nothing was booked. Collect the missing details and try again."
+                    + ". Nothing was booked. Collect the missing details, then confirm the appointment again."
                     if fields and operation == "calendar_request"
-                    else "Cal.com rejected the request parameters. Recheck the event type and requested date range."
+                    else "Cal.com rejected the availability request. Recheck the event type configuration."
                     if operation == "availability"
-                    else "Cal.com rejected the booking details. Check required event-type fields and try again."
+                    else "Cal.com rejected the booking details. Nothing was booked. Do not retry the same details; ask the caller to review them or offer a staff callback."
                 )
                 raise CalComError(message, code="calendar_validation_error")
             logger.warning(
@@ -297,6 +357,22 @@ class CalComClient:
         # Return only Cal.com's availability data; never return request credentials/config.
         return payload["data"]
 
+    async def get_booking_fields(self) -> list[dict[str, Any]]:
+        """Read the configured event type's booking questions before requesting approval."""
+        if self._event_type_id is None:
+            # Slug-only selectors can still book default fields. We avoid guessing
+            # at a user/team lookup when Cal.com hasn't supplied an event type ID.
+            return []
+        payload = await self._request(
+            "GET",
+            f"/event-types/{self._event_type_id}",
+            version="2026-06-12",
+        )
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            raise CalComError("Cal.com did not return the configured consultation event type", code="calendar_event_type_unavailable")
+        return self._safe_booking_fields(data)
+
     def _booking_body_event(self) -> dict[str, Any]:
         if self._event_type_id is not None:
             return {"eventTypeId": self._event_type_id}
@@ -314,6 +390,8 @@ class CalComClient:
         time_zone: str,
         length_in_minutes: int | None = None,
         phone_number: str | None = None,
+        booking_fields_responses: dict[str, Any] | None = None,
+        request_fingerprint: str | None = None,
     ) -> dict[str, Any]:
         if phone_number is not None and not re.fullmatch(r"\+[1-9]\d{7,14}", phone_number.strip()):
             raise CalComError("Callback number must include a valid international country code", code="calendar_attendee_phone_invalid")
@@ -327,11 +405,32 @@ class CalComClient:
         attendee = {"name": name, "email": email, "timeZone": time_zone, "language": "en"}
         if phone_number:
             attendee["phoneNumber"] = phone_number.strip()
+        safe_responses: dict[str, Any] = {}
+        if booking_fields_responses is not None:
+            if not isinstance(booking_fields_responses, dict) or len(booking_fields_responses) > 40:
+                raise CalComError("The consultation booking answers are invalid", code="calendar_booking_fields_invalid")
+            for slug, value in booking_fields_responses.items():
+                if not isinstance(slug, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", slug):
+                    raise CalComError("A consultation booking field identifier is invalid", code="calendar_booking_fields_invalid")
+                if isinstance(value, str):
+                    safe_value: Any = value.strip()[:2_000]
+                elif isinstance(value, bool) or isinstance(value, (int, float)):
+                    safe_value = value
+                elif isinstance(value, list) and len(value) <= 30 and all(isinstance(item, str) for item in value):
+                    safe_value = [item[:120] for item in value]
+                else:
+                    raise CalComError("A consultation booking answer has an unsupported format", code="calendar_booking_fields_invalid")
+                if isinstance(safe_value, str) and not safe_value:
+                    raise CalComError("A required consultation booking answer is blank", code="calendar_booking_fields_invalid")
+                safe_responses[slug] = safe_value
+
         body = {
             **self._booking_body_event(),
             "start": start.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
             "attendee": attendee,
             **({"lengthInMinutes": length_in_minutes} if length_in_minutes is not None else {}),
+            **({"bookingFieldsResponses": safe_responses} if safe_responses else {}),
+            **({"metadata": {"counseldeskRequestFingerprint": request_fingerprint[:64]}} if isinstance(request_fingerprint, str) and request_fingerprint else {}),
         }
         payload = await self._request("POST", "/bookings", version="2026-02-25", json_body=body)
         return self._booking_summary(payload["data"])
