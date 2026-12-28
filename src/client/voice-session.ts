@@ -154,7 +154,7 @@ export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
   const fatal = data.fatal === true;
   const code = /llm completion timeout/.test(normalized) ? 'llm_completion_timeout'
     : /unauthorized|forbidden|authentication|api key|credential/.test(normalized) ? 'provider_auth_error'
-      : /rate.?limit|too many requests/.test(normalized) ? 'provider_rate_limit'
+      : /rate.?limit|too many requests|\\b429\\b|resource.?exhausted|quota exceeded/.test(normalized) ? 'provider_rate_limit'
         : /gemini|google.*(model|llm|generation)/.test(normalized) ? 'gemini_provider_error'
           : /cartesia|text.to.speech|tts|speech output/.test(normalized) ? 'cartesia_provider_error'
             : /websocket|network|transport|econnreset|econnaborted|socket hang up/.test(normalized) ? 'transport_error'
