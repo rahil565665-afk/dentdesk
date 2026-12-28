@@ -534,7 +534,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       // that worker while the user is still on the voice screen. The next
       // WebSocket handshake can reuse the 5-second tenant-scoped cache.
       const configStartedAt = performance.now();
-      return fetch('/api/voice', {
+      void fetch('/api/voice', {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
@@ -551,14 +551,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           at: new Date().toISOString(),
         });
         if (!response.ok) throw new Error('Tenant voice prewarm failed.');
+      }).catch((cause: unknown) => {
+        if (!configWarmupController.signal.aborted) {
+          const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
+          console.warn('[CounselDesk voice startup]', { stage: 'tenant-config-prewarm-failed', errorName });
+        }
       });
-    }).catch((cause: unknown) => {
-      if (!configWarmupController.signal.aborted) {
-        const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
-        console.warn('[CounselDesk voice startup]', { stage: 'tenant-config-prewarm-failed', errorName });
-      }
-      scheduleRefresh(VOICE_TOKEN_REFRESH_RETRY_MS);
-    });
+    }).catch(() => scheduleRefresh(VOICE_TOKEN_REFRESH_RETRY_MS));
 
     return () => {
       cancelled = true;
