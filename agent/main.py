@@ -87,7 +87,6 @@ else:
         VoiceDiagnosticJournal,
         classify_voice_provider_error,
         classify_voice_processor_kind,
-        is_cartesia_error_recoverable_by_fallback,
         should_recover_gemini_llm_error,
     )
     from supabase_config import (
