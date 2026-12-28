@@ -486,6 +486,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   useEffect(() => {
     const healthController = new AbortController();
     const tokenController = new AbortController();
+    const configWarmupController = new AbortController();
     let cancelled = false;
     let refreshTimer: number | null = null;
     const timeout = window.setTimeout(() => healthController.abort(), 10_000);
@@ -524,10 +525,40 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
 
     // The short-lived token remains in memory only. Keep renewing it while the
     // dashboard is open, 30 seconds before expiry, with a slow retry on errors.
-    void getVoiceToken(tokenController.signal).then(() => {
+    void getVoiceToken(tokenController.signal).then((tokenData) => {
       const expiresAt = voiceTokenRef.current?.expiresAt ?? Date.now() + 60_000;
       scheduleRefresh(getVoiceTokenRefreshDelayMs(expiresAt));
-    }).catch(() => scheduleRefresh(VOICE_TOKEN_REFRESH_RETRY_MS));
+
+      // The Python function is already warm from the health probe. Use the
+      // same short-lived signed token to pre-load this tenant's config into
+      // that worker while the user is still on the voice screen. The next
+      // WebSocket handshake can reuse the 5-second tenant-scoped cache.
+      const configStartedAt = performance.now();
+      return fetch('/api/voice', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${tokenData.token}`,
+          'X-Tenant-Id': tenant.id,
+        },
+        signal: configWarmupController.signal,
+      }).then((response) => {
+        console.info('[CounselDesk voice startup]', {
+          stage: 'tenant-config-prewarm-complete',
+          status: response.status,
+          elapsedMs: Math.round(performance.now() - configStartedAt),
+          at: new Date().toISOString(),
+        });
+        if (!response.ok) throw new Error('Tenant voice prewarm failed.');
+      });
+    }).catch((cause: unknown) => {
+      if (!configWarmupController.signal.aborted) {
+        const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
+        console.warn('[CounselDesk voice startup]', { stage: 'tenant-config-prewarm-failed', errorName });
+      }
+      scheduleRefresh(VOICE_TOKEN_REFRESH_RETRY_MS);
+    });
 
     return () => {
       cancelled = true;
@@ -535,6 +566,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       window.clearTimeout(timeout);
       healthController.abort();
       tokenController.abort();
+      configWarmupController.abort();
       if (voiceWarmupPromiseRef.current === warmup) voiceWarmupPromiseRef.current = null;
     };
   }, [tenant.id]);
