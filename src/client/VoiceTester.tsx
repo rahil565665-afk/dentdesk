@@ -1025,6 +1025,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         at: new Date().toISOString(),
       });
       utterance.onerror = (event) => {
+        if (event.error === 'canceled' || event.error === 'interrupted') {
+          console.info('[CounselDesk voice startup]', {
+            stage: 'browser-opening-greeting-interrupted',
+            at: new Date().toISOString(),
+          });
+          return;
+        }
         console.warn('[CounselDesk voice startup]', {
           stage: 'browser-opening-greeting-failed',
           error: event.error,
@@ -1529,7 +1536,15 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 setStatus('connecting');
               }
             }
-            console.warn('[CounselDesk voice devices]', { event: 'microphone-track-stopped', readyState: track.readyState, at: new Date().toISOString() });
+            console.warn('[CounselDesk voice devices]', {
+              event: 'microphone-track-stopped',
+              readyState: track.readyState,
+              enabled: track.enabled,
+              muted: track.muted,
+              microphoneRecoveryAttempts,
+              ingressMicRestartAttempts,
+              at: new Date().toISOString(),
+            });
             if (clientRef.current === client && !runController.signal.aborted) {
               recordClientDiagnostic('microphone_track_stopped', 'warning', { provider: 'transport' });
             }
