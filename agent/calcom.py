@@ -92,6 +92,7 @@ class CalComClient:
                 "slug": slug,
                 "label": label.strip()[:160],
                 "required": raw.get("required") is True or raw.get("isRequired") is True,
+                "hidden": raw.get("hidden") is True,
             }
             if isinstance(field_type, str):
                 item["type"] = field_type[:80]
