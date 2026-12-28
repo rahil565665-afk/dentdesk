@@ -493,7 +493,7 @@ async function runGeminiSttCheck(
           return;
         }
         if (message.error) finish('failed',
-          'Gemini Live rejected the speech-recognition request. Check the firm's saved key and model access.');
+          "Gemini Live rejected the speech-recognition request. Check the firm's saved key and model access.");
       });
       socket.on('error', () => finish('failed', 'Gemini Live speech recognition WebSocket connection failed.'));
       socket.on('close', () => {
