@@ -24,7 +24,7 @@ from pipecat.utils.string import SENTENCE_ENDING_PUNCTUATION
 from pipecat.utils.text.simple_text_aggregator import SimpleTextAggregator
 
 
-GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS = (0.35, 0.9)
+GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS: tuple[float, ...] = ()
 GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS = 0.06
 GEMINI_TTS_BROWSER_FALLBACK_MAX_CHARS = 8_000
 
@@ -222,43 +222,21 @@ class RateLimitRetryGeminiTTSService(GeminiTTSService):
     """Retry short Gemini TTS throttles before surfacing an error to the browser."""
 
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame, None]:
-        delays = GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS
-        for attempt in range(len(delays) + 1):
-            audio_emitted = False
-            retry_error: ErrorFrame | None = None
-            async for frame in super().run_tts(text, context_id):
-                if isinstance(frame, TTSAudioRawFrame):
-                    audio_emitted = True
-                if isinstance(frame, ErrorFrame):
-                    error_message = str(getattr(frame, "error", "") or "Gemini TTS request failed")
-                    if is_retryable_gemini_tts_rate_limit(error_message):
-                        retry_error = frame
-                        break
-                    # Gemini's HTTP TTS errors are ErrorFrames, not websocket
-                    # connection callbacks. Emit the registered safe provider
-                    # error event so the session diagnostic handler can classify it.
-                    await self._call_event_handler("on_connection_error", error_message)
-                    yield frame
-                    return
-                yield frame
+        """Fail fast on quota rejection; never spend more requests on a known 429.
 
-            if retry_error is None:
-                return
-            # Never replay a sentence if a provider emitted any part of its audio.
-            if audio_emitted or attempt >= len(delays):
-                await self._call_event_handler(
-                    "on_connection_error",
-                    str(getattr(retry_error, "error", "") or "Gemini TTS rate limit"),
-                )
-                yield retry_error
-                return
+        Google quota errors can represent daily, minute, spend-window, or
+        concurrency limits. Retrying every 429 after a fixed sub-second sleep
+        cannot resolve daily/spend limits and may worsen request bursts. The
+        browser speech fallback preserves the current turn without another
+        provider request. A future retry policy can be reintroduced only when
+        provider metadata explicitly identifies a short, retryable window.
+        """
+        async for frame in super().run_tts(text, context_id):
+            if isinstance(frame, ErrorFrame):
+                error_message = str(getattr(frame, "error", "") or "Gemini TTS request failed")
+                await self._call_event_handler("on_connection_error", error_message)
+            yield frame
 
-            logging.getLogger("voice.tts").warning(
-                "Gemini TTS rate limit; retrying before declaring speech unavailable (attempt=%d/%d)",
-                attempt + 1,
-                len(delays),
-            )
-            await asyncio.sleep(delays[attempt])
 
 
 __all__ = [
