@@ -86,6 +86,42 @@ class GeminiVoiceOutputTests(unittest.TestCase):
         spoken = [frame.text for frame in output if isinstance(frame, LLMTextFrame)]
         self.assertEqual(spoken, ["Hello there. I can help with that."])
 
+    def test_mid_word_text_is_not_flushed_just_because_the_stream_pauses(self):
+        async def run():
+            batcher = GeminiResponseSentenceBatcher(max_batch_delay_seconds=0.1)
+            output = []
+
+            async def capture(frame, direction=FrameDirection.DOWNSTREAM):
+                output.append(frame)
+
+            batcher.push_frame = capture
+            await batcher.process_frame(LLMFullResponseStartFrame(), FrameDirection.DOWNSTREAM)
+            await batcher.process_frame(LLMTextFrame("The caller is asking about"), FrameDirection.DOWNSTREAM)
+            await asyncio.sleep(0.16)
+            return [frame.text for frame in output if isinstance(frame, LLMTextFrame)]
+
+        spoken = asyncio.run(run())
+        self.assertEqual(spoken, [])
+
+    def test_flush_of_completed_sentence_does_not_include_partial_next_sentence(self):
+        async def run():
+            batcher = GeminiResponseSentenceBatcher(max_batch_delay_seconds=0.1)
+            output = []
+
+            async def capture(frame, direction=FrameDirection.DOWNSTREAM):
+                output.append(frame)
+
+            batcher.push_frame = capture
+            await batcher.process_frame(LLMFullResponseStartFrame(), FrameDirection.DOWNSTREAM)
+            await batcher.process_frame(LLMTextFrame("Hello there. "), FrameDirection.DOWNSTREAM)
+            await asyncio.sleep(0.02)
+            await batcher.process_frame(LLMTextFrame("Next"), FrameDirection.DOWNSTREAM)
+            await asyncio.sleep(0.16)
+            return [frame.text for frame in output if isinstance(frame, LLMTextFrame)]
+
+        spoken = asyncio.run(run())
+        self.assertEqual(spoken, ["Hello there."])
+
     def test_interruption_cancels_a_scheduled_single_sentence_flush(self):
         async def run():
             batcher = GeminiResponseSentenceBatcher()
