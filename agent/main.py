@@ -3210,19 +3210,19 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 fields["status"] = "completed"
             resolved_call_log_id = call_log_state.get("call_log_id") or call_log_id
             pending_call_log_task = call_log_state.get("call_log_task")
-            if (
-                not isinstance(resolved_call_log_id, str)
-                and isinstance(pending_call_log_task, asyncio.Task)
-                and not pending_call_log_task.done()
-            ):
+            if not isinstance(resolved_call_log_id, str) and isinstance(pending_call_log_task, asyncio.Task):
                 try:
-                    resolved_call_log_id = await asyncio.wait_for(
-                        asyncio.shield(pending_call_log_task),
-                        timeout=1.5,
-                    )
-                except (asyncio.TimeoutError, Exception):
+                    if pending_call_log_task.done():
+                        resolved_call_log_id = pending_call_log_task.result()
+                    else:
+                        resolved_call_log_id = await asyncio.wait_for(
+                            asyncio.shield(pending_call_log_task),
+                            timeout=1.5,
+                        )
+                except Exception:
                     resolved_call_log_id = None
             if isinstance(resolved_call_log_id, str) and resolved_call_log_id:
+                call_log_state["call_log_id"] = resolved_call_log_id
                 await update_browser_call_log(resolved_call_log_id, fields)
     finally:
         reset_bridge_context(context_token)
