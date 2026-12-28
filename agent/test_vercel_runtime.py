@@ -12,7 +12,7 @@ from loguru import logger as pipecat_logger
 
 from main import (
     APP, ApprovalGate, HUMAN_RESPONSE_PAUSE_SECONDS, _booking_status, _finish_call_is_authorized,
-    _opening_greeting, _claim_client_ready, _cartesia_tts_recovery_kwargs, _legal_intake_prompt_context, _restore_voice_context, _safe_interrupted_assistant_question, _tenant_signing_secret, _voice_claims_from_token,
+    _opening_greeting, _claim_client_ready , _legal_intake_prompt_context, _restore_voice_context, _safe_interrupted_assistant_question, _tenant_signing_secret, _voice_claims_from_token,
     _voice_user_aggregator_params,
     _instrument_websocket_lifecycle,
     VoiceAudioIngressObserver, VoiceAudioIngressMetrics, VoicePipelineDiagnosticsObserver,
@@ -239,20 +239,13 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertEqual(session.count("TTSSpeakFrame("), 1)
         self.assertNotIn("LLMRunFrame()", session)
 
-    def test_cartesia_silent_context_closes_and_switches_to_gemini_speech(self):
-        self.assertEqual(_cartesia_tts_recovery_kwargs(), {
-            "push_stop_frames": True,
-            "stop_frame_timeout_s": 3.0,
-            "max_consecutive_zero_audio_contexts": 1,
-        })
+    def test_direct_gemini_voice_pipeline_has_no_cartesia_switcher(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
-        self.assertIn("ServiceSwitcherStrategyFailover", source)
-        self.assertIn("services=[cartesia_tts_service, cartesia_tts_fallback]", source)
-        self.assertIn("on_tts_service_switched", source)
-        self.assertIn("repair.tts.failover", source)
-        self.assertIn("Could you please repeat", source)
-        self.assertIn("your last answer so I can continue safely?", source)
-        self.assertIn("Never replay the", source)
+        self.assertIn("stt = create_gemini_stt_service()", source)
+        self.assertIn("tts = create_gemini_tts_service()", source)
+        self.assertNotIn("CartesiaSTTFailoverStrategy", source)
+        self.assertNotIn("GeminiFallbackTurnFrameAdapter", source)
+        self.assertNotIn("ServiceSwitcher(", source)
 
     def test_audio_ingress_watchdog_notifies_browser_when_microphone_frames_stop(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
