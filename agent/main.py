@@ -986,7 +986,7 @@ class ApprovalGate:
 async def _run_session(
     websocket: WebSocket,
     call_log_id: str | None,
-    call_log_state: dict[str, bool],
+    call_log_state: dict[str, Any],
     mode: str,
     tenant_id: str,
     clinic: dict[str, Any],
@@ -2816,6 +2816,7 @@ RECOVERED SESSION SAFETY (highest priority):
                 # the first socket dropped during startup; create one only then.
                 call_log_id = await insert_browser_call_log(tenant_id)
             if call_log_id:
+                call_log_state["call_log_id"] = call_log_id
                 await worker.rtvi.send_server_message({
                     "type": "repair.call.log",
                     "callLogId": call_log_id,
@@ -2875,6 +2876,37 @@ RECOVERED SESSION SAFETY (highest priority):
                 "type": "repair.call.log",
                 "callLogId": call_log_id,
             })
+        else:
+            call_log_task = call_log_state.get("call_log_task")
+            if isinstance(call_log_task, asyncio.Task) and not call_log_state.get("call_log_publish_started"):
+                call_log_state["call_log_publish_started"] = True
+
+                async def publish_call_log_after_ready() -> None:
+                    nonlocal call_log_id
+                    try:
+                        created_id = await asyncio.wait_for(asyncio.shield(call_log_task), timeout=4.0)
+                    except (asyncio.TimeoutError, Exception) as exc:
+                        session_logger.warning(
+                            "Call-log creation did not complete during startup (session=%s exception_type=%s)",
+                            session_id,
+                            type(exc).__name__,
+                        )
+                        return
+                    if not isinstance(created_id, str) or not created_id:
+                        return
+                    call_log_id = created_id
+                    call_log_state["call_log_id"] = created_id
+                    try:
+                        await rtvi.send_server_message({
+                            "type": "repair.call.log",
+                            "callLogId": created_id,
+                        })
+                    except (RuntimeError, OSError):
+                        # Session startup is already successful; call logging must
+                        # never hold the bot-ready event or force another connect.
+                        pass
+
+                asyncio.create_task(publish_call_log_after_ready())
         await rtvi.send_server_message({
             "type": "repair.session.diagnostics",
             "sessionId": session_id,
@@ -3105,28 +3137,22 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         # pipeline and registered its RTVI handlers. Otherwise client-ready can
         # arrive before the server is listening for transport messages.
         call_log_id: str | None = None
-        call_log_state = {"escalated": False}
+        call_log_state: dict[str, Any] = {"escalated": False, "call_log_id": None}
         completed = False
         bootstrap_started = asyncio.get_running_loop().time()
         try:
-            # Configuration loading and call-log creation each cross the
-            # Python-to-Node bridge. Run them concurrently to avoid two
-            # sequential serverless/network round trips before the greeting.
-            clinic_result, call_log_result = await asyncio.gather(
-                load_company_config(tenant_id),
-                asyncio.sleep(0, result=None) if resume_requested else insert_browser_call_log(tenant_id),
-                return_exceptions=True,
-            )
+            # Call-log creation is useful metadata, but it must not hold up the
+            # WebSocket handshake. Start it concurrently and let the bot become
+            # ready as soon as its firm configuration and speech pipeline exist.
+            if not resume_requested:
+                call_log_task = asyncio.create_task(insert_browser_call_log(tenant_id))
+                call_log_state["call_log_task"] = call_log_task
+
+            clinic_result = await load_company_config(tenant_id)
             if resume_requested:
                 # The resumed socket reuses the prior call record supplied by
                 # the browser in repair.session.resume.
                 call_log_id = None
-            elif isinstance(call_log_result, str) and call_log_result:
-                call_log_id = call_log_result
-            else:
-                logging.getLogger("voice.session").warning(
-                    "Browser call-log bootstrap unavailable; continuing without call activity metadata"
-                )
             if isinstance(clinic_result, Exception):
                 logging.getLogger("voice.session").error(
                     "Firm voice configuration bootstrap failed (%s)", type(clinic_result).__name__
@@ -3182,8 +3208,22 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 fields["status"] = "error"
             elif not call_log_state["escalated"]:
                 fields["status"] = "completed"
-            if call_log_id:
-                await update_browser_call_log(call_log_id, fields)
+            resolved_call_log_id = call_log_state.get("call_log_id") or call_log_id
+            pending_call_log_task = call_log_state.get("call_log_task")
+            if (
+                not isinstance(resolved_call_log_id, str)
+                and isinstance(pending_call_log_task, asyncio.Task)
+                and not pending_call_log_task.done()
+            ):
+                try:
+                    resolved_call_log_id = await asyncio.wait_for(
+                        asyncio.shield(pending_call_log_task),
+                        timeout=1.5,
+                    )
+                except (asyncio.TimeoutError, Exception):
+                    resolved_call_log_id = None
+            if isinstance(resolved_call_log_id, str) and resolved_call_log_id:
+                await update_browser_call_log(resolved_call_log_id, fields)
     finally:
         reset_bridge_context(context_token)
         _active_voice_sessions = max(0, _active_voice_sessions - 1)
