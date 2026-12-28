@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import jwt
 from loguru import logger as pipecat_logger
-from fastapi import FastAPI, WebSocket
+from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from pipecat.adapters.llm.schemas.direct_function import tool_options
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
@@ -518,6 +518,49 @@ def _valid_origin(websocket: WebSocket) -> bool:
 async def health() -> dict[str, str]:
     """Health endpoint at both the function root and explicit Vercel route paths."""
     return {"status": "ok", "runtime": "vercel"}
+
+
+@APP.post("/")
+@APP.post("/api/voice")
+async def warm_voice_config(request: Request) -> dict[str, str]:
+    """Preload this authenticated firm's tenant config before the user clicks Start."""
+    expected_origin = _dashboard_origin()
+    request_origin = request.headers.get("origin", "").strip().rstrip("/")
+    if not expected_origin or request_origin != expected_origin:
+        raise HTTPException(status_code=403, detail="Voice warm-up origin was rejected.")
+
+    tenant_id = request.headers.get("x-tenant-id", "").strip()
+    authorization = request.headers.get("authorization", "").strip()
+    token_match = re.fullmatch(r"Bearer ([A-Za-z0-9._-]{32,4096})", authorization)
+    if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", tenant_id, re.I) or not token_match:
+        raise HTTPException(status_code=401, detail="Voice warm-up authorization was rejected.")
+
+    try:
+        signing_secret = _tenant_signing_secret(tenant_id)
+        voice_claims = _voice_claims_from_token(token_match.group(1), tenant_id)
+        if voice_claims is None:
+            raise HTTPException(status_code=401, detail="Voice warm-up authorization was rejected.")
+        _voice_mode, encrypted_connection = voice_claims
+        context_token = set_bridge_context(
+            tenant_id,
+            signing_secret,
+            expected_origin,
+            f"counseldesk_tenant_{tenant_id}={encrypted_connection}",
+        )
+        started = asyncio.get_running_loop().time()
+        try:
+            await load_company_config(tenant_id)
+        finally:
+            reset_bridge_context(context_token)
+        logging.getLogger("voice.startup").info(
+            "Authenticated tenant config prewarmed (elapsed_ms=%d)",
+            round((asyncio.get_running_loop().time() - started) * 1000),
+        )
+        return {"status": "warmed"}
+    except HTTPException:
+        raise
+    except TenantConfigError:
+        raise HTTPException(status_code=503, detail="Firm voice configuration could not be prewarmed.") from None
 
 
 def _clean_text(value: Any, label: str, *, max_len: int = 300) -> str:
