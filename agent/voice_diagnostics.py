@@ -2,9 +2,200 @@
 
 from __future__ import annotations
 
+import ast
+import json
+import re
 import time
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
+
+
+
+def _safe_quota_label(value: Any, *, limit: int = 200) -> str | None:
+    """Keep provider quota identifiers while excluding arbitrary error text."""
+    if not isinstance(value, (str, int, float)):
+        return None
+    text = str(value).strip()
+    if not text or len(text) > limit or not re.fullmatch(r"[A-Za-z0-9_./:=+ -]+", text):
+        return None
+    return text
+
+
+def _parse_retry_delay(value: Any) -> int | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return max(0, min(int(value), 86_400))
+    if isinstance(value, str):
+        text = value.strip()
+        if re.fullmatch(r"\d+(?:\.\d+)?", text):
+            return max(0, min(int(float(text)), 86_400))
+        match = re.search(r"(\d+(?:\.\d+)?)\s*s(?:ec(?:ond)?s?)?", text, re.IGNORECASE)
+        if match:
+            return max(0, min(int(float(match.group(1))), 86_400))
+    return None
+
+
+def _provider_error_payload(error: Any) -> dict[str, Any] | None:
+    """Parse only a structured Google API error envelope; never return its message."""
+    candidates: list[Any] = [error, getattr(error, "details", None)]
+    response = getattr(error, "response", None)
+    for candidate in (getattr(response, "text", None), getattr(response, "content", None)):
+        if candidate:
+            candidates.append(candidate)
+    for candidate in candidates:
+        if isinstance(candidate, dict):
+            return candidate
+        if not isinstance(candidate, (str, bytes, bytearray)):
+            continue
+        raw = candidate.decode("utf-8", errors="ignore") if isinstance(candidate, (bytes, bytearray)) else candidate
+        start = raw.find("{")
+        if start < 0:
+            continue
+        fragment = raw[start:]
+        try:
+            parsed, _ = json.JSONDecoder().raw_decode(fragment)
+            if isinstance(parsed, dict):
+                return parsed
+        except (ValueError, TypeError):
+            pass
+        try:
+            parsed = ast.literal_eval(fragment)
+            if isinstance(parsed, dict):
+                return parsed
+        except (ValueError, SyntaxError):
+            pass
+    return None
+
+
+def extract_google_quota_diagnostics(
+    error: Any,
+    *,
+    model: str | None = None,
+) -> dict[str, Any]:
+    """Extract exact quota identifiers/dimensions and retry hints from a Google error.
+
+    Google may omit quota details from a response. In that case the result explicitly
+    says 'unknown' rather than guessing RPM/RPD or logging the provider's full payload.
+    """
+    raw_text = str(error or "")
+    payload = _provider_error_payload(error)
+    envelope = payload.get("error", payload) if isinstance(payload, dict) else {}
+    envelope = envelope if isinstance(envelope, dict) else {}
+    details = envelope.get("details", [])
+    if not isinstance(details, list):
+        details = []
+
+    status_value = envelope.get("code", getattr(error, "status_code", None))
+    if status_value is None:
+        status_value = getattr(error, "code", None)
+    try:
+        http_status = int(status_value) if status_value is not None else None
+    except (TypeError, ValueError):
+        http_status = None
+    if http_status is None and re.search(r"\b429\b", raw_text):
+        http_status = 429
+
+    violations: list[dict[str, Any]] = []
+    retry_after: int | None = None
+    response = getattr(error, "response", None)
+    response_headers = getattr(response, "headers", None) if response is not None else None
+    if response_headers is not None:
+        try:
+            header_value = response_headers.get("Retry-After") or response_headers.get("retry-after")
+        except (AttributeError, TypeError):
+            header_value = None
+        retry_after = _parse_retry_delay(header_value)
+        if retry_after is None and isinstance(header_value, str):
+            try:
+                retry_date = parsedate_to_datetime(header_value)
+                if retry_date.tzinfo is None:
+                    retry_date = retry_date.replace(tzinfo=timezone.utc)
+                retry_after = max(0, min(int((retry_date - datetime.now(timezone.utc)).total_seconds()), 86_400))
+            except (TypeError, ValueError, OverflowError):
+                pass
+    for detail in details:
+        if not isinstance(detail, dict):
+            continue
+        detail_type = str(detail.get("@type", "")).casefold()
+        if "quotafailure" in detail_type:
+            raw_violations = detail.get("violations", [])
+            if isinstance(raw_violations, list):
+                violations.extend(item for item in raw_violations if isinstance(item, dict))
+        if "retryinfo" in detail_type:
+            retry_after = _parse_retry_delay(detail.get("retryDelay")) or retry_after
+
+    quota_metric = quota_id = quota_value = None
+    quota_dimensions: dict[str, str] = {}
+    if violations:
+        violation = violations[0]
+        quota_metric = _safe_quota_label(violation.get("quotaMetric"))
+        quota_id = _safe_quota_label(violation.get("quotaId"))
+        quota_value = _safe_quota_label(violation.get("quotaValue"), limit=32)
+        raw_dimensions = violation.get("quotaDimensions")
+        if isinstance(raw_dimensions, dict):
+            for key in ("model", "location", "region", "endpoint", "tier"):
+                value = _safe_quota_label(raw_dimensions.get(key), limit=100)
+                if value:
+                    quota_dimensions[key] = value
+
+    if retry_after is None:
+        match = re.search(r"(?i)retry[-_ ]after\s*[:=]\s*(\d+(?:\.\d+)?)", raw_text)
+        if match:
+            retry_after = max(0, min(int(float(match.group(1))), 86_400))
+        else:
+            match = re.search(r"(?i)retry in\s+(\d+(?:\.\d+)?)\s*(?:s|sec|seconds)", raw_text)
+            if match:
+                retry_after = max(0, min(int(float(match.group(1))), 86_400))
+
+    quota_text = " ".join(
+        item for item in (quota_metric or "", quota_id or "", raw_text[:2_000]) if item
+    ).casefold()
+    quota_compact = re.sub(r"[^a-z0-9]+", "", quota_text)
+    if any(term in quota_text for term in ("tokens_per_minute", "token_per_minute", "tpm", "input_tokens", "output_tokens")) or any(
+        term in quota_compact for term in ("tokensperminute", "inputtokensperminute", "outputtokensperminute")
+    ):
+        quota_dimension = "tokens_per_minute"
+    elif any(term in quota_text for term in ("requests_per_day", "request_per_day", "per_day", "rpd", "daily quota", "daily limit")) or any(
+        term in quota_compact for term in ("requestsperday", "requestperday", "perday")
+    ):
+        quota_dimension = "requests_per_day"
+    elif any(term in quota_text for term in ("requests_per_minute", "request_per_minute", "per_minute", "rpm")) or any(
+        term in quota_compact for term in ("requestsperminute", "requestperminute", "perminute")
+    ):
+        quota_dimension = "requests_per_minute"
+    elif any(term in quota_text for term in ("concurrent", "parallel_sessions", "session_limit")) or any(
+        term in quota_compact for term in ("concurrentsessions", "maxconcurrent")
+    ):
+        quota_dimension = "concurrent_sessions"
+    elif any(term in quota_text for term in ("spend", "billing", "cost_limit", "per_10_min", "10-minute")) or any(
+        term in quota_compact for term in ("spendlimit", "costlimit", "per10min", "10minute")
+    ):
+        quota_dimension = "spend_window"
+    elif http_status == 429 or "resource_exhausted" in raw_text.casefold():
+        quota_dimension = "unknown"
+    else:
+        quota_dimension = "not_a_quota_error"
+
+    result: dict[str, Any] = {
+        "quotaDimension": quota_dimension,
+        "quotaMetadataAvailable": bool(violations or retry_after is not None),
+    }
+    if quota_metric:
+        result["quotaMetric"] = quota_metric
+    if quota_id:
+        result["quotaId"] = quota_id
+    if quota_value:
+        result["quotaValue"] = quota_value
+    if quota_dimensions:
+        result["quotaDimensions"] = quota_dimensions
+    if retry_after is not None:
+        result["retryAfterSeconds"] = retry_after
+    if http_status is not None and 100 <= http_status <= 599:
+        result["httpStatus"] = http_status
+    safe_model = _safe_quota_label(model, limit=100)
+    if safe_model:
+        result["model"] = safe_model
+    return result
 
 
 def classify_voice_provider_error(error: Any) -> str:
@@ -101,7 +292,7 @@ class VoiceDiagnosticJournal:
         "client_runtime_error", "stt_provider_connected", "stt_provider_disconnected",
         "stt_provider_error", "stt_provider_failover", "tts_provider_connected",
         "tts_provider_disconnected", "tts_provider_error", "tts_provider_failover",
-        "audio_ingress_stalled", "audio_ingress_restored",
+        "audio_ingress_stalled", "audio_ingress_restored", "provider_quota_exceeded", "provider_usage", "provider_usage",
     }
 
     def __init__(self, session_id: str, *, max_events: int = 80) -> None:
@@ -123,6 +314,8 @@ class VoiceDiagnosticJournal:
         char_count: int | None = None,
         mode: str | None = None,
         text_only: bool | None = None,
+        quota_metadata: dict[str, Any] | None = None,
+        usage_metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Retain only bounded diagnostic metadata; never accept caller text or provider payloads."""
         if stage not in self._STAGES or severity not in {"info", "warning", "error"}:
@@ -151,10 +344,56 @@ class VoiceDiagnosticJournal:
             event["mode"] = mode
         if text_only is not None:
             event["textOnly"] = bool(text_only)
+        if isinstance(quota_metadata, dict):
+            dimension = quota_metadata.get("quotaDimension")
+            if dimension in {"tokens_per_minute", "requests_per_minute", "requests_per_day", "concurrent_sessions", "spend_window", "unknown", "not_a_quota_error"}:
+                event["quotaDimension"] = dimension
+            for source_key, target_key, limit in (
+                ("quotaMetric", "quotaMetric", 200),
+                ("quotaId", "quotaId", 200),
+                ("quotaValue", "quotaValue", 32),
+                ("model", "model", 100),
+            ):
+                safe_value = _safe_quota_label(quota_metadata.get(source_key), limit=limit)
+                if safe_value:
+                    event[target_key] = safe_value
+            retry_after = quota_metadata.get("retryAfterSeconds")
+            if isinstance(retry_after, (int, float)) and not isinstance(retry_after, bool) and 0 <= retry_after <= 86_400:
+                event["retryAfterSeconds"] = int(retry_after)
+            http_status = quota_metadata.get("httpStatus")
+            if isinstance(http_status, int) and not isinstance(http_status, bool) and 100 <= http_status <= 599:
+                event["httpStatus"] = http_status
+            dimensions = quota_metadata.get("quotaDimensions")
+            if isinstance(dimensions, dict):
+                safe_dimensions = {}
+                for key in ("model", "location", "region", "endpoint", "tier"):
+                    safe_value = _safe_quota_label(dimensions.get(key), limit=100)
+                    if safe_value:
+                        safe_dimensions[key] = safe_value
+                if safe_dimensions:
+                    event["quotaDimensions"] = safe_dimensions
+        if isinstance(usage_metadata, dict):
+            for source_key, target_key in (
+                ("prompt_tokens", "inputTokens"),
+                ("completion_tokens", "outputTokens"),
+                ("total_tokens", "totalTokens"),
+                ("input_audio_tokens", "inputAudioTokens"),
+                ("output_audio_tokens", "outputAudioTokens"),
+            ):
+                value = usage_metadata.get(source_key)
+                if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 2_000_000_000:
+                    event[target_key] = value
         self._events.append(event)
         if len(self._events) > self.max_events:
             del self._events[: len(self._events) - self.max_events]
         return event
+
+    def discard(self, event: dict[str, Any]) -> None:
+        """Remove one event after it has been durably written."""
+        try:
+            self._events.remove(event)
+        except ValueError:
+            pass
 
     def snapshot(self, *, clear: bool = False) -> list[dict[str, Any]]:
         """Return a detached snapshot; optionally drain it after an immediate durable flush."""

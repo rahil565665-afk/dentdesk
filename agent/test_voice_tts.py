@@ -34,8 +34,8 @@ class GeminiVoiceOutputTests(unittest.TestCase):
         self.assertEqual(prepare_gemini_tts_browser_fallback("  Hello caller.  "), "Hello caller.")
         self.assertEqual(len(prepare_gemini_tts_browser_fallback("x" * 9_000) or ""), 8_000)
 
-    def test_tts_retry_and_sentence_batch_windows_are_bounded(self):
-        self.assertEqual(GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS, (0.35, 0.9))
+    def test_tts_quota_retries_are_disabled_and_sentence_batch_window_is_bounded(self):
+        self.assertEqual(GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS, ())
         self.assertEqual(GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS, 0.06)
         batcher = GeminiResponseSentenceBatcher()
         self.assertEqual(batcher._max_batch_delay_seconds, GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS)
@@ -241,3 +241,136 @@ class GeminiVoiceOutputTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GoogleQuotaDiagnosticTests(unittest.TestCase):
+    def test_extracts_exact_daily_quota_and_retry_hint_from_google_error(self):
+        from voice_diagnostics import extract_google_quota_diagnostics
+
+        error = (
+            "429 RESOURCE_EXHAUSTED. "
+            "{'error': {'code': 429, 'status': 'RESOURCE_EXHAUSTED', 'details': ["
+            "{'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': ["
+            "{'quotaMetric': 'generativelanguage.googleapis.com/generate_requests_per_day', "
+            "'quotaId': 'GenerateRequestsPerDayPerProjectPerModel', 'quotaValue': '100', "
+            "'quotaDimensions': {'model': 'gemini-3.8-flash-lite-tts', 'location': 'global', 'project': 'private-project'}}]}, "
+            "{'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '46815s'}]}}"
+        )
+        result = extract_google_quota_diagnostics(error, model="gemini-3.8-flash-lite-tts")
+        self.assertEqual(result["quotaDimension"], "requests_per_day")
+        self.assertEqual(result["quotaMetric"], "generativelanguage.googleapis.com/generate_requests_per_day")
+        self.assertEqual(result["quotaId"], "GenerateRequestsPerDayPerProjectPerModel")
+        self.assertEqual(result["quotaValue"], "100")
+        self.assertEqual(result["retryAfterSeconds"], 46815)
+        self.assertEqual(result["quotaDimensions"]["location"], "global")
+        self.assertNotIn("project", result["quotaDimensions"])
+
+    def test_classifies_minute_token_quota(self):
+        from voice_diagnostics import extract_google_quota_diagnostics
+
+        error = {
+            "error": {
+                "code": 429,
+                "details": [{
+                    "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                    "violations": [{
+                        "quotaMetric": "aiplatform.googleapis.com/input_tokens_per_minute",
+                        "quotaId": "InputTokensPerMinutePerProjectPerModel",
+                        "quotaDimensions": {"model": "gemini-3.8-live"},
+                    }],
+                }],
+            }
+        }
+        result = extract_google_quota_diagnostics(error)
+        self.assertEqual(result["quotaDimension"], "tokens_per_minute")
+        self.assertEqual(result["httpStatus"], 429)
+
+    def test_extracts_sdk_details_and_retry_after_header_without_logging_payload(self):
+        from types import SimpleNamespace
+        from voice_diagnostics import extract_google_quota_diagnostics
+
+        error = SimpleNamespace(
+            code=429,
+            details={
+                "error": {
+                    "code": 429,
+                    "status": "RESOURCE_EXHAUSTED",
+                    "details": [{
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [{
+                            "quotaMetric": "generativelanguage.googleapis.com/generate_requests",
+                            "quotaId": "GenerateRequestsPerDayPerProjectPerModel",
+                            "quotaValue": "100",
+                            "quotaDimensions": {"model": "gemini-3.8-live", "location": "global"},
+                        }],
+                    }],
+                }
+            },
+            response=SimpleNamespace(
+                headers={"Retry-After": "46815"},
+                text="",
+                status_code=429,
+            ),
+        )
+        result = extract_google_quota_diagnostics(error)
+        self.assertEqual(result["quotaDimension"], "requests_per_day")
+        self.assertEqual(result["quotaId"], "GenerateRequestsPerDayPerProjectPerModel")
+        self.assertEqual(result["retryAfterSeconds"], 46815)
+        self.assertEqual(result["httpStatus"], 429)
+
+    def test_unknown_429_is_marked_unknown_not_guessed(self):
+        from voice_diagnostics import extract_google_quota_diagnostics
+
+        result = extract_google_quota_diagnostics("429 RESOURCE_EXHAUSTED")
+        self.assertEqual(result["quotaDimension"], "unknown")
+        self.assertFalse(result["quotaMetadataAvailable"])
+
+    def test_diagnostic_journal_stores_content_free_audio_usage_totals(self):
+        from voice_diagnostics import VoiceDiagnosticJournal
+
+        journal = VoiceDiagnosticJournal("test-session")
+        event = journal.record(
+            "provider_usage",
+            severity="info",
+            provider="gemini",
+            count=4,
+            usage_metadata={
+                "prompt_tokens": 2_000,
+                "completion_tokens": 250,
+                "total_tokens": 2_250,
+                "input_audio_tokens": 1_600,
+                "output_audio_tokens": 180,
+                "unapproved_field": "caller transcript must not be stored",
+            },
+        )
+        self.assertEqual(event["inputTokens"], 2_000)
+        self.assertEqual(event["outputTokens"], 250)
+        self.assertEqual(event["totalTokens"], 2_250)
+        self.assertEqual(event["inputAudioTokens"], 1_600)
+        self.assertEqual(event["outputAudioTokens"], 180)
+        self.assertNotIn("unapproved_field", event)
+    def test_diagnostic_journal_keeps_only_allowlisted_quota_fields(self):
+        from voice_diagnostics import VoiceDiagnosticJournal
+
+        journal = VoiceDiagnosticJournal("test-session")
+        event = journal.record(
+            "provider_quota_exceeded",
+            severity="error",
+            code="provider_rate_limited",
+            provider="gemini",
+            quota_metadata={
+                "quotaDimension": "requests_per_minute",
+                "quotaMetric": "aiplatform.googleapis.com/requests_per_minute",
+                "quotaId": "GenerateRequestsPerMinute",
+                "quotaValue": "10",
+                "retryAfterSeconds": 60,
+                "httpStatus": 429,
+                "model": "gemini-3.8-live",
+                "quotaDimensions": {"model": "gemini-3.8-live", "project": "do-not-store"},
+            },
+        )
+        self.assertIsNotNone(event)
+        self.assertEqual(event["quotaDimension"], "requests_per_minute")
+        self.assertNotIn("project", event["quotaDimensions"])
+        journal.discard(event)
+        self.assertEqual(journal.snapshot(), [])
