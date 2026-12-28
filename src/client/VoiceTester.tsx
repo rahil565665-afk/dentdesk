@@ -1052,10 +1052,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
             setStatus('connecting');
             // WebSocket readiness and microphone readiness are distinct stages.
-            if (!microphoneStartRequestedRef.current) {
-              microphoneStartRequestedRef.current = true;
-              requestMicrophoneStart?.();
-            }
+            startMicrophoneCapture();
           },
           onDisconnected: () => {
             // Ignore a late disconnect callback from a prior call after a new call has started.
@@ -1419,7 +1416,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             setMicrophoneIssue('');
             recordStartupMetric('microphone_track_started');
             console.info('[CounselDesk voice devices]', { event: 'microphone-track-started', readyState: track.readyState, elapsedMs: Math.round(performance.now() - startupStartedAt), at: new Date().toISOString() });
-            if (clientRef.current === client && voicePhaseRef.current === 'connecting' && !botSpeakingRef.current) {
+            if (clientRef.current === client && serverReadyRef.current && voicePhaseRef.current === 'connecting' && !botSpeakingRef.current) {
               voicePhaseRef.current = 'listening';
               setStatus('listening');
             }
@@ -2199,6 +2196,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       setStatus('connecting');
       llmRetryInProgressRef.current = false;
 
+      const startMicrophoneCapture = () => {
+        if (microphoneStartRequestedRef.current || runController.signal.aborted || clientRef.current !== client) return;
+        microphoneStartRequestedRef.current = true;
+        requestMicrophoneStart?.();
+      };
+
       requestMicrophoneStart = () => {
         if (runController.signal.aborted || clientRef.current !== client) return;
         try {
@@ -2317,6 +2320,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         const playerWarmup = client.initDevices();
         void playerWarmup.then(() => {
           logStartup('browser-audio-player-ready');
+          // Start microphone capture as soon as the browser audio device is ready,
+          // in parallel with the token/WebSocket/server handshake. Previously this
+          // waited for onConnected and added mic acquisition serially to startup.
+          startMicrophoneCapture();
         }).catch((cause: unknown) => {
           const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
           console.error('[CounselDesk voice startup]', { stage: 'browser-audio-player-failed', errorName });
