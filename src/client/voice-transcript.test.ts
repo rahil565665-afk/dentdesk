@@ -361,7 +361,7 @@ test('approved calendar actions are never replayed during disconnect, fatal reco
 
 test('duplicate approval cards are rejected while another action is awaiting approval or processing', () => {
   const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
-  const approvalHandler = source.split("if (message.type === 'repair.approval.request')")[1]?.split("if (message.type === 'repair.approval.received')")[0] ?? '';
+  const approvalHandler = source.split("if (message.type === 'repair.approval.request' &&")[1]?.split("if (message.type === 'repair.approval.received')")[0] ?? '';
   assert.match(approvalHandler, /pendingRef\.current \|\| approvalInFlightRef\.current/);
   assert.match(approvalHandler, /repair\.approval\.response/);
   assert.match(approvalHandler, /approved: false/);
