@@ -128,7 +128,7 @@ export function App() {
   async function createTenant(input: {
     name: string; slug: string; timezone: string;
     receptionist_config: { firm_name: string; practice_areas: string[]; jurisdictions: string[]; greeting: string; knowledge_base: string; voice_output_mode: 'native'; working_hours: Record<string, { enabled: boolean; start: string; end: string }> };
-    integrations: { geminiApiKey: string; cartesiaApiKey: string; cartesiaVoiceId: string; calcomApiKey: string; calcomEventTypeId: number | null; calcomEventTypeSlug: string; calcomUsername: string; calcomTeamSlug: string; supabaseUrl: string; supabaseSecretKey: string; supabaseManagementToken: string };
+    integrations: { geminiApiKey: string; calcomApiKey: string; calcomEventTypeId: number | null; calcomEventTypeSlug: string; calcomUsername: string; calcomTeamSlug: string; supabaseUrl: string; supabaseSecretKey: string; supabaseManagementToken: string };
   }) {
     const created = await api.createTenant(input);
     setTenants((current) => [created, ...current]);
@@ -304,7 +304,7 @@ function FirmSetup({ tenant, onUpdate }: { tenant: Company; onUpdate: (next: Com
   return <div className="settings-layout">{config?.profile_needs_setup === true && <div className="alert">We recovered this clinic’s original ID from its own call or consultation records, so its existing operational history remains attached. Its old profile settings were not available; complete the firm profile and save it here.</div>}<section className="panel settings-main"><div className="panel-head"><div><div className="eyebrow">CLIENT INTAKE EXPERIENCE</div><h2>Intake instructions</h2></div><span className="mini-badge">{tenant.business_type === 'law_firm' || tenant.business_type === 'water_leak_repair' ? 'Law Firm' : tenant.business_type.replaceAll('_', ' ')}</span></div><label className="field-label">Phone greeting<span>What callers hear when the assistant answers.</span></label><textarea className="textarea greeting-input" value={greeting} maxLength={800} onChange={(event) => setGreeting(event.target.value)} /><div className="field-label">Voice provider <span>Gemini handles speech recognition, speech output and conversation reasoning for every call.</span></div><label className="field-label">Practice areas<span>Comma-separated practice areas the firm handles, for example commercial litigation, family law, or estate planning.</span></label><input className="input-field" value={practiceAreas} onChange={(event) => setPracticeAreas(event.target.value)} placeholder="Commercial litigation, family law, estate planning" /><label className="field-label">Jurisdictions served<span>List only the courts, states, provinces or countries where the firm is authorized to practise.</span></label><input className="input-field" value={jurisdictions} onChange={(event) => setJurisdictions(event.target.value)} placeholder="New York, New Jersey, US federal courts" /><label className="field-label">Firm-approved intake guidance<span>Policies, consultation fees, office locations, conflict-screening steps, and information the assistant may safely share. Do not include client-confidential information.</span></label><textarea className="textarea faq-input" value={knowledgeBase} onChange={(event) => setKnowledgeBase(event.target.value)} placeholder="Add firm-approved information the intake assistant may share without giving legal advice." /><div className="field-label">Weekly consultation hours <span>These dashboard hours control which consultation times the receptionist can offer.</span></div><WorkingHoursEditor value={workingHours} onChange={setWorkingHours} /><label className="field-label">Frequently asked questions<span>Separate each entry with a blank line. Put the question first, then the answer.</span></label><textarea className="textarea faq-input" placeholder={'Do you offer an initial consultation?\nWe recommend booking ahead so we can find a time that works for you.\n\nWhat jurisdictions does the firm serve?\nA member of the firm can confirm whether your matter falls within its practice areas.'} value={faqs} onChange={(event) => setFaqs(event.target.value)} /><div className="settings-footer">{notice && <span className="inline-notice">{notice}</span>}<button className="button primary" onClick={() => void save()} disabled={saving}>{saving ? 'Saving…' : 'Save firm intake setup'}</button></div></section><aside className="panel settings-aside"><div className="eyebrow">FIRM PROFILE</div><h2>{tenant.name}</h2><label className="field-label">Firm time zone (IANA)<span>Enter the firm's local IANA time zone. New firms default to Eastern Time and can be changed here.</span></label><input className="input-field" value={timezone} onChange={(event) => setTimezone(event.target.value.trim())} placeholder="America/New_York" /><div className="privacy-note"><ShieldCheck size={16} /><span>Changes apply to the active firm. Only authorized firm administrators can edit this setup.</span></div></aside></div>;
 }
 
-const emptyProviderFields = () => ({ geminiApiKey: '', cartesiaApiKey: '', cartesiaVoiceId: '', calcomApiKey: '', calcomEventTypeId: '', calcomEventTypeSlug: '', calcomUsername: '', calcomTeamSlug: '', accountSid: '', authToken: '', phoneNumber: '', supabaseUrl: '', supabaseSecretKey: '', supabaseManagementToken: '' });
+const emptyProviderFields = () => ({ geminiApiKey: '', calcomApiKey: '', calcomEventTypeId: '', calcomEventTypeSlug: '', calcomUsername: '', calcomTeamSlug: '', accountSid: '', authToken: '', phoneNumber: '', supabaseUrl: '', supabaseSecretKey: '', supabaseManagementToken: '' });
 type ProviderFields = ReturnType<typeof emptyProviderFields>;
 
 function Integrations({ tenant }: { tenant: Company }) {
@@ -758,8 +758,6 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
     };
     integrations: {
       geminiApiKey: string;
-      cartesiaApiKey: string;
-      cartesiaVoiceId: string;
       calcomApiKey: string;
       calcomEventTypeId: number | null;
       calcomEventTypeSlug: string;
@@ -886,8 +884,6 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
         },
         integrations: {
           geminiApiKey,
-          cartesiaApiKey: '',
-          cartesiaVoiceId: '',
           calcomApiKey,
           calcomEventTypeId: eventTypeId,
           calcomEventTypeSlug: calcomEventTypeSlug.trim(),
