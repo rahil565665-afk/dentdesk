@@ -225,6 +225,21 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertGreaterEqual(HUMAN_RESPONSE_PAUSE_SECONDS, 0.1)
         self.assertLessEqual(HUMAN_RESPONSE_PAUSE_SECONDS, 0.2)
 
+    def test_browser_greeting_skips_initial_live_generation_and_has_a_safe_fallback(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        session = source.split('@rtvi.event_handler("on_client_ready")', 1)[1].split(
+            '@transport.event_handler("on_client_connected")', 1
+        )[0]
+        self.assertIn("if browser_greeting and use_live_voice:", session)
+        self.assertIn('context.add_message({"role": "assistant", "content": greeting})', session)
+        self.assertIn("skipped initial Gemini generation", session)
+        handler = source.split('if message.type == "repair.opening.greeting.playback_failed":', 1)[1].split(
+            'if message.type == "repair.text.input":', 1
+        )[0]
+        self.assertIn("await worker.queue_frames([LLMRunFrame()])", handler)
+        self.assertIn("browser_greeting = (", source)
+        self.assertIn("browser_greeting=browser_greeting", source)
+
     def test_client_ready_speaks_one_tts_greeting_without_a_persistent_prompt_message(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
         session = source.split('@rtvi.event_handler("on_client_ready")', 1)[1].split(
