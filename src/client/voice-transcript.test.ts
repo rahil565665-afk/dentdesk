@@ -43,7 +43,8 @@ test('unexpected disconnects can recover during speaking or processing but never
   const disconnected = source.split('onDisconnected: () => {')[1]?.split('onBotReady: () => {')[0] ?? '';
   assert.ok(disconnected.length > 0);
   assert.doesNotMatch(disconnected, /voicePhaseRef\.current\s*!==\s*'listening'/);
-  assert.match(disconnected, /if\s*\(pendingRef\.current\)/);
+  assert.match(disconnected, /if\s*\(pendingRef\.current\s*\|\|\s*approvalInFlightRef\.current\)/);
+  assert.match(disconnected, /while a calendar action was processing/);
   assert.match(disconnected, /start\(\{\s*resume:\s*true,\s*textOnly:\s*textOnlyRef\.current\s*\}\)/);
 });
 
@@ -61,7 +62,7 @@ test('fatal live voice errors are reported and recover without replaying pending
   assert.ok(handler.includes('client.sendClientMessage("repair.client.runtime.error"'));
   assert.ok(handler.includes('shouldRecoverFromFatalVoiceError(failure.fatal, false, failure.code)'));
   assert.ok(handler.includes('reconnectRequestedRef.current = true'));
-  assert.ok(handler.includes('if (failure.fatal && pendingRef.current)'));
+  assert.ok(handler.includes('if (failure.fatal && (pendingRef.current || approvalInFlightRef.current))'));
   assert.match(handler, /Smoke test stopped because the voice runtime reported a fatal session error/);
 });
 test('unusable live voice processors recover only when no approval is pending', () => {
@@ -72,7 +73,7 @@ test('unusable live voice processors recover only when no approval is pending', 
   assert.ok(handler.includes('message.processorUsable === false'));
   assert.ok(handler.includes('shouldRecoverFromFatalVoiceError(true, false, code)'));
   assert.ok(handler.includes('reconnectRequestedRef.current = true'));
-  assert.ok(handler.includes('if (pendingRef.current)'));
+  assert.ok(handler.includes('if (pendingRef.current || approvalInFlightRef.current)'));
   assert.ok(handler.includes('if (selectedTextOnly)'));
   assert.ok(handler.includes('No action was replayed'));
 });
@@ -330,4 +331,36 @@ test('legacy STT and TTS notices share one stable Gemini recovery prompt', () =>
   assert.match(stt, /speech provider changed during this call\. Gemini voice is active and the call remains connected/);
   assert.doesNotMatch(tts, /client\.disconnect|reconnectRequestedRef/);
   assert.doesNotMatch(stt, /client\.disconnect|reconnectRequestedRef/);
+});
+
+test('Gemini TTS failures switch to browser speech only after an output failure and preserve the transcript', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.match(source, /speechOutputUnavailableRef\.current = true/);
+  assert.match(source, /flushBrowserFallbackSpeech\(\)/);
+  assert.match(source, /new SpeechSynthesisUtterance\(text\)/);
+  assert.match(source, /speechOutputUnavailableRef\.current\) \{\s*speakBrowserFallbackSpeech/);
+  assert.match(source, /Local browser speech is being used as a temporary fallback/);
+  assert.match(source, /if \(textOnlyRef\.current \|\| !speechOutputUnavailableRef\.current/);
+  assert.match(source, /cancelBrowserFallbackSpeech\(\)/);
+});
+
+test('approved calendar actions are never replayed during disconnect, fatal recovery or planned rollover', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  const disconnected = source.split('onDisconnected: () => {')[1]?.split('onBotReady: () => {')[0] ?? '';
+  const errorHandler = source.split('onError: (message) => {')[1]?.split('// The server emits both modern user-input')[0] ?? '';
+  const rollover = source.split('const maybeRollover = () => {')[1]?.split('};')[0] ?? '';
+  assert.match(disconnected, /approvalInFlightRef\.current/);
+  assert.match(errorHandler, /pendingRef\.current \|\| approvalInFlightRef\.current/);
+  assert.match(rollover, /pendingRef\.current \|\| approvalInFlightRef\.current/);
+  assert.match(source, /if \(pendingRef\.current \|\| approvalInFlightRef\.current\)/);
+  assert.match(source, /approvalInFlightRef\.current = approved/);
+  assert.match(source, /approvalInFlightRef\.current = false/);
+});
+
+test('duplicate approval cards are rejected while another action is awaiting approval or processing', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  const approvalHandler = source.split("if (message.type === 'repair.approval.request')")[1]?.split("if (message.type === 'repair.approval.received')")[0] ?? '';
+  assert.match(approvalHandler, /pendingRef\.current \|\| approvalInFlightRef\.current/);
+  assert.match(approvalHandler, /repair\.approval\.response/);
+  assert.match(approvalHandler, /approved: false/);
 });
