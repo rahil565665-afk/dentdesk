@@ -836,10 +836,41 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     }
   }
 
+  function appendBrowserFallbackTranscript(text: string) {
+    const cleaned = text.trim();
+    if (!cleaned) return;
+    setTranscript((rows) => {
+      const last = rows[rows.length - 1];
+      if (last?.role === 'assistant') {
+        return [...rows.slice(0, -1), { role: 'assistant', text: last.text + cleaned }];
+      }
+      return [...rows, { role: 'assistant', text: cleaned }];
+    });
+  }
+
+  function consumeBrowserFallbackText(spokenText: string) {
+    if (!spokenText.trim() || pendingBrowserSpeechTextRef.current.length === 0) return;
+    const pendingText = pendingBrowserSpeechTextRef.current.join('');
+    const index = pendingText.indexOf(spokenText);
+    if (index >= 0) {
+      const remaining = pendingText.slice(index + spokenText.length);
+      pendingBrowserSpeechTextRef.current = remaining ? [remaining] : [];
+      return;
+    }
+    // Pipecat may normalize whitespace or combine two LLM sentences before
+    // emitting the TTS text event. Do not guess at a partial prefix in that case.
+    if (pendingText.replace(/\\s+/g, ' ').trim() === spokenText.replace(/\\s+/g, ' ').trim()) {
+      pendingBrowserSpeechTextRef.current = [];
+    }
+  }
+
   function flushBrowserFallbackSpeech() {
     if (!speechOutputUnavailableRef.current || pendingBrowserSpeechTextRef.current.length === 0) return;
     const pendingText = pendingBrowserSpeechTextRef.current.splice(0);
-    speakBrowserFallbackSpeech(pendingText);
+    const combined = pendingText.join('').trim();
+    if (!combined) return;
+    appendBrowserFallbackTranscript(combined);
+    speakBrowserFallbackSpeech([combined]);
   }
 
   function clearTurnResponseTimer() {
@@ -1435,7 +1466,16 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               firstAssistantTextLogged = true;
               logStartup('first-assistant-llm-text');
             }
-            if (!selectedTextOnly) return;
+            if (!selectedTextOnly) {
+              // Keep the original model text as a recovery buffer. If Gemini
+              // TTS fails before or during audio output, only the unspoken tail
+              // is handed to the browser's local speech engine.
+              pendingBrowserSpeechTextRef.current.push(data.text);
+              if (speechOutputUnavailableRef.current) {
+                appendBrowserFallbackTranscript(data.text);
+              }
+              return;
+            }
             const text = data.text;
             setTranscript((rows) => {
               const last = rows[rows.length - 1];
@@ -1466,7 +1506,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             });
           },
           onBotLlmStopped: () => {
-            if (!selectedTextOnly) return;
+            if (!selectedTextOnly) {
+              flushBrowserFallbackSpeech();
+              return;
+            }
             if (llmRetryInProgressRef.current) {
               setTranscript((rows) => {
                 const last = rows[rows.length - 1];
@@ -1522,6 +1565,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (selectedTextOnly) return;
             llmRetryInProgressRef.current = false;
             if (!data.text?.trim()) return;
+            consumeBrowserFallbackText(data.text);
+            if (speechOutputUnavailableRef.current) return;
             const segmentId = data.segment_id ?? null;
             const outputType = data.output_type ?? 'unknown';
             const spokenStatus = data.spoken_status ?? 'unknown';
@@ -1552,11 +1597,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             setError('');
             const sameSegment = segmentId === null || segmentId === outputSegmentRef.current;
             outputSegmentRef.current = segmentId;
-            if (speechOutputUnavailableRef.current) {
-              speakBrowserFallbackSpeech([data.text]);
-            } else {
-              pendingBrowserSpeechTextRef.current.push(data.text);
-            }
             setTranscript((rows) => {
               const last = rows[rows.length - 1];
               if (sameSegment && last?.role === 'assistant') {
