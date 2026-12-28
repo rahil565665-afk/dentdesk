@@ -819,7 +819,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     if (!text) return;
     // Track what has been handed to the browser so a later server fallback
     // message cannot replay it, even when local speech playback is unavailable.
-    browserFallbackSpokenTextRef.current = `${browserFallbackSpokenTextRef.current} ${"function () { [native code] }"}`.trim().slice(-16_000);
+    browserFallbackSpokenTextRef.current = (browserFallbackSpokenTextRef.current + ' ' + text).trim().slice(-16_000);
     try {
       if (typeof window === 'undefined' || !window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') {
         setError('Gemini speech is temporarily unavailable, and this browser does not provide local speech playback. The conversation remains available in the transcript.');
