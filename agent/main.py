@@ -2253,56 +2253,57 @@ RECOVERED SESSION SAFETY (highest priority):
     # This is memory-only: it is never written to diagnostics or application logs.
     tts_fallback_state: dict[str, str | None] = {"text": None}
 
-    @tts.event_handler("on_connected")
-    async def on_gemini_tts_connected(_service: Any) -> None:
-        tts_logger.info("Gemini TTS service connected (session=%s)", session_id)
-        record_diagnostic(
-            "tts_provider_connected",
-            code="tts_connected",
-            provider="gemini",
-            processor=type(tts).__name__,
-        )
-
-    @tts.event_handler("on_disconnected")
-    async def on_gemini_tts_disconnected(_service: Any) -> None:
-        tts_logger.warning("Gemini TTS service disconnected (session=%s)", session_id)
-        record_diagnostic(
-            "tts_provider_disconnected",
-            severity="warning",
-            code="tts_disconnected",
-            provider="gemini",
-            processor=type(tts).__name__,
-        )
-
-    @tts.event_handler("on_connection_error")
-    async def on_gemini_tts_connection_error(_service: Any, error: str) -> None:
-        # Keep the original provider payload out of logs and persistent diagnostics.
-        error_code = classify_voice_provider_error(error)
-        tts_logger.warning(
-            "Gemini TTS provider error (session=%s error_code=%s)",
-            session_id,
-            error_code,
-        )
-        record_diagnostic(
-            "tts_provider_error",
-            severity="error",
-            code=error_code,
-            provider="gemini",
-            processor=type(tts).__name__,
-        )
-
-    @tts.event_handler("on_tts_request")
-    async def on_gemini_tts_request(_service: Any, _context_id: str, text: str) -> None:
-        # Retain this request only in memory so the active browser can speak it
-        # locally if Gemini rejects the synthesis request. Never persist the text.
-        tts_fallback_state["text"] = prepare_gemini_tts_browser_fallback(text)
-        # Character counts let us compare synthesis load without logging legal intake text.
-        tts_logger.info(
-            "Gemini TTS request started (session=%s chars=%d)",
-            session_id,
-            len(text),
-        )
-
+    if tts is not None:
+        @tts.event_handler("on_connected")
+        async def on_gemini_tts_connected(_service: Any) -> None:
+            tts_logger.info("Gemini TTS service connected (session=%s)", session_id)
+            record_diagnostic(
+                "tts_provider_connected",
+                code="tts_connected",
+                provider="gemini",
+                processor=type(tts).__name__,
+            )
+    
+        @tts.event_handler("on_disconnected")
+        async def on_gemini_tts_disconnected(_service: Any) -> None:
+            tts_logger.warning("Gemini TTS service disconnected (session=%s)", session_id)
+            record_diagnostic(
+                "tts_provider_disconnected",
+                severity="warning",
+                code="tts_disconnected",
+                provider="gemini",
+                processor=type(tts).__name__,
+            )
+    
+        @tts.event_handler("on_connection_error")
+        async def on_gemini_tts_connection_error(_service: Any, error: str) -> None:
+            # Keep the original provider payload out of logs and persistent diagnostics.
+            error_code = classify_voice_provider_error(error)
+            tts_logger.warning(
+                "Gemini TTS provider error (session=%s error_code=%s)",
+                session_id,
+                error_code,
+            )
+            record_diagnostic(
+                "tts_provider_error",
+                severity="error",
+                code=error_code,
+                provider="gemini",
+                processor=type(tts).__name__,
+            )
+    
+        @tts.event_handler("on_tts_request")
+        async def on_gemini_tts_request(_service: Any, _context_id: str, text: str) -> None:
+            # Retain this request only in memory so the active browser can speak it
+            # locally if Gemini rejects the synthesis request. Never persist the text.
+            tts_fallback_state["text"] = prepare_gemini_tts_browser_fallback(text)
+            # Character counts let us compare synthesis load without logging legal intake text.
+            tts_logger.info(
+                "Gemini TTS request started (session=%s chars=%d)",
+                session_id,
+                len(text),
+            )
+    
     transport = FastAPIWebsocketTransport(
         websocket=websocket,
         params=FastAPIWebsocketParams(
@@ -2316,31 +2317,42 @@ RECOVERED SESSION SAFETY (highest priority):
     context = LLMContext(tools=tools)
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
-        user_params=_voice_user_aggregator_params("native", text_only=text_only),
+        user_params=None if use_live_voice else _voice_user_aggregator_params("native", text_only=text_only),
     )
     response_pacing = HumanResponsePacingProcessor()
     audio_ingress_metrics = VoiceAudioIngressMetrics()
     audio_ingress_observer = VoiceAudioIngressObserver(audio_ingress_metrics)
+    def observe_assistant_text(text: str) -> None:
+        llm_recovery_state["assistant_response_started"] = True
+        if use_live_voice and isinstance(text, str) and text.strip():
+            previous = tts_fallback_state.get("text") or ""
+            tts_fallback_state["text"] = prepare_gemini_tts_browser_fallback(previous + text)
+
     pipeline_diagnostics_observer = VoicePipelineDiagnosticsObserver(
         record_diagnostic,
-        on_llm_text=lambda: llm_recovery_state.__setitem__("assistant_response_started", True),
+        on_llm_text=observe_assistant_text,
     )
     # Observability is attached to the worker as non-invasive observers. Do not
     # insert diagnostics processors into the speech path: a monitoring failure
     # must never make STT, TTS, or Gemini unusable.
-    # Text-only sessions have no audio input/output, so do not start STT or TTS.
-    pipeline_processors = [transport.input()]
-    if not text_only:
-        pipeline_processors.append(stt)
-    pipeline_processors.extend([user_aggregator, response_pacing, llm])
-    if not text_only:
-        pipeline_processors.extend([tts_sentence_batcher, tts])
-    pipeline_processors.extend([transport.output(), assistant_aggregator])
+    # Gemini Live fuses incoming audio, model generation and outgoing audio
+    # into one persistent session. The old cascade remains an explicit rollback
+    # via GEMINI_VOICE_ARCHITECTURE=cascade.
+    if use_live_voice:
+        pipeline_processors = [transport.input(), user_aggregator, llm, transport.output(), assistant_aggregator]
+    else:
+        pipeline_processors = [transport.input()]
+        if stt is not None:
+            pipeline_processors.append(stt)
+        pipeline_processors.extend([user_aggregator, response_pacing, llm])
+        if tts is not None and tts_sentence_batcher is not None:
+            pipeline_processors.extend([tts_sentence_batcher, tts])
+        pipeline_processors.extend([transport.output(), assistant_aggregator])
     pipeline = Pipeline(pipeline_processors)
     if text_only:
-        session_logger.info(
-            "Text-only pipeline excludes speech recognition and speech synthesis services"
-        )
+        session_logger.info("Text-only pipeline excludes speech recognition and speech synthesis services")
+    elif use_live_voice:
+        session_logger.info("Gemini Live unified audio pipeline active; no separate STT or TTS processors")
     worker = PipelineWorker(
         pipeline,
         observers=[audio_ingress_observer, pipeline_diagnostics_observer],
