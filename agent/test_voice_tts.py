@@ -285,6 +285,39 @@ class GoogleQuotaDiagnosticTests(unittest.TestCase):
         self.assertEqual(result["quotaDimension"], "tokens_per_minute")
         self.assertEqual(result["httpStatus"], 429)
 
+    def test_extracts_sdk_details_and_retry_after_header_without_logging_payload(self):
+        from types import SimpleNamespace
+        from voice_diagnostics import extract_google_quota_diagnostics
+
+        error = SimpleNamespace(
+            code=429,
+            details={
+                "error": {
+                    "code": 429,
+                    "status": "RESOURCE_EXHAUSTED",
+                    "details": [{
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [{
+                            "quotaMetric": "generativelanguage.googleapis.com/generate_requests",
+                            "quotaId": "GenerateRequestsPerDayPerProjectPerModel",
+                            "quotaValue": "100",
+                            "quotaDimensions": {"model": "gemini-3.8-live", "location": "global"},
+                        }],
+                    }],
+                }
+            },
+            response=SimpleNamespace(
+                headers={"Retry-After": "46815"},
+                text="",
+                status_code=429,
+            ),
+        )
+        result = extract_google_quota_diagnostics(error)
+        self.assertEqual(result["quotaDimension"], "requests_per_day")
+        self.assertEqual(result["quotaId"], "GenerateRequestsPerDayPerProjectPerModel")
+        self.assertEqual(result["retryAfterSeconds"], 46815)
+        self.assertEqual(result["httpStatus"], 429)
+
     def test_unknown_429_is_marked_unknown_not_guessed(self):
         from voice_diagnostics import extract_google_quota_diagnostics
 
