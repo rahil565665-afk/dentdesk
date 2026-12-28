@@ -1512,6 +1512,19 @@ async def _run_session(
                     })
                 return
 
+            other_action_in_progress = any(
+                key != fingerprint and attempt.get("status") in {"awaiting_approval", "processing"}
+                for key, attempt in booking_attempts.items()
+            )
+            if other_action_in_progress:
+                await emit_booking_result(calendar_booked=False, error_code="booking_action_already_in_progress")
+                await params.result_callback({
+                    "ok": False,
+                    "code": "booking_action_already_in_progress",
+                    "message": "Another consultation booking is already awaiting approval or calendar processing. Do not open another approval. Finish or verify that request before starting a different booking.",
+                })
+                return
+
             # Set the guard before the first await that can request approval.
             # A duplicated model tool call for identical details is now blocked.
             booking_attempts[fingerprint] = {"status": "awaiting_approval"}
@@ -1563,6 +1576,18 @@ async def _run_session(
                     "ok": False,
                     "code": "calendar_slot_unavailable",
                     "message": "That consultation time changed or is no longer available. Nothing was booked; check live availability again.",
+                })
+                return
+            # The availability check itself can take long enough for the caller
+            # to change their mind; check the latest committed turn one last time
+            # immediately before the external booking write.
+            if latest_caller_withdrew_booking():
+                booking_attempts[fingerprint] = {"status": "declined"}
+                await emit_booking_result(calendar_booked=False, error_code="booking_consent_withdrawn")
+                await params.result_callback({
+                    "ok": False,
+                    "code": "booking_consent_withdrawn",
+                    "message": "The caller withdrew consent. Nothing was booked. Do not submit or request approval again unless the caller makes a new request.",
                 })
                 return
 
