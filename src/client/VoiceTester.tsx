@@ -8,6 +8,7 @@ import { AudioLines, Check, CircleStop, Headphones, Mic, MicOff, Phone, ShieldAl
 import type { Company, VoiceStatus } from './types.js';
 import {
   buildVoiceResumeMessages,
+  buildBrowserOpeningGreeting,
   createTransportReadyMessageQueue,
   getMicrophoneRecoveryDelayMs,
   chooseMicrophoneDeviceId,
@@ -219,7 +220,7 @@ function BotAudioOutput({
   return <audio ref={audioRef} autoPlay playsInline aria-hidden="true" />;
 }
 
-function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false, textOnly = false): string {
+function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false, textOnly = false, browserGreeting = false): string {
   const url = new URL(agentUrl, window.location.origin);
   if (url.origin !== window.location.origin || url.pathname !== '/api/voice') {
     throw new Error('The voice runtime must use this application’s Vercel deployment.');
@@ -232,6 +233,8 @@ function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false, te
   else url.searchParams.delete('resume');
   if (textOnly) url.searchParams.set('text_only', '1');
   else url.searchParams.delete('text_only');
+  if (browserGreeting && !resume && !textOnly) url.searchParams.set('browser_greeting', '1');
+  else url.searchParams.delete('browser_greeting');
   return url.toString();
 }
 export function VoiceTester({ tenant }: { tenant: Company }) {
@@ -934,6 +937,29 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     const repeatInterruptedAssistantSpeech = resumeSession
       && interruptedAssistantSpeechRef.current
       && !selectedTextOnly;
+    const browserGreetingText = !resumeSession && !selectedTextOnly
+      ? buildBrowserOpeningGreeting(
+        tenant.receptionist_config?.firm_name || tenant.name,
+        tenant.receptionist_config?.greeting,
+      )
+      : null;
+    const browserGreetingEnabled = Boolean(
+      browserGreetingText
+      && typeof window !== 'undefined'
+      && window.speechSynthesis
+      && typeof SpeechSynthesisUtterance !== 'undefined',
+    );
+    let browserGreetingFallbackRequested = false;
+    let browserGreetingFallbackSent = false;
+    let clientMessageReady = false;
+    let sendBrowserGreetingFallback: (() => void) | null = null;
+    const requestBrowserGreetingFallback = () => {
+      if (!browserGreetingEnabled || browserGreetingFallbackRequested) return;
+      browserGreetingFallbackRequested = true;
+      setTranscript((rows) => rows.filter((item, index) => !(index === 0 && item.role === 'assistant' && item.text === browserGreetingText)));
+      conversationRef.current = conversationRef.current.filter((item, index) => !(index === 0 && item.role === 'assistant' && item.text === browserGreetingText));
+      sendBrowserGreetingFallback?.();
+    };
     clearTurnResponseTimer();
     if (recoveryTimerRef.current !== null) window.clearTimeout(recoveryTimerRef.current);
     recoveryTimerRef.current = null;
@@ -960,6 +986,37 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       setElapsed(0);
       callLogIdRef.current = null;
       recoveryAttemptsRef.current = 0;
+    }
+    if (browserGreetingEnabled && browserGreetingText) {
+      const greetingRow: Transcript = { role: 'assistant', text: browserGreetingText };
+      setTranscript([greetingRow]);
+      conversationRef.current = [greetingRow];
+      const utterance = new SpeechSynthesisUtterance(browserGreetingText);
+      utterance.lang = 'en-US';
+      utterance.rate = 0.98;
+      utterance.pitch = 1;
+      utterance.onstart = () => console.info('[CounselDesk voice startup]', {
+        stage: 'browser-opening-greeting-started',
+        at: new Date().toISOString(),
+      });
+      utterance.onend = () => console.info('[CounselDesk voice startup]', {
+        stage: 'browser-opening-greeting-finished',
+        at: new Date().toISOString(),
+      });
+      utterance.onerror = (event) => {
+        console.warn('[CounselDesk voice startup]', {
+          stage: 'browser-opening-greeting-failed',
+          error: event.error,
+          at: new Date().toISOString(),
+        });
+        requestBrowserGreetingFallback();
+      };
+      try {
+        window.speechSynthesis.cancel();
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        requestBrowserGreetingFallback();
+      }
     }
     setPending(null);
     pendingRef.current = null;
@@ -993,7 +1050,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     let websocketConnectAttempted = false;
     runAbortRef.current = runController;
     try {
-      const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id, resumeSession, selectedTextOnly);
+      const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id, resumeSession, selectedTextOnly, browserGreetingEnabled);
       const startupStartedAt = performance.now();
       let clientForStartupMetrics: PipecatClient | null = null;
       const startupMetricQueue = createTransportReadyMessageQueue((metric: { stage: string; elapsedMs: number }) => {
@@ -1037,6 +1094,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       let scheduleMicrophoneRecovery: (() => void) | null = null;
       let reacquireMicrophoneInput: ((reason: string, attempt: number) => Promise<void>) | null = null;
       let restartMicrophoneForIngressStall: (() => void) | null = null;
+      let browserAudioReady = false;
+      let voiceTransportConnected = false;
       const client = new PipecatClient({
         transport: new WebSocketTransport({
           serializer: new ProtobufFrameSerializer(),
@@ -1065,6 +1124,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onConnected: () => {
             transportConnectedRef.current = true;
+            voiceTransportConnected = true;
             logStartup('websocket-connected');
             // The socket is open, but Pipecat may still be completing its ready handshake.
             // Keep diagnostics queued until await client.connect() has resolved.
@@ -1439,6 +1499,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           // the same Cartesia turn in current Pipecat clients.
           onUserInput: (data) => handleUserTranscript(data, client),
           onTrackStarted: (track, participant) => {
+            if (clientRef.current !== client || runController.signal.aborted) return;
             if (!participant?.local || track.kind !== 'audio') return;
             microphoneReadyRef.current = true;
             microphoneRecoveryAttempts = 0;
@@ -1457,6 +1518,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
           },
           onTrackStopped: (track, participant) => {
+            if (clientRef.current !== client || runController.signal.aborted) return;
             if (!participant?.local || track.kind !== 'audio') return;
             microphoneReadyRef.current = false;
             if (clientRef.current === client && !runController.signal.aborted) {
@@ -1473,6 +1535,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
           },
           onDeviceError: (deviceError) => {
+            if (clientRef.current !== client || runController.signal.aborted) return;
             if (deviceError.devices?.includes('mic')) {
               microphoneReadyRef.current = false;
               const message = deviceError.message || 'Microphone access failed. Allow microphone permission in your browser, select a working microphone, then try again.';
@@ -2232,11 +2295,21 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       clientForStartupMetrics = client;
       clientRef.current = client;
       setAudioClient(client);
+      sendBrowserGreetingFallback = () => {
+        if (!browserGreetingFallbackRequested || browserGreetingFallbackSent || !clientMessageReady || clientRef.current !== client) return;
+        browserGreetingFallbackSent = true;
+        try {
+          client.sendClientMessage('repair.opening.greeting.playback_failed', {});
+        } catch {
+          // A closed transport is already handled by the regular reconnect path.
+        }
+      };
       voicePhaseRef.current = 'connecting';
       setStatus('connecting');
       llmRetryInProgressRef.current = false;
 
       const startMicrophoneCapture = () => {
+        if (!browserAudioReady || !voiceTransportConnected) return;
         if (microphoneStartRequestedRef.current || runController.signal.aborted || clientRef.current !== client) return;
         microphoneStartRequestedRef.current = true;
         requestMicrophoneStart?.();
@@ -2359,6 +2432,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         // deliberately skips device initialization and requests no microphone.
         const playerWarmup = client.initDevices();
         void playerWarmup.then(() => {
+          browserAudioReady = true;
           logStartup('browser-audio-player-ready');
           // Start microphone capture as soon as the browser audio device is ready,
           // in parallel with the token/WebSocket/server handshake. Previously this
@@ -2376,7 +2450,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       // media options disabled at construction, client.connect() can establish
       // the WebSocket and remote audio player first. The microphone is enabled
       // asynchronously from onConnected after the transport is ready.
-      const tokenData = await getVoiceToken(runController.signal);
+      const [tokenData] = await Promise.all([
+        getVoiceToken(runController.signal),
+        voiceWarmupPromiseRef.current ?? Promise.resolve(),
+      ]);
       logStartup('voice-token-ready');
       recordStartupMetric('token_ready');
       if (runController.signal.aborted || clientRef.current !== client || sessionFailed) {
@@ -2413,6 +2490,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       if (!selectedTextOnly) rolloverTimerRef.current = window.setTimeout(maybeRollover, VOICE_CONNECTION_ROLLOVER_MS);
       lastHeartbeatAckRef.current = Date.now();
       await client.connect({ wsUrl: websocketUrl, token: tokenData.token });
+      clientMessageReady = true;
+      sendBrowserGreetingFallback?.();
       if (!runController.signal.aborted && clientRef.current === client && !sessionFailed) {
         // Pipecat only permits sendClientMessage after connect() has resolved.
         startupMetricQueue.markReady();
