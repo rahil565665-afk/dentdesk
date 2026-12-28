@@ -533,24 +533,27 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       // same short-lived signed token to pre-load this tenant's config into
       // that worker while the user is still on the voice screen. The next
       // WebSocket handshake can reuse the 5-second tenant-scoped cache.
-      const configStartedAt = performance.now();
-      void fetch('/api/voice', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          Accept: 'application/json',
-          Authorization: `Bearer ${tokenData.token}`,
-          'X-Tenant-Id': tenant.id,
-        },
-        signal: configWarmupController.signal,
-      }).then((response) => {
-        console.info('[CounselDesk voice startup]', {
-          stage: 'tenant-config-prewarm-complete',
-          status: response.status,
-          elapsedMs: Math.round(performance.now() - configStartedAt),
-          at: new Date().toISOString(),
+      void warmup.then(() => {
+        if (cancelled || configWarmupController.signal.aborted) return;
+        const configStartedAt = performance.now();
+        return fetch('/api/voice', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${tokenData.token}`,
+            'X-Tenant-Id': tenant.id,
+          },
+          signal: configWarmupController.signal,
+        }).then((response) => {
+          console.info('[CounselDesk voice startup]', {
+            stage: 'tenant-config-prewarm-complete',
+            status: response.status,
+            elapsedMs: Math.round(performance.now() - configStartedAt),
+            at: new Date().toISOString(),
+          });
+          if (!response.ok) throw new Error('Tenant voice prewarm failed.');
         });
-        if (!response.ok) throw new Error('Tenant voice prewarm failed.');
       }).catch((cause: unknown) => {
         if (!configWarmupController.signal.aborted) {
           const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
