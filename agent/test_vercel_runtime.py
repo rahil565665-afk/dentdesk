@@ -498,7 +498,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("insertVoiceDiagnosticEvents(id, input.events)", api_source)
         self.assertIn("/api/tenants/\u0024{encodeURIComponent(tenant.id)}/voice-diagnostics", client_source)
         self.assertIn('logging.getLogger("voice.stt").info("Gemini speech recognition selected as primary")', source)
-        self.assertIn('logging.getLogger("voice.tts").info("Gemini speech synthesis selected as primary")', source)
+        self.assertIn('tts = create_gemini_tts_service()', source)
         self.assertIn('"speech_input_unavailable"', source)
         self.assertIn('"speech_output_unavailable"', source)
         self.assertNotIn("cartesia_tts_service", source)
