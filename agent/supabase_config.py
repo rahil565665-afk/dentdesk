@@ -9,6 +9,7 @@ clinic.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import logging
 import os
@@ -30,26 +31,26 @@ class TenantConfigError(RuntimeError):
 _BridgeContext = tuple[str, str, str, str]
 _bridge_context: ContextVar[_BridgeContext | None] = ContextVar("counseldesk_bridge_context", default=None)
 
-# Keep one bounded connection pool for the Node bridge on each warm Vercel
-# Python worker. The previous implementation created and closed an AsyncClient
-# for every config/log operation, forcing repeated TCP/TLS handshakes at startup.
-_bridge_http_client: httpx.AsyncClient | None = None
+# Keep bounded connection pools per event loop on each warm Vercel worker.
+# This avoids repeated TCP/TLS handshakes without reusing an AsyncClient across
+# distinct event loops in isolated/test invocations.
+_bridge_http_clients: dict[int, httpx.AsyncClient] = {}
 _bridge_http_client_lock = threading.Lock()
 
 # The dashboard prewarms the authenticated firm's config while its voice panel
-# is open. A short tenant-keyed cache lets the subsequent WS connect skip another
-# Python -> Node -> tenant-Supabase fetch. Secrets remain server-side and the TTL
-# is deliberately short so dashboard edits are quickly reflected.
+# is open. The short cache avoids re-fetching the same profile during the WS
+# handshake; its TTL keeps dashboard edits quickly reflected.
 _COMPANY_CONFIG_CACHE_TTL_SECONDS = 5.0
 _company_config_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _company_config_cache_lock = threading.Lock()
 
 
 def _get_bridge_http_client() -> httpx.AsyncClient:
-    global _bridge_http_client
+    loop_id = id(asyncio.get_running_loop())
     with _bridge_http_client_lock:
-        if _bridge_http_client is None or _bridge_http_client.is_closed:
-            _bridge_http_client = httpx.AsyncClient(
+        client = _bridge_http_clients.get(loop_id)
+        if client is None or client.is_closed:
+            client = httpx.AsyncClient(
                 timeout=httpx.Timeout(8.0),
                 limits=httpx.Limits(
                     max_connections=40,
@@ -58,7 +59,8 @@ def _get_bridge_http_client() -> httpx.AsyncClient:
                 ),
                 follow_redirects=False,
             )
-        return _bridge_http_client
+            _bridge_http_clients[loop_id] = client
+        return client
 
 
 def set_bridge_context(tenant_id: str, signing_secret: str, dashboard_origin: str, tenant_cookie: str) -> Token[_BridgeContext | None]:
