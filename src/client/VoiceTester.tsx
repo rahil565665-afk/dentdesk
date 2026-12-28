@@ -274,6 +274,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const speechFailoverNoticeRef = useRef(false);
   const approvalInFlightRef = useRef(false);
   const speechOutputUnavailableRef = useRef(false);
+  const speechInputUnavailableNoticeRef = useRef(false);
   const pendingBrowserSpeechTextRef = useRef<string[]>([]);
   const browserSpeechFallbackNoticeRef = useRef(false);
   const pendingRef = useRef<Pending | null>(pending);
@@ -920,6 +921,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     speechFailoverNoticeRef.current = false;
     approvalInFlightRef.current = false;
     speechOutputUnavailableRef.current = false;
+    speechInputUnavailableNoticeRef.current = false;
     pendingBrowserSpeechTextRef.current = [];
     browserSpeechFallbackNoticeRef.current = false;
     cancelBrowserFallbackSpeech();
@@ -1303,6 +1305,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 flushBrowserFallbackSpeech();
               } else if (failure.speechDirection === 'input') {
                 setSttStatus({ provider: 'gemini', state: 'error', errorCode: failure.code });
+                if (!speechInputUnavailableNoticeRef.current) {
+                  speechInputUnavailableNoticeRef.current = true;
+                  appendTranscript({ role: 'system', text: 'Gemini speech recognition is recovering. Please pause briefly, then repeat your last answer once.' });
+                }
               }
               console.warn('[CounselDesk voice fallback]', {
                 event: failure.speechDirection === 'output'
@@ -1315,7 +1321,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 direction: failure.speechDirection,
                 at: diagnosticAt,
               });
-              setError(failure.message);
+              // Recoverable speech errors are status changes, not call failures.
+              // TTS text is played by the browser fallback; STT errors are shown once.
+              setError('');
               return;
             }
             setError(failure.message);
@@ -1841,9 +1849,16 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 const speechMessage = speechInputUnavailable
                   ? 'Gemini speech recognition is temporarily unavailable. The call remains connected.'
                   : 'Gemini speech output is temporarily unavailable. The call remains connected.';
-                setError(speechMessage);
+                // The TTS fallback speaks the original LLM text locally. Keep
+                // the error out of the blocking banner; for STT, surface one
+                // transcript notice and retain the provider status indicator.
+                setError('');
                 if (speechInputUnavailable) {
                   setSttStatus({ provider: 'gemini', state: 'error', errorCode: code });
+                  if (!speechInputUnavailableNoticeRef.current) {
+                    speechInputUnavailableNoticeRef.current = true;
+                    appendTranscript({ role: 'system', text: 'Gemini speech recognition is recovering. Please pause briefly, then repeat your last answer once.' });
+                  }
                 }
                 console.warn('[CounselDesk voice diagnostics]', {
                   event: speechInputUnavailable
