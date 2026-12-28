@@ -1,0 +1,188 @@
+"""Gemini voice-output resilience: batch short replies and retry brief provider throttles."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncGenerator
+from typing import Any
+
+from pipecat.frames.frames import (
+    ErrorFrame,
+    Frame,
+    InterruptionFrame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMTextFrame,
+    TextType,
+    TTSAudioRawFrame,
+)
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.services.google.tts import GeminiTTSService, traced_tts
+from pipecat.services.tts_service import TextAggregationMode
+from pipecat.utils.text.simple_text_aggregator import SimpleTextAggregator
+
+
+GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS = (0.35, 0.9)
+
+
+def is_retryable_gemini_tts_rate_limit(error: Any) -> bool:
+    """Retry only explicit throttling/quota errors, never arbitrary provider failures."""
+    message = str(error or "").casefold()
+    return any(
+        marker in message
+        for marker in (
+            "429",
+            "resource_exhausted",
+            "resource exhausted",
+            "rate limit",
+            "rate_limit",
+            "too many requests",
+            "quota exceeded",
+        )
+    )
+
+
+class GeminiResponseSentenceBatcher(FrameProcessor):
+    """Coalesce pairs of completed assistant sentences before they reach Gemini TTS.
+
+    Pipecat's default sentence mode makes one Gemini request per sentence. This
+    processor keeps the assistant's text stream intact for the transcript/LLM
+    context, but forwards two adjacent sentences as one LLMTextFrame. The final
+    sentence is flushed at response end, so one-sentence replies keep low latency.
+    """
+
+    def __init__(self, *, batch_size: int = 2):
+        super().__init__()
+        self._batch_size = max(1, min(int(batch_size), 4))
+        self._aggregator = self._new_aggregator()
+        self._pending_sentences: list[str] = []
+        self._source_frame: LLMTextFrame | None = None
+
+    @staticmethod
+    def _new_aggregator() -> SimpleTextAggregator:
+        return SimpleTextAggregator(
+            aggregation_type=TextType.SENTENCE,
+            language="en-US",
+        )
+
+    async def _collect_remaining(self) -> None:
+        remaining = await self._aggregator.flush()
+        if remaining and remaining.text.strip():
+            self._pending_sentences.append(remaining.text.strip())
+
+    async def _emit_pending(self) -> None:
+        if not self._pending_sentences:
+            self._source_frame = None
+            return
+        combined = " ".join(part.strip() for part in self._pending_sentences if part.strip())
+        source = self._source_frame
+        self._pending_sentences.clear()
+        self._source_frame = None
+        if not combined:
+            return
+
+        frame = LLMTextFrame(combined)
+        if source is not None:
+            frame.skip_tts = source.skip_tts
+            frame.append_to_context = source.append_to_context
+            frame.includes_inter_frame_spaces = True
+            if hasattr(source, "text_type"):
+                frame.text_type = source.text_type
+            if hasattr(source, "context_id"):
+                frame.context_id = source.context_id
+            if getattr(source, "pts", None) is not None:
+                frame.pts = source.pts
+        await self.push_frame(frame, FrameDirection.DOWNSTREAM)
+
+    async def _flush_response(self) -> None:
+        await self._collect_remaining()
+        await self._emit_pending()
+        self._aggregator = self._new_aggregator()
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+
+        if direction != FrameDirection.DOWNSTREAM:
+            await self.push_frame(frame, direction)
+            return
+
+        if isinstance(frame, InterruptionFrame):
+            # Never speak the buffered tail of an answer the caller interrupted.
+            self._pending_sentences.clear()
+            self._source_frame = None
+            self._aggregator = self._new_aggregator()
+            await self.push_frame(frame, direction)
+            return
+
+        if isinstance(frame, LLMFullResponseStartFrame):
+            await self._flush_response()
+            await self.push_frame(frame, direction)
+            return
+
+        if isinstance(frame, LLMTextFrame) and frame.skip_tts is not True:
+            if self._source_frame is None:
+                self._source_frame = frame
+            async for sentence in self._aggregator.aggregate(frame.text):
+                if sentence.text.strip():
+                    self._pending_sentences.append(sentence.text.strip())
+                if len(self._pending_sentences) >= self._batch_size:
+                    await self._emit_pending()
+            return
+
+        if isinstance(frame, LLMFullResponseEndFrame):
+            await self._flush_response()
+            await self.push_frame(frame, direction)
+            return
+
+        # Preserve ordering if a tool/control frame arrives between text chunks.
+        if isinstance(frame, LLMTextFrame) and frame.skip_tts is True:
+            await self._flush_response()
+            await self.push_frame(frame, direction)
+            return
+        if self._pending_sentences or self._source_frame is not None:
+            await self._flush_response()
+        await self.push_frame(frame, direction)
+
+
+class RateLimitRetryGeminiTTSService(GeminiTTSService):
+    """Retry short Gemini TTS throttles before surfacing an error to the browser."""
+
+    @traced_tts
+    async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame, None]:
+        delays = GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS
+        for attempt in range(len(delays) + 1):
+            audio_emitted = False
+            retry_error: ErrorFrame | None = None
+            async for frame in super().run_tts(text, context_id):
+                if isinstance(frame, TTSAudioRawFrame):
+                    audio_emitted = True
+                if isinstance(frame, ErrorFrame) and is_retryable_gemini_tts_rate_limit(
+                    getattr(frame, "error", "")
+                ):
+                    retry_error = frame
+                    break
+                yield frame
+
+            if retry_error is None:
+                return
+            # Never replay a sentence if a provider emitted any part of its audio.
+            if audio_emitted or attempt >= len(delays):
+                yield retry_error
+                return
+
+            logging = __import__("logging").getLogger("voice.tts")
+            logging.warning(
+                "Gemini TTS rate limit; retrying before declaring speech unavailable (attempt=%d/%d)",
+                attempt + 1,
+                len(delays),
+            )
+            await asyncio.sleep(delays[attempt])
+
+
+__all__ = [
+    "GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS",
+    "GeminiResponseSentenceBatcher",
+    "RateLimitRetryGeminiTTSService",
+    "is_retryable_gemini_tts_rate_limit",
+    "TextAggregationMode",
+]
