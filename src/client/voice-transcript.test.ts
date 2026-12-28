@@ -26,16 +26,26 @@ test('ignores empty assistant output', () => {
   assert.equal(shouldRenderAssistantOutput(new Set<string>(), '  '), false);
 });
 
-test('voice connection is not gated by microphone permission or the health warm-up', () => {
+test('voice startup waits for app warm-up and gates microphone capture on player and transport readiness', () => {
   const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
   assert.match(source, /enableMic:\s*false/);
   assert.match(source, /onConnected:\s*\(\)\s*=>\s*\{/);
   assert.match(source, /client\.enableMic\(true\)/);
   assert.match(source, /const playerWarmup = client\.initDevices\(\)/);
-  assert.match(source, /logStartup\('browser-audio-player-ready'\)/);
+  assert.match(source, /browserAudioReady = true/);
+  assert.match(source, /voiceTransportConnected = true/);
+  assert.match(source, /if \(!browserAudioReady \|\| !voiceTransportConnected\) return/);
+  assert.match(source, /voiceWarmupPromiseRef\.current \?\? Promise\.resolve\(\)/);
   assert.match(source, /await client\.connect\(/);
   assert.doesNotMatch(source, /await client\.initDevices\(/);
-  assert.doesNotMatch(source, /warmupReady/);
+});
+
+test('opening greeting is spoken by the browser immediately and only falls back to Gemini when playback fails', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.match(source, /buildBrowserOpeningGreeting\(/);
+  assert.match(source, /new SpeechSynthesisUtterance\(browserGreetingText\)/);
+  assert.match(source, /browser_greeting/);
+  assert.match(source, /repair\.opening\.greeting\.playback_failed/);
 });
 
 test('unexpected disconnects can recover during speaking or processing but never replay pending approval', () => {
