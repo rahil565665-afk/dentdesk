@@ -12,7 +12,7 @@ from loguru import logger as pipecat_logger
 
 from main import (
     APP, ApprovalGate, HUMAN_RESPONSE_PAUSE_SECONDS, _booking_status, _finish_call_is_authorized,
-    _opening_greeting, _claim_client_ready , _legal_intake_prompt_context, _restore_voice_context, _safe_interrupted_assistant_question, _tenant_signing_secret, _voice_claims_from_token,
+    _opening_greeting, _claim_client_ready, _legal_intake_prompt_context, _restore_voice_context, _safe_interrupted_assistant_question, _tenant_signing_secret, _voice_claims_from_token,
     _voice_user_aggregator_params,
     _instrument_websocket_lifecycle,
     VoiceAudioIngressObserver, VoiceAudioIngressMetrics, VoicePipelineDiagnosticsObserver,
@@ -22,7 +22,6 @@ from main import (
 from pipecat.frames.frames import InputAudioRawFrame, LLMTextFrame
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
-from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 from supabase_config import (
     TenantConfigError,
     _bridge_headers,
@@ -388,19 +387,17 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("repair.transcription.empty", handler)
 
 
-    def test_cartesia_uses_external_turn_detection_instead_of_local_smart_turn(self):
-        params = _voice_user_aggregator_params("cartesia")
-        self.assertIsInstance(params.user_turn_strategies, ExternalUserTurnStrategies)
+    def test_all_audio_sessions_use_vad_then_final_gemini_transcript_fallback(self):
+        params = _voice_user_aggregator_params("native")
+        self.assertEqual(len(params.user_turn_strategies.start), 2)
+        self.assertEqual(type(params.user_turn_strategies.start[0]).__name__, "VADUserTurnStartStrategy")
+        self.assertEqual(type(params.user_turn_strategies.start[1]).__name__, "TranscriptionUserTurnStartStrategy")
+        self.assertFalse(params.user_turn_strategies.start[1]._use_interim)
         self.assertEqual(params.user_turn_stop_timeout, 5.0)
         self.assertIsNone(params.empty_user_turn)
 
-    def test_gemini_stt_keeps_the_default_pipecat_turn_detector(self):
-        params = _voice_user_aggregator_params("native")
-        self.assertIsNone(params.user_turn_strategies)
-        self.assertIsNone(params.empty_user_turn)
-
-    def test_text_only_cartesia_session_does_not_wait_for_missing_external_stt_turn_frames(self):
-        params = _voice_user_aggregator_params("cartesia", text_only=True)
+    def test_text_only_sessions_do_not_wait_for_audio_turn_frames(self):
+        params = _voice_user_aggregator_params("native", text_only=True)
         self.assertIsNone(params.user_turn_strategies)
         self.assertEqual(params.user_turn_stop_timeout, 5.0)
         self.assertIsNone(params.empty_user_turn)
@@ -500,11 +497,12 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("await requireTenantRole(req, id)", api_source)
         self.assertIn("insertVoiceDiagnosticEvents(id, input.events)", api_source)
         self.assertIn("/api/tenants/\u0024{encodeURIComponent(tenant.id)}/voice-diagnostics", client_source)
-        self.assertIn('@cartesia_tts_service.event_handler("on_connected")', source)
-        self.assertIn('@cartesia_tts_service.event_handler("on_disconnected")', source)
-        self.assertIn('@cartesia_tts_service.event_handler("on_connection_error")', source)
-        self.assertIn('"stt_provider_error"', source)
-        self.assertIn('"tts_provider_error"', source)
+        self.assertIn('logging.getLogger("voice.stt").info("Gemini speech recognition selected as primary")', source)
+        self.assertIn('logging.getLogger("voice.tts").info("Gemini speech synthesis selected as primary")', source)
+        self.assertIn('"speech_input_unavailable"', source)
+        self.assertIn('"speech_output_unavailable"', source)
+        self.assertNotIn("cartesia_tts_service", source)
+        self.assertNotIn("cartesia_stt_service", source)
 
     def test_bridge_uses_vercel_automation_bypass_header_when_configured(self):
         with patch.dict(os.environ, {"VERCEL_AUTOMATION_BYPASS_SECRET": "b" * 32}):
@@ -544,7 +542,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
                 key,
                 algorithm="HS256",
             )
-            self.assertEqual(_voice_claims_from_token(token, TENANT_A), ("cartesia", "v2.abc.def.ghi"))
+            self.assertEqual(_voice_claims_from_token(token, TENANT_A), ("native", "v2.abc.def.ghi"))
             # Existing firm connections may still use legacy V1 cookies; accept them during rotation.
             legacy_connection = "v1.abc.def.ghi"
             legacy_token = jwt.encode(
@@ -805,9 +803,10 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('@service.event_handler("on_connected")', session)
         self.assertIn('@service.event_handler("on_disconnected")', session)
         self.assertIn('@service.event_handler("on_connection_error")', session)
-        self.assertIn('@cartesia_stt_service.event_handler("on_turn_update")', session)
-        self.assertIn('@cartesia_stt_service.event_handler("on_turn_end")', session)
-        self.assertIn('"type": "repair.stt.failover"', session)
+        self.assertIn('("gemini", "gemini")', session)
+        self.assertIn('"provider": "disabled" if text_only else "gemini"', session)
+        self.assertNotIn("cartesia_stt_service", session)
+        self.assertNotIn("repair.stt.failover", session)
         self.assertIn("audio_ingress_metrics.snapshot()", session)
         self.assertIn("class VoiceAudioIngressObserver(BaseObserver)", source)
         observer = source.split("class VoiceAudioIngressObserver", 1)[1].split(
