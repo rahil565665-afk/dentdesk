@@ -24,6 +24,7 @@ from pipecat.utils.text.simple_text_aggregator import SimpleTextAggregator
 
 
 GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS = (0.35, 0.9)
+GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS = 0.06
 
 
 def is_retryable_gemini_tts_rate_limit(error: Any) -> bool:
@@ -49,15 +50,25 @@ class GeminiResponseSentenceBatcher(FrameProcessor):
     Pipecat's default sentence mode makes one Gemini request per sentence. This
     processor keeps the assistant's text stream intact for the transcript/LLM
     context, but forwards two adjacent sentences as one LLMTextFrame. The final
-    sentence is flushed at response end, so one-sentence replies keep low latency.
+    A short hard-capped coalescing window lets adjacent sentences share one
+    synthesis request without holding an unpaired sentence for the rest of a
+    streamed LLM response. The timer is cancelled at response boundaries and
+    on caller interruption.
     """
 
-    def __init__(self, *, batch_size: int = 2):
+    def __init__(
+        self,
+        *,
+        batch_size: int = 2,
+        max_batch_delay_seconds: float = GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS,
+    ):
         super().__init__()
         self._batch_size = max(1, min(int(batch_size), 4))
+        self._max_batch_delay_seconds = max(0.01, min(float(max_batch_delay_seconds), 0.25))
         self._aggregator = self._new_aggregator()
         self._pending_sentences: list[str] = []
         self._source_frame: LLMTextFrame | None = None
+        self._pending_flush_task: asyncio.Task[None] | None = None
 
     @staticmethod
     def _new_aggregator() -> SimpleTextAggregator:
@@ -66,12 +77,43 @@ class GeminiResponseSentenceBatcher(FrameProcessor):
             language="en-US",
         )
 
+    async def _cancel_pending_flush(self) -> None:
+        task = self._pending_flush_task
+        self._pending_flush_task = None
+        if task is None or task is asyncio.current_task():
+            return
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    def _schedule_pending_flush(self) -> None:
+        task = self._pending_flush_task
+        if task is not None and not task.done():
+            return
+
+        async def flush_after_delay() -> None:
+            current = asyncio.current_task()
+            try:
+                await asyncio.sleep(self._max_batch_delay_seconds)
+                if self._pending_sentences:
+                    await self._emit_pending()
+            except asyncio.CancelledError:
+                return
+            finally:
+                if self._pending_flush_task is current:
+                    self._pending_flush_task = None
+
+        self._pending_flush_task = asyncio.create_task(flush_after_delay())
+
     async def _collect_remaining(self) -> None:
         remaining = await self._aggregator.flush()
         if remaining and remaining.text.strip():
             self._pending_sentences.append(remaining.text.strip())
 
     async def _emit_pending(self) -> None:
+        await self._cancel_pending_flush()
         if not self._pending_sentences:
             self._source_frame = None
             return
@@ -109,6 +151,7 @@ class GeminiResponseSentenceBatcher(FrameProcessor):
 
         if isinstance(frame, InterruptionFrame):
             # Never speak the buffered tail of an answer the caller interrupted.
+            await self._cancel_pending_flush()
             self._pending_sentences.clear()
             self._source_frame = None
             self._aggregator = self._new_aggregator()
@@ -128,6 +171,11 @@ class GeminiResponseSentenceBatcher(FrameProcessor):
                     self._pending_sentences.append(sentence.text.strip())
                 if len(self._pending_sentences) >= self._batch_size:
                     await self._emit_pending()
+                elif self._pending_sentences:
+                    # Do not wait indefinitely for a second sentence. A later
+                    # sentence inside this window joins the same TTS request;
+                    # otherwise the first completed sentence is emitted alone.
+                    self._schedule_pending_flush()
             return
 
         if isinstance(frame, LLMFullResponseEndFrame):
@@ -180,6 +228,7 @@ class RateLimitRetryGeminiTTSService(GeminiTTSService):
 
 __all__ = [
     "GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS",
+    "GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS",
     "GeminiResponseSentenceBatcher",
     "RateLimitRetryGeminiTTSService",
     "is_retryable_gemini_tts_rate_limit",
