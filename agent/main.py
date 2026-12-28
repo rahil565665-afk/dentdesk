@@ -1071,6 +1071,7 @@ async def _run_session(
     clinic: dict[str, Any],
     resume_requested: bool = False,
     text_only: bool = False,
+    browser_greeting: bool = False,
 ) -> bool:
     """Run one tenant-scoped Pipecat pipeline with preloaded firm configuration."""
     session_started_at = asyncio.get_running_loop().time()
@@ -2968,6 +2969,24 @@ RECOVERED SESSION SAFETY (highest priority):
         nonlocal call_log_id, last_successful_availability_window
         data = message.data if isinstance(message.data, dict) else {}
 
+        if message.type == "repair.opening.greeting.playback_failed":
+            if not browser_greeting or not use_live_voice or text_only:
+                return
+            greeting = _opening_greeting(clinic)
+            context.add_message({
+                "role": "developer",
+                "content": (
+                    "The browser could not play the locally rendered opening greeting. "
+                    "Speak this opening greeting exactly once, with no preamble or additional question: "
+                    + greeting
+                ),
+            })
+            await worker.queue_frames([LLMRunFrame()])
+            session_logger.warning(
+                "Browser greeting playback failed; using one Gemini Live greeting response (session=%s)",
+                session_id,
+            )
+            return
         if message.type == "repair.text.input":
             if not text_only:
                 return
@@ -3240,6 +3259,13 @@ RECOVERED SESSION SAFETY (highest priority):
             )
             return
         greeting = _opening_greeting(clinic)
+        if browser_greeting and use_live_voice:
+            context.add_message({"role": "assistant", "content": greeting})
+            session_logger.info(
+                "Browser-spoken opening greeting recorded; skipped initial Gemini generation (session=%s)",
+                session_id,
+            )
+            return
         if text_only:
             # Text test sessions still use the real LLM context and provider
             # tools, but do not send audio frames or request a microphone.
@@ -3459,6 +3485,11 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     voice_mode, encrypted_connection = voice_claims
     resume_requested = websocket.query_params.get("resume") == "1"
     text_only = websocket.query_params.get("text_only") == "1"
+    browser_greeting = (
+        websocket.query_params.get("browser_greeting") == "1"
+        and not resume_requested
+        and not text_only
+    )
     tenant_cookie = f"counseldesk_tenant_{tenant_id}={encrypted_connection}"
     context_token = set_bridge_context(tenant_id, signing_secret, dashboard_origin, tenant_cookie)
     try:
@@ -3529,6 +3560,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 clinic_result,
                 resume_requested=resume_requested,
                 text_only=text_only,
+                browser_greeting=browser_greeting,
             )
         except Exception as exc:
             # Record enough to correlate a failed session without logging provider
