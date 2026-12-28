@@ -26,7 +26,10 @@ def _parse_retry_delay(value: Any) -> int | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return max(0, min(int(value), 86_400))
     if isinstance(value, str):
-        match = re.search(r"(\d+(?:\.\d+)?)\s*s(?:ec(?:ond)?s?)?", value, re.IGNORECASE)
+        text = value.strip()
+        if re.fullmatch(r"\d+(?:\.\d+)?", text):
+            return max(0, min(int(float(text)), 86_400))
+        match = re.search(r"(\d+(?:\.\d+)?)\s*s(?:ec(?:ond)?s?)?", text, re.IGNORECASE)
         if match:
             return max(0, min(int(float(match.group(1))), 86_400))
     return None
