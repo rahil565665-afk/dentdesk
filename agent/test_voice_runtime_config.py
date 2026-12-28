@@ -57,6 +57,17 @@ class VoiceRuntimeConfigTests(unittest.TestCase):
         self.assertIn("and email", prompt)
         self.assertIn("collect consecutive fragments as one answer", prompt)
 
+    def test_prompt_does_not_reconfirm_contact_details_after_they_are_verified(self):
+        prompt = _legal_intake_prompt_context({
+            "tenant_id": "00000000-0000-4000-8000-000000000001",
+            "firm_name": "Northstar Legal",
+            "timezone": "America/New_York",
+        })
+        self.assertIn("Once the caller has supplied a field and you have confirmed it, treat it as collected", prompt)
+        self.assertIn("do not repeat it or ask for another confirmation", prompt)
+        self.assertIn("Use varied, brief acknowledgements", prompt)
+        self.assertIn("do not offer the same slot again", prompt)
+
     def test_timeout_retry_budget_is_explicit(self):
         self.assertEqual(VOICE_LLM_RETRY_TIMEOUT_SECONDS, 5.0)
         self.assertEqual(VOICE_LLM_STREAM_IDLE_TIMEOUT_SECONDS, 8.0)
