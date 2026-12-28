@@ -49,11 +49,11 @@ class GeminiResponseSentenceBatcher(FrameProcessor):
 
     Pipecat's default sentence mode makes one Gemini request per sentence. This
     processor keeps the assistant's text stream intact for the transcript/LLM
-    context, but forwards two adjacent sentences as one LLMTextFrame. The final
-    A short hard-capped coalescing window lets adjacent sentences share one
-    synthesis request without holding an unpaired sentence for the rest of a
-    streamed LLM response. The timer is cancelled at response boundaries and
-    on caller interruption.
+    context, but forwards two adjacent sentences as one LLMTextFrame when the
+    second completes inside a short, hard-capped coalescing window. An unpaired
+    sentence is flushed when that window expires, not at the end of the full
+    LLM response. The timer is cancelled at response boundaries and on caller
+    interruption.
     """
 
     def __init__(
