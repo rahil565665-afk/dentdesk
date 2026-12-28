@@ -60,8 +60,8 @@ def _get_bridge_http_client(tenant_id: str) -> httpx.AsyncClient:
         evicted_tenant_id = next(iter(_bridge_http_clients))
         if evicted_tenant_id == tenant_id and len(_bridge_http_clients) > 1:
             evicted_tenant_id = next(key for key in _bridge_http_clients if key != tenant_id)
-        _, evicted_client = _bridge_http_clients.pop(evicted_tenant_id)
-        if not evicted_client.is_closed and loop.is_running():
+        evicted_loop, evicted_client = _bridge_http_clients.pop(evicted_tenant_id)
+        if evicted_loop is loop and not evicted_client.is_closed and loop.is_running():
             asyncio.create_task(evicted_client.aclose())
     return client
 
