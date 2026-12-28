@@ -92,7 +92,7 @@ test('existing and new receptionist voice sessions use direct Gemini STT and TTS
   assert.doesNotMatch(app, /Cartesia mode uses Cartesia Ink/);
 });
 
-test('Gemini caller turns wait for the final transcript rather than interim drafts', () => {
+test('Gemini caller turns keep VAD start and use only final transcripts as fallback', () => {
   const server = readFileSync(new URL('../../agent/main.py', import.meta.url), 'utf8');
   assert.match(server, /VADUserTurnStartStrategy\(\)/);
   assert.match(server, /TranscriptionUserTurnStartStrategy\(use_interim=False\)/);
