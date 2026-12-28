@@ -14,6 +14,7 @@ from main import (
     APP, ApprovalGate, HUMAN_RESPONSE_PAUSE_SECONDS, _booking_status, _finish_call_is_authorized,
     _opening_greeting, _claim_client_ready, _legal_intake_prompt_context, _restore_voice_context, _safe_interrupted_assistant_question, _tenant_signing_secret, _voice_claims_from_token,
     _voice_user_aggregator_params,
+    _live_voice_user_aggregator_params,
     _instrument_websocket_lifecycle,
     VoiceAudioIngressObserver, VoiceAudioIngressMetrics, VoicePipelineDiagnosticsObserver,
     resolve_text_smoke_availability_arguments,
@@ -390,7 +391,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("repair.transcription.empty", handler)
 
 
-    def test_all_audio_sessions_use_vad_then_final_gemini_transcript_fallback(self):
+    def test_cascade_audio_sessions_use_vad_then_final_gemini_transcript_fallback(self):
         params = _voice_user_aggregator_params("native")
         self.assertEqual(len(params.user_turn_strategies.start), 2)
         self.assertEqual(type(params.user_turn_strategies.start[0]).__name__, "VADUserTurnStartStrategy")
@@ -398,6 +399,16 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertFalse(params.user_turn_strategies.start[1]._use_interim)
         self.assertEqual(params.user_turn_stop_timeout, 5.0)
         self.assertIsNone(params.empty_user_turn)
+
+    def test_gemini_live_uses_local_silero_vad_and_explicit_activity_windows(self):
+        params = _live_voice_user_aggregator_params()
+        self.assertEqual(type(params.vad_analyzer).__name__, "SileroVADAnalyzer")
+        self.assertEqual(params.vad_analyzer.params.stop_secs, 0.5)
+        self.assertEqual(params.user_turn_stop_timeout, 5.0)
+        self.assertIsNone(params.empty_user_turn)
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        self.assertIn("vad=GeminiVADParams(disabled=True)", source)
+        self.assertIn("_live_voice_user_aggregator_params()", source)
 
     def test_text_only_sessions_do_not_wait_for_audio_turn_frames(self):
         params = _voice_user_aggregator_params("native", text_only=True)
