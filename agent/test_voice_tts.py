@@ -28,7 +28,7 @@ class GeminiVoiceOutputTests(unittest.TestCase):
         self.assertFalse(is_retryable_gemini_tts_rate_limit("invalid voice name"))
         self.assertFalse(is_retryable_gemini_tts_rate_limit("connection reset"))
 
-    def test_browser_fallback_text_is_bounded_and_never_persists_provider_error_payloads(self):
+    def test_browser_fallback_text_is_bounded_and_empty_text_is_rejected(self):
         self.assertIsNone(prepare_gemini_tts_browser_fallback(None))
         self.assertIsNone(prepare_gemini_tts_browser_fallback("   "))
         self.assertEqual(prepare_gemini_tts_browser_fallback("  Hello caller.  "), "Hello caller.")
