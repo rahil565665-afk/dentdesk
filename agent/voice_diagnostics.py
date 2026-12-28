@@ -94,6 +94,7 @@ def extract_google_quota_diagnostics(
 
     violations: list[dict[str, Any]] = []
     retry_after: int | None = None
+    response = getattr(error, "response", None)
     response_headers = getattr(response, "headers", None) if response is not None else None
     if response_headers is not None:
         try:
