@@ -406,7 +406,7 @@ class VoiceDiagnosticJournal:
 
 
 class VoiceAudioIngressMetrics:
-    """Count audio ingress metadata only; never retain or inspect PCM samples."""
+    """Count ingress metadata and aggregate PCM levels; never retain raw audio."""
 
     def __init__(self) -> None:
         self.frame_count = 0
@@ -452,7 +452,7 @@ class VoiceAudioIngressMetrics:
             self.first_frame_at = timestamp
         self.last_frame_at = timestamp
 
-    def snapshot(self, *, now: float | None = None) -> dict[str, int | None]:
+    def snapshot(self, *, now: float | None = None) -> dict[str, int | float | None]:
         timestamp = time.monotonic() if now is None else now
         last_age_ms = (
             None
