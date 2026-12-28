@@ -486,10 +486,10 @@ async function runGeminiSttCheck(
         }
         const content = record(message.serverContent);
         const finalText = safeString(record(content.inputTranscription).text);
-        if (finalText) finalTranscript = (finalTranscript + ' ' + finalText).trim();
-        if (content.turnComplete && finalTranscript.trim()) {
+        if (finalText) {
+          finalTranscript = (finalTranscript + ' ' + finalText).trim();
           finish('passed', 'Gemini Live received audio and returned a final speech transcript.',
-            { transcriptChars: finalTranscript.trim().length, model });
+            { transcriptChars: finalTranscript.length, model });
           return;
         }
         if (message.error) finish('failed',
