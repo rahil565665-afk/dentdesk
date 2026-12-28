@@ -51,7 +51,8 @@ from pipecat.services.google.llm import GoogleLLMService
 from pipecat.services.google.tts import GeminiTTSService
 from pipecat.services.llm_service import FunctionCallParams
 from pipecat.transcriptions.language import Language
-from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
+from pipecat.turns.user_start.transcription_user_turn_start_strategy import TranscriptionUserTurnStartStrategy
+from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.transports.websocket.fastapi import (
     FastAPIWebsocketParams,
     FastAPIWebsocketTransport,
@@ -375,13 +376,18 @@ def _restore_voice_context(context: LLMContext, raw_messages: Any) -> int:
 
 
 def _voice_user_aggregator_params(mode: str = "native", *, text_only: bool = False) -> LLMUserAggregatorParams:
-    """Use provider turn frames only when the selected speech recognizer is active.
+    """Start Gemini caller turns only after the committed transcript arrives.
 
-    Cartesia Ink emits external caller turn boundaries in audio mode. Text-only
-    sessions have no STT service and inject an explicit user-context frame,
-    so they must not configure a strategy that waits for missing speech events.
+    Pipecat's default transcription strategy starts on interim results. An
+    interrupting interim can flush a final transcript frame queued immediately
+    behind it, leaving the LLM with an empty caller turn. Using final transcripts
+    avoids that race while retaining the default VAD fallback.
     """
-    strategies = ExternalUserTurnStrategies() if mode == "cartesia" and not text_only else None
+    strategies = (
+        UserTurnStrategies(start=[TranscriptionUserTurnStartStrategy(use_interim=False)])
+        if not text_only
+        else None
+    )
     return LLMUserAggregatorParams(
         user_turn_strategies=strategies,
         user_turn_stop_timeout=VOICE_USER_TURN_STOP_TIMEOUT_SECONDS,
@@ -555,15 +561,17 @@ def _voice_claims_from_token(token: str | None, tenant_id: str) -> tuple[str, st
         return None
     if claims.get("tenantId") != tenant_id or claims.get("purpose") != "voice":
         return None
-    mode = claims.get("voiceOutputMode", "native")
+    requested_mode = claims.get("voiceOutputMode", "native")
     tenant_connection = claims.get("tenantConnection")
-    if mode not in {"native", "cartesia"} or not isinstance(tenant_connection, str):
+    if requested_mode not in {"native", "cartesia"} or not isinstance(tenant_connection, str):
         return None
     if not re.fullmatch(r"v[12]\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", tenant_connection):
         return None
     if len(tenant_connection) > 3600:
         return None
-    return mode, tenant_connection
+    # Existing browser tokens can briefly outlive the profile migration. Never
+    # allow an older Cartesia claim to activate the retired speech pipeline.
+    return "native", tenant_connection
 
 
 def _valid_origin(websocket: WebSocket) -> bool:
@@ -1050,7 +1058,6 @@ async def _run_session(
     if not isinstance(credentials, dict):
         credentials = {}
     gemini_key = str(credentials.get("gemini_api_key") or os.getenv("GEMINI_API_KEY", "")).strip()
-    cartesia_key = str(credentials.get("cartesia_api_key") or os.getenv("CARTESIA_API_KEY", "")).strip()
     calcom_key = str(credentials.get("calcom_api_key") or os.getenv("CALCOM_API_KEY", "")).strip()
     if not gemini_key:
         await websocket.close(code=1011, reason="Voice service is not configured; add a Gemini API key in firm integrations")
@@ -1059,10 +1066,6 @@ async def _run_session(
     if mode not in {"native", "cartesia"}:
         await websocket.close(code=1011, reason="Unsupported speech provider")
         return False
-    if mode == "cartesia" and (not cartesia_key or not clinic.get("cartesia_voice_id")):
-        await websocket.close(code=1011, reason="Cartesia speech requires an API key and a configured voice ID")
-        return False
-
     gate = ApprovalGate()
     try:
         cal: CalComClient | None = CalComClient.from_environment(
@@ -1866,7 +1869,7 @@ RECOVERED SESSION SAFETY (highest priority):
     context = LLMContext(tools=tools)
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
-        user_params=_voice_user_aggregator_params(mode, text_only=text_only),
+        user_params=_voice_user_aggregator_params("native", text_only=text_only),
     )
     response_pacing = HumanResponsePacingProcessor()
     audio_ingress_metrics = VoiceAudioIngressMetrics()
@@ -2201,7 +2204,7 @@ RECOVERED SESSION SAFETY (highest priority):
         await recover_gemini_turn("llm_completion_timeout", processor_usable=True)
 
     stt_diagnostics: dict[str, Any] = {
-        "provider": "disabled" if text_only else ("cartesia_ink" if mode == "cartesia" else "gemini"),
+        "provider": "disabled" if text_only else "gemini",
         "state": "not_required" if text_only else "connecting",
         "errorCode": None,
         "lastTurnUpdateAt": 0.0,
