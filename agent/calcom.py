@@ -396,7 +396,9 @@ class CalComClient:
         params: dict[str, Any] = {
             "attendeeEmail": normalized_email,
             "afterStart": (start_utc - timedelta(minutes=1)).isoformat().replace("+00:00", "Z"),
-            "beforeEnd": (start_utc + timedelta(minutes=1)).isoformat().replace("+00:00", "Z"),
+            # beforeEnd filters the booking END, so include the full
+            # maximum supported 24-hour consultation duration.
+            "beforeEnd": (start_utc + timedelta(days=1, minutes=1)).isoformat().replace("+00:00", "Z"),
             "limit": 100,
         }
         if self._event_type_id is not None:
