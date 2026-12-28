@@ -127,7 +127,7 @@ export function App() {
 
   async function createTenant(input: {
     name: string; slug: string; timezone: string;
-    receptionist_config: { firm_name: string; practice_areas: string[]; jurisdictions: string[]; greeting: string; knowledge_base: string; voice_output_mode: 'native' | 'cartesia'; working_hours: Record<string, { enabled: boolean; start: string; end: string }> };
+    receptionist_config: { firm_name: string; practice_areas: string[]; jurisdictions: string[]; greeting: string; knowledge_base: string; voice_output_mode: 'native'; working_hours: Record<string, { enabled: boolean; start: string; end: string }> };
     integrations: { geminiApiKey: string; cartesiaApiKey: string; cartesiaVoiceId: string; calcomApiKey: string; calcomEventTypeId: number | null; calcomEventTypeSlug: string; calcomUsername: string; calcomTeamSlug: string; supabaseUrl: string; supabaseSecretKey: string; supabaseManagementToken: string };
   }) {
     const created = await api.createTenant(input);
@@ -281,7 +281,6 @@ function Overview({ tenant, go }: { tenant: Company; go: (page: Page) => void })
 function FirmSetup({ tenant, onUpdate }: { tenant: Company; onUpdate: (next: Company) => void }) {
   const config = tenant.receptionist_config as Company['receptionist_config'] & { knowledge_base?: string; practice_areas?: string[]; jurisdictions?: string[]; profile_needs_setup?: boolean };
   const [greeting, setGreeting] = useState(config?.greeting || 'Thank you for calling. How can I help you today?');
-  const [voiceOutputMode, setVoiceOutputMode] = useState<'native' | 'cartesia'>(config?.voice_output_mode === 'cartesia' ? 'cartesia' : 'native');
   const [knowledgeBase, setKnowledgeBase] = useState(config?.knowledge_base || '');
   const [practiceAreas, setPracticeAreas] = useState((config?.practice_areas ?? []).join(', '));
   const [jurisdictions, setJurisdictions] = useState((config?.jurisdictions ?? []).join(', '));
@@ -290,22 +289,20 @@ function FirmSetup({ tenant, onUpdate }: { tenant: Company; onUpdate: (next: Com
   const [workingHours, setWorkingHours] = useState(config?.working_hours || DEFAULT_WORKING_HOURS);
   const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
-  useEffect(() => { const nextConfig = tenant.receptionist_config as typeof config; setGreeting(nextConfig?.greeting || 'Thank you for calling. How can I help you today?'); setVoiceOutputMode(nextConfig?.voice_output_mode === 'cartesia' ? 'cartesia' : 'native'); setKnowledgeBase(nextConfig?.knowledge_base || ''); setPracticeAreas((nextConfig?.practice_areas ?? []).join(', ')); setJurisdictions((nextConfig?.jurisdictions ?? []).join(', ')); setTimezone(tenant.timezone || 'America/New_York'); setWorkingHours(nextConfig?.working_hours || DEFAULT_WORKING_HOURS); setFaqs((nextConfig?.faqs ?? []).map((faq) => `${faq.question}\n${faq.answer}`).join('\n\n')); }, [tenant.id, tenant.name, tenant.timezone, tenant.receptionist_config]);
+  useEffect(() => { const nextConfig = tenant.receptionist_config as typeof config; setGreeting(nextConfig?.greeting || 'Thank you for calling. How can I help you today?');  setKnowledgeBase(nextConfig?.knowledge_base || ''); setPracticeAreas((nextConfig?.practice_areas ?? []).join(', ')); setJurisdictions((nextConfig?.jurisdictions ?? []).join(', ')); setTimezone(tenant.timezone || 'America/New_York'); setWorkingHours(nextConfig?.working_hours || DEFAULT_WORKING_HOURS); setFaqs((nextConfig?.faqs ?? []).map((faq) => `${faq.question}\n${faq.answer}`).join('\n\n')); }, [tenant.id, tenant.name, tenant.timezone, tenant.receptionist_config]);
   async function save() {
     setSaving(true); setNotice('');
     try {
       const entries = faqs.split(/\n\s*\n/).map((block) => block.split('\n').map((line) => line.trim()).filter(Boolean)).filter((lines) => lines.length >= 2).map((lines) => ({ question: lines[0], answer: lines.slice(1).join(' ') }));
-      const next = await api.updateTenant(tenant.id, { timezone, receptionist_config: { ...tenant.receptionist_config, firm_name: tenant.name, practice_areas: practiceAreas.split(',').map((item) => item.trim()).filter(Boolean), jurisdictions: jurisdictions.split(',').map((item) => item.trim()).filter(Boolean), greeting, knowledge_base: knowledgeBase, voice_output_mode: voiceOutputMode, faqs: entries, working_hours: workingHours, transfer_enabled: true } });
+      const next = await api.updateTenant(tenant.id, { timezone, receptionist_config: { ...tenant.receptionist_config, firm_name: tenant.name, practice_areas: practiceAreas.split(',').map((item) => item.trim()).filter(Boolean), jurisdictions: jurisdictions.split(',').map((item) => item.trim()).filter(Boolean), greeting, knowledge_base: knowledgeBase, voice_output_mode: 'native', faqs: entries, working_hours: workingHours, transfer_enabled: true } });
       onUpdate(next);
-      setNotice(voiceOutputMode !== (tenant.receptionist_config.voice_output_mode ?? 'native')
-        ? 'Settings saved. The speech provider change will apply to new calls.'
-        : 'Reception settings saved.');
+      setNotice('Reception settings saved.');
     } catch (cause) {
       setNotice(cause instanceof Error ? cause.message : 'Could not save reception settings.');
     }
     finally { setSaving(false); }
   }
-  return <div className="settings-layout">{config?.profile_needs_setup === true && <div className="alert">We recovered this clinic’s original ID from its own call or consultation records, so its existing operational history remains attached. Its old profile settings were not available; complete the firm profile and save it here.</div>}<section className="panel settings-main"><div className="panel-head"><div><div className="eyebrow">CLIENT INTAKE EXPERIENCE</div><h2>Intake instructions</h2></div><span className="mini-badge">{tenant.business_type === 'law_firm' || tenant.business_type === 'water_leak_repair' ? 'Law Firm' : tenant.business_type.replaceAll('_', ' ')}</span></div><label className="field-label">Phone greeting<span>What callers hear when the assistant answers.</span></label><textarea className="textarea greeting-input" value={greeting} maxLength={800} onChange={(event) => setGreeting(event.target.value)} /><label className="field-label">Voice provider<span>Gemini mode uses Gemini for speech recognition and speech output. Cartesia mode uses Cartesia Ink for recognition and Cartesia for speech output; Gemini still powers conversation reasoning.</span></label><select className="select-field" value={voiceOutputMode} onChange={(event) => setVoiceOutputMode(event.target.value as 'native' | 'cartesia')}><option value="cartesia">Cartesia Ink + Sonic</option><option value="native">Gemini speech recognition + speech output (recommended)</option></select><label className="field-label">Practice areas<span>Comma-separated practice areas the firm handles, for example commercial litigation, family law, or estate planning.</span></label><input className="input-field" value={practiceAreas} onChange={(event) => setPracticeAreas(event.target.value)} placeholder="Commercial litigation, family law, estate planning" /><label className="field-label">Jurisdictions served<span>List only the courts, states, provinces or countries where the firm is authorized to practise.</span></label><input className="input-field" value={jurisdictions} onChange={(event) => setJurisdictions(event.target.value)} placeholder="New York, New Jersey, US federal courts" /><label className="field-label">Firm-approved intake guidance<span>Policies, consultation fees, office locations, conflict-screening steps, and information the assistant may safely share. Do not include client-confidential information.</span></label><textarea className="textarea faq-input" value={knowledgeBase} onChange={(event) => setKnowledgeBase(event.target.value)} placeholder="Add firm-approved information the intake assistant may share without giving legal advice." /><div className="field-label">Weekly consultation hours <span>These dashboard hours control which consultation times the receptionist can offer.</span></div><WorkingHoursEditor value={workingHours} onChange={setWorkingHours} /><label className="field-label">Frequently asked questions<span>Separate each entry with a blank line. Put the question first, then the answer.</span></label><textarea className="textarea faq-input" placeholder={'Do you offer an initial consultation?\nWe recommend booking ahead so we can find a time that works for you.\n\nWhat jurisdictions does the firm serve?\nA member of the firm can confirm whether your matter falls within its practice areas.'} value={faqs} onChange={(event) => setFaqs(event.target.value)} /><div className="settings-footer">{notice && <span className="inline-notice">{notice}</span>}<button className="button primary" onClick={() => void save()} disabled={saving}>{saving ? 'Saving…' : 'Save firm intake setup'}</button></div></section><aside className="panel settings-aside"><div className="eyebrow">FIRM PROFILE</div><h2>{tenant.name}</h2><label className="field-label">Firm time zone (IANA)<span>Enter the firm's local IANA time zone. New firms default to Eastern Time and can be changed here.</span></label><input className="input-field" value={timezone} onChange={(event) => setTimezone(event.target.value.trim())} placeholder="America/New_York" /><div className="privacy-note"><ShieldCheck size={16} /><span>Changes apply to the active firm. Only authorized firm administrators can edit this setup.</span></div></aside></div>;
+  return <div className="settings-layout">{config?.profile_needs_setup === true && <div className="alert">We recovered this clinic’s original ID from its own call or consultation records, so its existing operational history remains attached. Its old profile settings were not available; complete the firm profile and save it here.</div>}<section className="panel settings-main"><div className="panel-head"><div><div className="eyebrow">CLIENT INTAKE EXPERIENCE</div><h2>Intake instructions</h2></div><span className="mini-badge">{tenant.business_type === 'law_firm' || tenant.business_type === 'water_leak_repair' ? 'Law Firm' : tenant.business_type.replaceAll('_', ' ')}</span></div><label className="field-label">Phone greeting<span>What callers hear when the assistant answers.</span></label><textarea className="textarea greeting-input" value={greeting} maxLength={800} onChange={(event) => setGreeting(event.target.value)} /><div className="field-label">Voice provider <span>Gemini handles speech recognition, speech output and conversation reasoning for every call.</span></div><label className="field-label">Practice areas<span>Comma-separated practice areas the firm handles, for example commercial litigation, family law, or estate planning.</span></label><input className="input-field" value={practiceAreas} onChange={(event) => setPracticeAreas(event.target.value)} placeholder="Commercial litigation, family law, estate planning" /><label className="field-label">Jurisdictions served<span>List only the courts, states, provinces or countries where the firm is authorized to practise.</span></label><input className="input-field" value={jurisdictions} onChange={(event) => setJurisdictions(event.target.value)} placeholder="New York, New Jersey, US federal courts" /><label className="field-label">Firm-approved intake guidance<span>Policies, consultation fees, office locations, conflict-screening steps, and information the assistant may safely share. Do not include client-confidential information.</span></label><textarea className="textarea faq-input" value={knowledgeBase} onChange={(event) => setKnowledgeBase(event.target.value)} placeholder="Add firm-approved information the intake assistant may share without giving legal advice." /><div className="field-label">Weekly consultation hours <span>These dashboard hours control which consultation times the receptionist can offer.</span></div><WorkingHoursEditor value={workingHours} onChange={setWorkingHours} /><label className="field-label">Frequently asked questions<span>Separate each entry with a blank line. Put the question first, then the answer.</span></label><textarea className="textarea faq-input" placeholder={'Do you offer an initial consultation?\nWe recommend booking ahead so we can find a time that works for you.\n\nWhat jurisdictions does the firm serve?\nA member of the firm can confirm whether your matter falls within its practice areas.'} value={faqs} onChange={(event) => setFaqs(event.target.value)} /><div className="settings-footer">{notice && <span className="inline-notice">{notice}</span>}<button className="button primary" onClick={() => void save()} disabled={saving}>{saving ? 'Saving…' : 'Save firm intake setup'}</button></div></section><aside className="panel settings-aside"><div className="eyebrow">FIRM PROFILE</div><h2>{tenant.name}</h2><label className="field-label">Firm time zone (IANA)<span>Enter the firm's local IANA time zone. New firms default to Eastern Time and can be changed here.</span></label><input className="input-field" value={timezone} onChange={(event) => setTimezone(event.target.value.trim())} placeholder="America/New_York" /><div className="privacy-note"><ShieldCheck size={16} /><span>Changes apply to the active firm. Only authorized firm administrators can edit this setup.</span></div></aside></div>;
 }
 
 const emptyProviderFields = () => ({ geminiApiKey: '', cartesiaApiKey: '', cartesiaVoiceId: '', calcomApiKey: '', calcomEventTypeId: '', calcomEventTypeSlug: '', calcomUsername: '', calcomTeamSlug: '', accountSid: '', authToken: '', phoneNumber: '', supabaseUrl: '', supabaseSecretKey: '', supabaseManagementToken: '' });
@@ -765,7 +762,7 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
       jurisdictions: string[];
       greeting: string;
       knowledge_base: string;
-      voice_output_mode: 'native' | 'cartesia';
+      voice_output_mode: 'native';
       working_hours: Record<string, { enabled: boolean; start: string; end: string }>;
     };
     integrations: {
@@ -792,10 +789,7 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
   const [workingHours, setWorkingHours] = useState(DEFAULT_WORKING_HOURS);
   const [greeting, setGreeting] = useState('Thank you for calling Northstar Legal Group. Are you calling about a new legal matter or an existing matter?');
   const [knowledgeBase, setKnowledgeBase] = useState('Add firm-approved information only: practice-area descriptions, jurisdictions where the firm is authorized to practise, office locations, consultation fees, conflict-screening steps, intake policies, and approved next steps. Do not include confidential client details. The assistant must not provide legal advice or promise representation.');
-  const [voiceOutputMode, setVoiceOutputMode] = useState<'native' | 'cartesia'>('native');
   const [geminiApiKey, setGeminiApiKey] = useState('');
-  const [cartesiaApiKey, setCartesiaApiKey] = useState('');
-  const [cartesiaVoiceId, setCartesiaVoiceId] = useState('');
   const [calcomApiKey, setCalcomApiKey] = useState('');
   const [calcomEventTypeId, setCalcomEventTypeId] = useState('');
   const [calcomEventTypeSlug, setCalcomEventTypeSlug] = useState('');
@@ -896,13 +890,13 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
           jurisdictions: jurisdictions.split(',').map((item) => item.trim()).filter(Boolean),
           greeting,
           knowledge_base: knowledgeBase,
-          voice_output_mode: voiceOutputMode,
+          voice_output_mode: 'native',
           working_hours: workingHours,
         },
         integrations: {
           geminiApiKey,
-          cartesiaApiKey,
-          cartesiaVoiceId,
+          cartesiaApiKey: '',
+          cartesiaVoiceId: '',
           calcomApiKey,
           calcomEventTypeId: eventTypeId,
           calcomEventTypeSlug: calcomEventTypeSlug.trim(),
@@ -963,14 +957,10 @@ function CreateFirmModal({ onClose, onCreate, onOpenFirm }: {
           <div className="field-label">Consultation hours <span>Set the weekly schedule the assistant can use when offering consultations. Times use the firm's time zone above.</span></div>
           <WorkingHoursEditor value={workingHours} onChange={setWorkingHours} />
           <div className="privacy-note legal-intake-note"><Scale size={16} /><span>This is an intake and scheduling assistant, not a lawyer. It must not provide legal advice or promise representation. Do not share confidential matter details until the firm confirms its conflict check and engagement process.</span></div>
-          <div className="eyebrow">VOICE PROVIDERS</div>
-          <div className="privacy-note"><ShieldCheck size={16} /><span>Gemini always handles conversation reasoning. Cartesia mode uses Cartesia Ink for speech recognition and Cartesia Sonic for speech output. Gemini mode uses Gemini for both recognition and output. No Deepgram key is required.</span></div>
-          <label className="form-field"><span>Voice provider</span><select value={voiceOutputMode} onChange={(event) => setVoiceOutputMode(event.target.value as 'native' | 'cartesia')}><option value="cartesia">Cartesia Ink + Sonic</option><option value="native">Gemini speech recognition + speech output (recommended)</option></select></label>
-          {secretField('Gemini API key (conversation reasoning)', geminiApiKey, setGeminiApiKey)}
-          {secretField('Cartesia API key', cartesiaApiKey, setCartesiaApiKey)}
-          <label className="form-field"><span>Cartesia voice ID</span><input value={cartesiaVoiceId} onChange={(event) => setCartesiaVoiceId(event.target.value)} placeholder="Required for Cartesia mode unless a server default is configured" /></label>
-          <div className="privacy-note"><ShieldCheck size={16} /><span>Gemini is always required. When Cartesia mode is selected, supply a Cartesia API key and voice ID or configure protected server defaults. Cal.com remains optional.</span></div>
-          <div className="eyebrow">OPTIONAL CONSULTATION CALENDAR</div>
+          <div className="eyebrow">VOICE</div>
+           <div className="privacy-note"><ShieldCheck size={16} /><span>Gemini is the primary and only speech provider. It handles speech recognition, speech output and conversation reasoning. No Cartesia or Deepgram credentials are required.</span></div>
+           {secretField('Gemini API key', geminiApiKey, setGeminiApiKey)}
+           <div className="eyebrow">OPTIONAL CONSULTATION CALENDAR</div>
           {secretField('Cal.com API key', calcomApiKey, setCalcomApiKey)}
           <label className="form-field"><span>Numeric Cal.com event type ID</span><input inputMode="numeric" value={calcomEventTypeId} onChange={(event) => setCalcomEventTypeId(event.target.value)} placeholder="Use this OR the slug fields below" /></label>
           <label className="form-field"><span>Cal.com event slug</span><input value={calcomEventTypeSlug} onChange={(event) => setCalcomEventTypeSlug(event.target.value)} /></label>
