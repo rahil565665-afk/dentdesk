@@ -360,15 +360,12 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
   const input = parseBody(createTenantSchema, req.body);
   const integration = input.integrations;
   const geminiApiKey = integration.geminiApiKey || process.env.GEMINI_API_KEY?.trim() || '';
-  const cartesiaApiKey = integration.cartesiaApiKey || process.env.CARTESIA_API_KEY?.trim() || '';
-  const cartesiaVoiceId = integration.cartesiaVoiceId || process.env.CARTESIA_VOICE_ID?.trim() || '';
   const calcomApiKey = integration.calcomApiKey || process.env.CALCOM_API_KEY?.trim() || '';
   // Migration authority is always supplied per firm, never inherited from a shared Vercel env var.
   const supabaseManagementToken = integration.supabaseManagementToken?.trim() ?? '';
-  const voiceOutputMode = input.receptionist_config.voice_output_mode ?? 'native';
   if (!geminiApiKey) throw new HttpError(400, 'A Gemini API key is required for conversation reasoning.');
-  if (voiceOutputMode === 'cartesia' && (!cartesiaApiKey || !cartesiaVoiceId)) {
-    throw new HttpError(400, 'Cartesia mode requires both a Cartesia API key and a Cartesia voice ID. Select Gemini mode or provide both.');
+  if (input.receptionist_config.voice_output_mode === 'cartesia') {
+    throw new HttpError(400, 'Cartesia voice is no longer supported. New receptionists use Gemini for speech recognition and speech output.');
   }
   const hasEventId = integration.calcomEventTypeId !== null;
   const hasEventSlug = Boolean(integration.calcomEventTypeSlug);
@@ -433,11 +430,11 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
     const integrationStatus = {
       gemini: { configured: Boolean(geminiApiKey), apiKeyConfigured: Boolean(geminiApiKey), updatedAt, note: 'Gemini credentials are encrypted in this firm’s own Supabase project.' },
       cartesia: {
-        configured: Boolean(cartesiaApiKey && cartesiaVoiceId),
-        apiKeyConfigured: Boolean(cartesiaApiKey),
-        voiceIdConfigured: Boolean(cartesiaVoiceId),
+        configured: false,
+        apiKeyConfigured: false,
+        voiceIdConfigured: false,
         updatedAt,
-        note: cartesiaApiKey && cartesiaVoiceId ? 'Cartesia Ink and Sonic are configured for this firm.' : 'Not configured; use Gemini mode or add a Cartesia key and voice ID.',
+        note: 'Not used. Gemini handles speech recognition and speech output.',
       },
       calcom: {
         configured: Boolean(calcomApiKey && hasCalcomSelector),
@@ -476,7 +473,14 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
 apiRouter.get('/tenants/:tenantId', asyncRoute(async (req, res) => {
   const id = tenantId(req);
   await requireTenantRole(req, id);
-  res.json({ tenant: await getCompany(id) });
+  const company = await getCompany(id);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    tenant: {
+      ...company,
+      receptionist_config: { ...company.receptionist_config, voice_output_mode: 'native' },
+    },
+  });
 }));
 
 const receptionistConfigSchema = z.object({
