@@ -842,7 +842,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     setTranscript((rows) => {
       const last = rows[rows.length - 1];
       if (last?.role === 'assistant') {
-        return [...rows.slice(0, -1), { role: 'assistant', text: last.text + cleaned }];
+        const separator = last.text && !/\\s$/.test(last.text) && !/^[,.;:!?)]/.test(cleaned) ? ' ' : '';
+        return [...rows.slice(0, -1), { role: 'assistant', text: last.text + separator + cleaned }];
       }
       return [...rows, { role: 'assistant', text: cleaned }];
     });
@@ -859,7 +860,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     }
     // Pipecat may normalize whitespace or combine two LLM sentences before
     // emitting the TTS text event. Do not guess at a partial prefix in that case.
-    if (pendingText.replace(/\\s+/g, ' ').trim() === spokenText.replace(/\\s+/g, ' ').trim()) {
+    if (pendingText.replace(/\s+/g, ' ').trim() === spokenText.replace(/\s+/g, ' ').trim()) {
       pendingBrowserSpeechTextRef.current = [];
     }
   }
