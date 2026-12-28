@@ -779,7 +779,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertNotIn("VoicePipelineDiagnosticsProcessor", source)
         self.assertIn("if not text_only:", session)
         self.assertIn("pipeline_processors.append(stt)", session)
-        self.assertIn("pipeline_processors.append(tts)", session)
+        self.assertIn("pipeline_processors.extend([tts_sentence_batcher, tts])", session)
         self.assertIn("Text-only pipeline excludes speech recognition and speech synthesis services", session)
         self.assertIn('"provider": "disabled" if text_only', session)
         self.assertIn('"state": "not_required" if text_only', session)

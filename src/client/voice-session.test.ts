@@ -44,8 +44,8 @@ test('heartbeat acknowledgements must be new and must match a sequence sent by t
   assert.equal(isFreshVoiceHeartbeatAck(4, Number.NaN, 5), false);
 });
 
-test('voice recovery is bounded but allows three automatic reconnect attempts', () => {
-  assert.equal(MAX_AUTOMATIC_VOICE_RECOVERIES, 3);
+test('voice recovery is bounded but allows five automatic reconnect attempts', () => {
+  assert.equal(MAX_AUTOMATIC_VOICE_RECOVERIES, 5);
 });
 
 test('a slow assistant response warns before the old thirty-second dead-air window without closing the call', () => {
@@ -100,12 +100,25 @@ test('maps a non-fatal Gemini completion timeout to an actionable message', () =
   assert.match(result.message, /Gemini connection/);
 });
 
-test('maps Cartesia TTS startup failures without exposing provider payloads', () => {
-  const result = getVoiceErrorDetails({ data: { error: 'CartesiaTTSService failed: private account response', fatal: false } });
+test('maps Gemini TTS throttling to a recoverable speech error without exposing provider payloads', () => {
+  const result = getVoiceErrorDetails({ data: { error: 'GeminiTTSService failed: 429 RESOURCE_EXHAUSTED private response', fatal: false } });
   assert.equal(result.fatal, false);
-  assert.match(result.message, /Cartesia connection/);
-  assert.doesNotMatch(result.message, /private account response/);
+  assert.equal(result.kind, 'speech');
+  assert.equal(result.code, 'provider_rate_limit');
+  assert.equal(result.speechDirection, 'output');
+  assert.match(result.message, /local browser speech/i);
+  assert.doesNotMatch(result.message, /private response/);
 });
+test('does not enable TTS fallback for a Gemini speech-recognition outage', () => {
+  const result = getVoiceErrorDetails({ data: { error: 'GeminiSTTService transcription error: private response', fatal: false } });
+  assert.equal(result.fatal, false);
+  assert.equal(result.kind, 'speech');
+  assert.equal(result.speechDirection, 'input');
+  assert.match(result.message, /speech recognition/i);
+  assert.doesNotMatch(result.message, /local browser speech/i);
+  assert.doesNotMatch(result.message, /private response/);
+});
+
 
 test('preserves fatality while sanitizing unknown transport errors', () => {
   const result = getVoiceErrorDetails({ data: { error: 'Bearer secret-token websocket error', fatal: true } });

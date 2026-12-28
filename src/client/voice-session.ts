@@ -2,7 +2,7 @@
 export const VOICE_HEARTBEAT_INTERVAL_MS = 5_000;
 export const VOICE_HEARTBEAT_TIMEOUT_MS = 30_000;
 export const VOICE_ACTIVITY_GRACE_MS = 20_000;
-export const MAX_AUTOMATIC_VOICE_RECOVERIES = 3;
+export const MAX_AUTOMATIC_VOICE_RECOVERIES = 5;
 export const VOICE_RESPONSE_WARNING_MS = 12_000;
 export const VOICE_TOKEN_REFRESH_BEFORE_EXPIRY_MS = 30_000;
 export const VOICE_TOKEN_REFRESH_RETRY_MS = 30_000;
@@ -98,6 +98,8 @@ export interface VoiceErrorDetails {
   /** A message-text heuristic for diagnostics only; it must never tear down a live socket. */
   retryable: boolean;
   kind: VoiceErrorKind;
+  /** Set only when a provider error clearly identifies the STT or TTS direction. */
+  speechDirection: 'input' | 'output' | null;
   /** Stable, content-free error category for runtime diagnostics. */
   code: string;
 }
@@ -134,10 +136,15 @@ export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
       : typeof message.message === 'string' ? message.message : '';
   const normalized = rawError.toLowerCase();
   const retryable = /websocket|transport|network|econnreset|econnaborted|socket hang up|connection (?:closed|lost|reset|failed)|failed to connect/.test(normalized);
-  const kind: VoiceErrorKind = /llm completion timeout|gemini|google.*(model|llm|generation)|model.*(timeout|unavailable)/.test(normalized)
-    ? 'model'
-    : /cartesia|text.to.speech|tts|speech output/.test(normalized)
-      ? 'speech'
+  const speechDirection: VoiceErrorDetails['speechDirection'] = /gemini.*ttsservice|text.to.speech|synthesis/.test(normalized)
+    ? 'output'
+    : /gemini.*sttservice|speech.recognition|speech.to.text|transcription/.test(normalized)
+      ? 'input'
+      : null;
+  const kind: VoiceErrorKind = /cartesia|text.to.speech|tts|speech output|speech recognition|gemini.*(?:stt|tts)|(?:stt|tts).*gemini/.test(normalized)
+    ? 'speech'
+    : /llm completion timeout|gemini|google.*(model|llm|generation)|model.*(timeout|unavailable)/.test(normalized)
+      ? 'model'
       : /timeout|timed out|deadline exceeded/.test(normalized)
         ? 'timeout'
         : retryable ? 'transport' : 'other';
@@ -145,7 +152,11 @@ export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
   if (kind === 'model') {
     description = 'The assistant model did not respond in time. The live call is still open; please wait or try speaking again. If this repeats, check the firm’s Gemini connection and provider availability.';
   } else if (kind === 'speech') {
-    description = 'The speech provider reported a temporary problem. The live call is still open; check the firm’s Cartesia connection if speech does not resume.';
+    description = speechDirection === 'input'
+      ? 'Gemini speech recognition is temporarily unavailable. The live call remains connected, but microphone input may not be transcribed until recognition recovers.'
+      : speechDirection === 'output'
+        ? 'Gemini speech output is temporarily unavailable. The live call remains connected; local browser speech may be used while Gemini recovers.'
+        : 'The speech provider reported a temporary problem. The live call remains connected; check the speech input and output status.';
   } else if (kind === 'timeout') {
     description = 'The assistant took too long to respond. The live call is still open; please wait or try again.';
   } else if (kind === 'transport') {
@@ -154,14 +165,14 @@ export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
   const fatal = data.fatal === true;
   const code = /llm completion timeout/.test(normalized) ? 'llm_completion_timeout'
     : /unauthorized|forbidden|authentication|api key|credential/.test(normalized) ? 'provider_auth_error'
-      : /rate.?limit|too many requests/.test(normalized) ? 'provider_rate_limit'
+      : /rate.?limit|too many requests|429|resource.?exhausted|quota exceeded/.test(normalized) ? 'provider_rate_limit'
         : /gemini|google.*(model|llm|generation)/.test(normalized) ? 'gemini_provider_error'
           : /cartesia|text.to.speech|tts|speech output/.test(normalized) ? 'cartesia_provider_error'
             : /websocket|network|transport|econnreset|econnaborted|socket hang up/.test(normalized) ? 'transport_error'
               : /timeout|timed out|deadline exceeded/.test(normalized) ? 'provider_timeout'
                 : fatal ? 'fatal_runtime_error' : 'voice_service_error';
   if (fatal) description = 'The voice runtime reported a fatal session error. This test call cannot continue; start a new call after checking the firm’s voice connections.';
-  return { message: description, fatal, retryable, kind, code };
+  return { message: description, fatal, retryable, kind, speechDirection, code };
 }
 
 /** Preserve safe API failure details instead of replacing every token error with one generic message. */

@@ -272,6 +272,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const lastHeartbeatAckSequenceRef = useRef(0);
   const voiceSessionIdRef = useRef<string | null>(null);
   const speechFailoverNoticeRef = useRef(false);
+  const approvalInFlightRef = useRef(false);
+  const speechOutputUnavailableRef = useRef(false);
+  const pendingBrowserSpeechTextRef = useRef<string[]>([]);
+  const browserSpeechFallbackNoticeRef = useRef(false);
   const pendingRef = useRef<Pending | null>(pending);
   const callLogIdRef = useRef<string | null>(null);
   const voicePhaseRef = useRef<VoiceStatus>('idle');
@@ -798,6 +802,83 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     }
   }
 
+  function cancelBrowserFallbackSpeech() {
+    pendingBrowserSpeechTextRef.current = [];
+    try {
+      if (typeof window !== 'undefined' && window.speechSynthesis) window.speechSynthesis.cancel();
+    } catch {
+      // Browser speech playback is best-effort and must never interrupt the live socket.
+    }
+  }
+
+  function speakBrowserFallbackSpeech(texts: string[]) {
+    if (textOnlyRef.current || !speechOutputUnavailableRef.current || texts.length === 0) return;
+    const text = texts.map((item) => item.trim()).filter(Boolean).join(' ');
+    if (!text) return;
+    try {
+      if (typeof window === 'undefined' || !window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') {
+        setError('Gemini speech is temporarily unavailable, and this browser does not provide local speech playback. The conversation remains available in the transcript.');
+        return;
+      }
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = 'en-US';
+      utterance.rate = 1;
+      utterance.pitch = 1;
+      window.speechSynthesis.speak(utterance);
+      if (!browserSpeechFallbackNoticeRef.current) {
+        browserSpeechFallbackNoticeRef.current = true;
+        appendTranscript({ role: 'system', text: 'Gemini speech is temporarily unavailable. Local browser speech is being used as a temporary fallback.' });
+      }
+    } catch (cause) {
+      const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
+      console.warn('[CounselDesk voice TTS]', { event: 'browser-speech-fallback-failed', errorName });
+      setError('Gemini speech is temporarily unavailable. Please use the live transcript while the speech service recovers.');
+    }
+  }
+
+  function appendBrowserFallbackTranscript(text: string) {
+    const cleaned = text.trim();
+    if (!cleaned) return;
+    setTranscript((rows) => {
+      const last = rows[rows.length - 1];
+      if (last?.role === 'assistant') {
+        const alreadySeparated = last.text.endsWith(' ') || last.text.endsWith('\n') || last.text.endsWith('\t');
+        const startsWithPunctuation = ',.;:!?)]'.includes(cleaned[0] ?? '');
+        const separator = last.text && !alreadySeparated && !startsWithPunctuation ? ' ' : '';
+        return [...rows.slice(0, -1), { role: 'assistant', text: last.text + separator + cleaned }];
+      }
+      return [...rows, { role: 'assistant', text: cleaned }];
+    });
+  }
+
+  function consumeBrowserFallbackText(spokenText: string) {
+    if (!spokenText.trim() || pendingBrowserSpeechTextRef.current.length === 0) return;
+    const pendingText = pendingBrowserSpeechTextRef.current.join('');
+    const index = pendingText.indexOf(spokenText);
+    if (index >= 0) {
+      const remaining = pendingText.slice(index + spokenText.length);
+      pendingBrowserSpeechTextRef.current = remaining ? [remaining] : [];
+      return;
+    }
+    // Pipecat may normalize whitespace or combine two LLM sentences before
+    // emitting a TTS text event. Only consume a full normalized match; never
+    // guess at an unspoken suffix.
+    const normalizedPending = pendingText.split(/\s+/).filter(Boolean).join(' ');
+    const normalizedSpoken = spokenText.split(/\s+/).filter(Boolean).join(' ');
+    if (normalizedPending === normalizedSpoken) {
+      pendingBrowserSpeechTextRef.current = [];
+    }
+  }
+
+  function flushBrowserFallbackSpeech() {
+    if (!speechOutputUnavailableRef.current || pendingBrowserSpeechTextRef.current.length === 0) return;
+    const pendingText = pendingBrowserSpeechTextRef.current.splice(0);
+    const combined = pendingText.join('').trim();
+    if (!combined) return;
+    appendBrowserFallbackTranscript(combined);
+    speakBrowserFallbackSpeech([combined]);
+  }
+
   function clearTurnResponseTimer() {
     if (turnResponseTimerRef.current !== null) window.clearTimeout(turnResponseTimerRef.current);
     turnResponseTimerRef.current = null;
@@ -837,6 +918,11 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     reconnectRequestedRef.current = false;
     voiceSessionIdRef.current = null;
     speechFailoverNoticeRef.current = false;
+    approvalInFlightRef.current = false;
+    speechOutputUnavailableRef.current = false;
+    pendingBrowserSpeechTextRef.current = [];
+    browserSpeechFallbackNoticeRef.current = false;
+    cancelBrowserFallbackSpeech();
     serverReadyRef.current = false;
     transportConnectedRef.current = false;
     setSttStatus(null);
@@ -980,7 +1066,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               sessionAgeMs: Math.round(performance.now() - startupStartedAt),
               phase: voicePhaseRef.current,
               recoveryAttempt: recoveryAttemptsRef.current,
-              approvalPending: Boolean(pendingRef.current),
+              approvalPending: Boolean(pendingRef.current) || approvalInFlightRef.current,
               lastHeartbeatAckAgeMs: Math.max(0, Date.now() - lastHeartbeatAckRef.current),
               lastHeartbeatAckSequence: lastHeartbeatAckSequenceRef.current,
               lastHeartbeatSentSequence: heartbeatSequenceRef.current,
@@ -1007,6 +1093,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               && !runController.signal.aborted
               && !sessionFailed
               && !pendingRef.current
+              && !approvalInFlightRef.current
               && !selectedTextOnly
               && botSpeakingRef.current
               && !callerInterruptingRef.current) {
@@ -1038,18 +1125,21 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               // Recover from drops during listening, caller processing, or assistant
               // speech. The resumed session restores bounded text context only.
               // A pending approval is deliberately a hard stop: never replay it.
-              if (pendingRef.current) {
-                setError('The connection ended while caller approval was pending. No action was replayed. Review the firm activity, then start a new test call.');
+              if (pendingRef.current || approvalInFlightRef.current) {
+                setError(approvalInFlightRef.current
+                  ? 'The connection ended while a calendar action was processing. It was not replayed. Check the firm calendar/activity before attempting another booking.'
+                  : 'The connection ended while caller approval was pending. No action was replayed. Review the firm activity, then start a new test call.');
                 voicePhaseRef.current = 'error';
                 setStatus('error');
                 setPending(null);
                 pendingRef.current = null;
+                approvalInFlightRef.current = false;
                 return;
               }
               if (recoveryAttemptsRef.current < MAX_AUTOMATIC_VOICE_RECOVERIES) {
                 recoveryAttemptsRef.current += 1;
                 const attempt = recoveryAttemptsRef.current;
-                const delayMs = Math.min(800 * attempt, 2_400);
+                const delayMs = Math.min(1_000 * attempt, 4_000);
                 console.warn('[CounselDesk voice transport]', {
                   event: 'recovery-scheduled',
                   attempt,
@@ -1073,7 +1163,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 }, delayMs);
                 return;
               }
-              setError('The voice connection could not be restored after three attempts. Your transcript is still visible; start a new call to continue.');
+              setError(`The voice connection could not be restored after ${MAX_AUTOMATIC_VOICE_RECOVERIES} attempts. Your transcript is still visible; start a new call to continue.`);
               voicePhaseRef.current = 'error';
               setStatus('error');
               setPending(null);
@@ -1208,12 +1298,24 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             // transient errors are reported to the server and audit log, but
             // must not flash a blocking error banner while Gemini failover runs.
             if (!failure.fatal && failure.kind === 'speech') {
+              if (failure.speechDirection === 'output') {
+                speechOutputUnavailableRef.current = true;
+                flushBrowserFallbackSpeech();
+              } else if (failure.speechDirection === 'input') {
+                setSttStatus({ provider: 'gemini', state: 'error', errorCode: failure.code });
+              }
               console.warn('[CounselDesk voice fallback]', {
-                event: 'nonfatal-gemini-speech-error-session-preserved',
+                event: failure.speechDirection === 'output'
+                  ? 'nonfatal-gemini-tts-error-session-preserved'
+                  : failure.speechDirection === 'input'
+                    ? 'nonfatal-gemini-stt-error-session-preserved'
+                    : 'nonfatal-gemini-speech-error-session-preserved',
                 sessionId: diagnosticSessionId ?? 'unavailable',
                 code: failure.code,
+                direction: failure.speechDirection,
                 at: diagnosticAt,
               });
+              setError(failure.message);
               return;
             }
             setError(failure.message);
@@ -1243,13 +1345,14 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             clearTurnResponseTimer();
             if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
             endCallTimerRef.current = null;
-            if (failure.fatal && pendingRef.current) {
+            if (failure.fatal && (pendingRef.current || approvalInFlightRef.current)) {
               sessionFailed = true;
               setError('The connection failed while caller approval was pending. No action was replayed; review the firm activity before starting another call.');
               voicePhaseRef.current = 'error';
               setStatus('error');
               setPending(null);
               pendingRef.current = null;
+              approvalInFlightRef.current = false;
               if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
               heartbeatRef.current = null;
               if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
@@ -1364,6 +1467,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
             assistantOutputSeenRef.current.clear();
             outputSegmentRef.current = null;
+            cancelBrowserFallbackSpeech();
             console.debug('[CounselDesk voice transcript]', {
               event: 'assistant-response-started',
               sessionId: voiceSessionIdRef.current ?? 'unavailable',
@@ -1378,7 +1482,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               firstAssistantTextLogged = true;
               logStartup('first-assistant-llm-text');
             }
-            if (!selectedTextOnly) return;
+            if (!selectedTextOnly) {
+              // Keep the original model text as a recovery buffer. If Gemini
+              // TTS fails before or during audio output, only the unspoken tail
+              // is handed to the browser's local speech engine.
+              pendingBrowserSpeechTextRef.current.push(data.text);
+              return;
+            }
             const text = data.text;
             setTranscript((rows) => {
               const last = rows[rows.length - 1];
@@ -1409,7 +1519,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             });
           },
           onBotLlmStopped: () => {
-            if (!selectedTextOnly) return;
+            if (!selectedTextOnly) {
+              flushBrowserFallbackSpeech();
+              return;
+            }
             if (llmRetryInProgressRef.current) {
               setTranscript((rows) => {
                 const last = rows[rows.length - 1];
@@ -1465,6 +1578,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (selectedTextOnly) return;
             llmRetryInProgressRef.current = false;
             if (!data.text?.trim()) return;
+            consumeBrowserFallbackText(data.text);
+            if (speechOutputUnavailableRef.current) return;
             const segmentId = data.segment_id ?? null;
             const outputType = data.output_type ?? 'unknown';
             const spokenStatus = data.spoken_status ?? 'unknown';
@@ -1505,6 +1620,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onUserStartedSpeaking: () => {
             lastVoiceActivityRef.current = Date.now();
+            cancelBrowserFallbackSpeech();
             // A caller can change their mind during the goodbye. Cancel any pending close.
             if (intentionalEnd) {
               intentionalEnd = false;
@@ -1527,6 +1643,15 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           onBotStartedSpeaking: () => {
             lastVoiceActivityRef.current = Date.now();
             clearTurnResponseTimer();
+            // Real provider audio has resumed; discard buffered text and stop
+            // local fallback playback before it can overlap Gemini.
+            speechOutputUnavailableRef.current = false;
+            pendingBrowserSpeechTextRef.current = [];
+            try {
+              if (window.speechSynthesis?.speaking) window.speechSynthesis.cancel();
+            } catch {
+              // Ignore local speech teardown failures.
+            }
             setError('');
             if (!firstAssistantSpeechLogged) {
               firstAssistantSpeechLogged = true;
@@ -1578,6 +1703,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               staffNotified?: unknown;
               phoneTransferred?: unknown;
               calendarBooked?: unknown;
+              existingBooking?: unknown;
               dashboardSaved?: unknown;
               sessionId?: unknown;
               inputId?: unknown;
@@ -1706,6 +1832,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 && message.fatal !== true
               );
               if (speechInputUnavailable || speechOutputUnavailable) {
+                if (speechOutputUnavailable) {
+                  speechOutputUnavailableRef.current = true;
+                  flushBrowserFallbackSpeech();
+                }
                 // STT/TTS provider failure is not a browser-transport failure.
                 // Keep the websocket alive and show one stable status message.
                 const speechMessage = speechInputUnavailable
@@ -1747,13 +1877,16 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                   if (clientRef.current === client) clientRef.current = null;
                   setAudioClient(null);
                   void client.disconnect().catch(() => {});
-                } else if (pendingRef.current) {
+                } else if (pendingRef.current || approvalInFlightRef.current) {
                   sessionFailed = true;
-                  setError('The voice processor failed while caller approval was pending. No action was replayed; review the firm activity before starting another call.');
+                  setError(approvalInFlightRef.current
+                    ? 'The voice processor failed while a calendar action was processing. It was not replayed; check the calendar before trying again.'
+                    : 'The voice processor failed while caller approval was pending. No action was replayed; review the firm activity before starting another call.');
                   voicePhaseRef.current = 'error';
                   setStatus('error');
                   setPending(null);
                   pendingRef.current = null;
+                  approvalInFlightRef.current = false;
                   if (clientRef.current === client) clientRef.current = null;
                   setAudioClient(null);
                   void client.disconnect().catch(() => {});
@@ -1993,6 +2126,15 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               });
             }
             if (message.type === 'repair.approval.request' && typeof message.approvalId === 'string' && typeof message.operation === 'string' && message.summary && typeof message.summary === 'object') {
+              if (pendingRef.current || approvalInFlightRef.current) {
+                try {
+                  client.sendClientMessage('repair.approval.response', { approvalId: message.approvalId, approved: false });
+                } catch {
+                  // If the socket is already closed, never try to replay the action.
+                }
+                appendTranscript({ role: 'system', text: 'A duplicate approval request was blocked. The existing action must finish before another calendar change can be requested.' });
+                return;
+              }
               const details = message.summary as Record<string, unknown>;
               const readable = Object.entries(details).map(([key, value]) => `${key.replaceAll(/([A-Z])/g, ' $1').replaceAll('_', ' ')}: ${String(value)}`).join('\n');
               const nextPending = { approvalId: message.approvalId, summary: `${message.operation.replaceAll('_', ' ')}\n${readable}` };
@@ -2000,6 +2142,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               setPending(nextPending);
             }
             if (message.type === 'repair.approval.received') {
+              approvalInFlightRef.current = message.accepted === true;
               appendTranscript({ role: 'system', text: message.accepted === true ? 'Approval received. Processing the booking request…' : 'The approval could not be matched to an active request. No booking was submitted.' });
             }
             if (message.type === 'repair.approval.expired' && typeof message.approvalId === 'string') {
@@ -2008,16 +2151,25 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 pendingRef.current = next;
                 return next;
               });
-              appendTranscript({ role: 'system', text: 'The consultation approval request expired. No calendar change was made.' });
-            }
-            if (message.type === 'repair.booking.result') {
+              approvalInFlightRef.current = false;
               appendTranscript({
                 role: 'system',
-                text: message.calendarBooked === true && message.dashboardSaved === true
-                  ? "Consultation confirmed by the calendar provider and saved in the firm's dashboard."
-                  : message.calendarBooked === true
-                    ? 'Consultation calendar booking confirmed, but saving its dashboard record failed. Firm staff must verify it.'
-                    : 'The calendar provider did not confirm the consultation.',
+                text: message.reason === 'caller_withdrew_consent'
+                  ? 'The caller withdrew consent. The approval was cancelled and no calendar change was made.'
+                  : 'The consultation approval request expired. No calendar change was made.',
+              });
+            }
+            if (message.type === 'repair.booking.result') {
+              approvalInFlightRef.current = false;
+              appendTranscript({
+                role: 'system',
+                text: message.calendarBooked === true && message.existingBooking === true
+                  ? 'The calendar already contains this consultation. No duplicate appointment was created.'
+                  : message.calendarBooked === true && message.dashboardSaved === true
+                    ? "Consultation confirmed by the calendar provider and saved in the firm's dashboard."
+                    : message.calendarBooked === true
+                      ? 'Consultation calendar booking confirmed, but saving its dashboard record failed. Firm staff must verify it.'
+                      : 'The calendar provider did not confirm the consultation.',
               });
             }
             if (message.type === 'repair.call.end') {
@@ -2192,8 +2344,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       const maybeRollover = () => {
         rolloverTimerRef.current = null;
         if (clientRef.current !== client) return;
-        if (pendingRef.current) {
-          setError('This browser connection is approaching its hosting time limit while an approval is pending. Complete or decline the approval; do not rely on the connection remaining open.');
+        if (pendingRef.current || approvalInFlightRef.current) {
+          setError(approvalInFlightRef.current
+            ? 'This browser connection is approaching its hosting time limit while a calendar action is processing. The connection will not be refreshed until its outcome is known.'
+            : 'This browser connection is approaching its hosting time limit while an approval is pending. Complete or decline the approval; do not rely on the connection remaining open.');
           return;
         }
         // Never cut off a caller or interrupt an assistant/tool turn for a planned
@@ -2345,10 +2499,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     setStatus('disconnected');
     setPending(null);
     pendingRef.current = null;
+    approvalInFlightRef.current = false;
+    cancelBrowserFallbackSpeech();
   }
 
   function decide(approved: boolean) {
     if (pending) {
+      approvalInFlightRef.current = approved;
       clientRef.current?.sendClientMessage('repair.approval.response', { approvalId: pending.approvalId, approved });
       if (approved) appendTranscript({ role: 'system', text: 'Approval submitted. Waiting for the booking result…' });
     }
