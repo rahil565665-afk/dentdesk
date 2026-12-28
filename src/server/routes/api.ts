@@ -782,11 +782,10 @@ apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => 
     await requireTenantRole(req, id);
     // These reads are independent. Run them together so the first call does
     // not pay three sequential central/tenant-database round trips before WS.
-    let [company, tenantSupabase, gemini, tenantConnection] = await Promise.all([
+    let [company, tenantSupabase, gemini] = await Promise.all([
       getCompany(id),
       getTenantSupabaseStatus(id),
       getTenantIntegrationSecret(id, 'gemini'),
-      getTenantSupabaseConnectionCookie(id),
     ]);
     if (!company.is_active) throw new HttpError(409, 'This firm is inactive.');
     let receptionist = company.receptionist_config ?? {};
@@ -809,6 +808,7 @@ apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => 
     if (!gemini?.apiKey && !process.env.GEMINI_API_KEY) {
       throw new HttpError(409, 'Configure the Gemini API key before starting the voice assistant.');
     }
+    const tenantConnection = await getTenantSupabaseConnectionCookie(id);
     const token = await new SignJWT({ tenantId: id, purpose: 'voice', voiceOutputMode, tenantConnection })
       .setProtectedHeader({ alg: 'HS256' })
       .setIssuedAt()
