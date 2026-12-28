@@ -301,12 +301,13 @@ def _restore_voice_context(context: LLMContext, raw_messages: Any) -> int:
 
 
 def _voice_user_aggregator_params(mode: str = "native", *, text_only: bool = False) -> LLMUserAggregatorParams:
-    """Start Gemini caller turns only after the committed transcript arrives.
+    """Start caller turns from VAD, with final transcript as the speech fallback.
 
-    Pipecat's default transcription strategy starts on interim results. An
-    interrupting interim can flush a final transcript frame queued immediately
-    behind it, leaving the LLM with an empty caller turn. Using final transcripts
-    avoids that race while retaining the default VAD fallback.
+    Pipecat's default transcription start strategy reacts to interim results.
+    When that interim interrupts the pipeline it can flush the final transcript
+    queued behind it, leaving the LLM with an empty caller turn. Keep VAD as the
+    immediate primary start strategy and use only committed transcripts as the
+    fallback when VAD misses quiet speech.
     """
     strategies = (
         UserTurnStrategies(start=[
