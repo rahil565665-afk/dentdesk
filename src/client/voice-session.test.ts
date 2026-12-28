@@ -119,6 +119,22 @@ test('does not enable TTS fallback for a Gemini speech-recognition outage', () =
   assert.doesNotMatch(result.message, /private response/);
 });
 
+test('uses Pipecat processor metadata when the provider error text is generic', () => {
+  const input = getVoiceErrorDetails({
+    data: { error: 'The speech provider reported a temporary problem.', processor: 'GeminiSTTService', fatal: false },
+  });
+  assert.equal(input.kind, 'speech');
+  assert.equal(input.speechDirection, 'input');
+  assert.match(input.message, /speech recognition/i);
+
+  const output = getVoiceErrorDetails({
+    data: { error: 'The speech provider reported a temporary problem.', processor: 'RateLimitRetryGeminiTTSService', fatal: false },
+  });
+  assert.equal(output.kind, 'speech');
+  assert.equal(output.speechDirection, 'output');
+  assert.match(output.message, /speech output/i);
+});
+
 
 test('preserves fatality while sanitizing unknown transport errors', () => {
   const result = getVoiceErrorDetails({ data: { error: 'Bearer secret-token websocket error', fatal: true } });

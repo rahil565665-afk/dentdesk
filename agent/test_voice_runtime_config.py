@@ -19,7 +19,7 @@ class VoiceRuntimeConfigTests(unittest.TestCase):
         with patch.dict(os.environ, {"GEMINI_TEXT_MODEL": ""}):
             model, settings = _google_llm_settings("Firm-approved intake instructions")
         self.assertEqual(model, DEFAULT_GEMINI_TEXT_MODEL)
-        self.assertEqual(model, "gemini-3.5-flash-lite")
+        self.assertEqual(model, "gemini-3.1-flash-lite")
         self.assertEqual(settings.model, model)
         self.assertEqual(settings.max_tokens, VOICE_LLM_MAX_TOKENS)
         self.assertEqual(settings.thinking.thinking_level, "minimal")

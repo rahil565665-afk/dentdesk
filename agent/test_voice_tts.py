@@ -1,7 +1,9 @@
 import asyncio
 import unittest
+from unittest.mock import AsyncMock, patch
 
 from pipecat.frames.frames import (
+    ErrorFrame,
     InterruptionFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
@@ -13,6 +15,7 @@ from voice_tts import (
     GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS,
     GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS,
     GeminiResponseSentenceBatcher,
+    RateLimitRetryGeminiTTSService,
     is_retryable_gemini_tts_rate_limit,
 )
 
@@ -177,6 +180,56 @@ class GeminiVoiceOutputTests(unittest.TestCase):
         output = asyncio.run(run())
         spoken = [frame.text for frame in output if isinstance(frame, LLMTextFrame)]
         self.assertEqual(spoken, [])
+
+
+    def test_rate_limit_error_is_reported_after_bounded_retries(self):
+        async def run():
+            service = RateLimitRetryGeminiTTSService(api_key="test-only")
+            errors = []
+
+            @service.event_handler("on_connection_error")
+            async def capture_provider_error(_service, error):
+                errors.append(error)
+
+            async def fake_run_tts(_self, text, context_id):
+                yield ErrorFrame(error="429 RESOURCE_EXHAUSTED", fatal=False)
+
+            with patch("voice_tts.GeminiTTSService.run_tts", new=fake_run_tts), patch(
+                "voice_tts.asyncio.sleep", new=AsyncMock()
+            ):
+                frames = [frame async for frame in service.run_tts("Hello.", "context-1")]
+            await asyncio.sleep(0)  # Pipecat dispatches event callbacks as tasks.
+
+            self.assertEqual(len(frames), 1)
+            self.assertIsInstance(frames[0], ErrorFrame)
+            self.assertEqual(errors, ["429 RESOURCE_EXHAUSTED"])
+
+        asyncio.run(run())
+
+    def test_non_rate_limit_tts_error_is_reported_without_retry(self):
+        async def run():
+            service = RateLimitRetryGeminiTTSService(api_key="test-only")
+            errors = []
+
+            @service.event_handler("on_connection_error")
+            async def capture_provider_error(_service, error):
+                errors.append(error)
+
+            async def fake_run_tts(_self, text, context_id):
+                yield ErrorFrame(error="TTS service unavailable", fatal=False)
+
+            with patch("voice_tts.GeminiTTSService.run_tts", new=fake_run_tts), patch(
+                "voice_tts.asyncio.sleep", new=AsyncMock()
+            ) as sleep:
+                frames = [frame async for frame in service.run_tts("Hello.", "context-2")]
+            await asyncio.sleep(0)  # Pipecat dispatches event callbacks as tasks.
+
+            self.assertEqual(len(frames), 1)
+            self.assertIsInstance(frames[0], ErrorFrame)
+            self.assertEqual(errors, ["TTS service unavailable"])
+            sleep.assert_not_awaited()
+
+        asyncio.run(run())
 
 
 if __name__ == "__main__":

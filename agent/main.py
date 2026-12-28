@@ -18,6 +18,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import jwt
+from google.genai.types import HttpOptions, HttpRetryOptions
 from loguru import logger as pipecat_logger
 from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
@@ -107,9 +108,34 @@ else:
     )
     from voice_tts import GeminiResponseSentenceBatcher, RateLimitRetryGeminiTTSService, TextAggregationMode
 
-DEFAULT_GEMINI_TEXT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GEMINI_TEXT_MODEL = "gemini-3.1-flash-lite"
+LOW_LATENCY_GEMINI_MODELS = frozenset({"gemini-3.1-flash-lite", "gemini-3.5-flash-lite"})
 VOICE_LLM_MAX_TOKENS = 512
 VOICE_LLM_RETRY_TIMEOUT_SECONDS = 5.0
+VOICE_GOOGLE_HTTP_TIMEOUT_MS = 12_000
+
+
+def _voice_google_http_options() -> HttpOptions:
+    """Use a bounded retry budget suitable for interactive speech, not batch jobs.
+
+    The SDK default is five attempts with exponential delays of roughly
+    1, 2, 4 and 8 seconds. Live voice cannot tolerate that hidden wait.
+    Retry one quick network/5xx failure; deliberately leave HTTP 429 to the
+    TTS service's explicit, short rate-limit policy instead of stacking two
+    independent exponential retry loops.
+    """
+    return HttpOptions(
+        timeout=VOICE_GOOGLE_HTTP_TIMEOUT_MS,
+        retry_options=HttpRetryOptions(
+            attempts=2,
+            initial_delay=0.12,
+            max_delay=0.25,
+            exp_base=2.0,
+            jitter=0.05,
+            http_status_codes=[408, 500, 502, 503, 504, 529],
+        ),
+    )
+
 
 # Fail a stalled streamed reply quickly; the session-level handler then performs
 # one guarded retry or speaks a deterministic fallback instead of leaving dead air.
@@ -387,7 +413,7 @@ def _google_llm_settings(system_instruction: str) -> tuple[str, GoogleLLMService
         "system_instruction": system_instruction,
         "max_tokens": VOICE_LLM_MAX_TOKENS,
     }
-    if model_name == DEFAULT_GEMINI_TEXT_MODEL:
+    if model_name in LOW_LATENCY_GEMINI_MODELS:
         settings["thinking"] = GoogleLLMService.ThinkingConfig(thinking_level="minimal")
     return model, GoogleLLMService.Settings(**settings)
 
@@ -2093,6 +2119,7 @@ RECOVERED SESSION SAFETY (highest priority):
         # Gemini is the single speech recognizer for every receptionist.
         return GeminiSTTService(
             api_key=gemini_key,
+            http_options=_voice_google_http_options(),
             settings=GeminiSTTService.Settings(
                 model=os.getenv("GEMINI_STT_MODEL", "gemini-transcribe-live-1"),
                 languages=[Language.EN_US],
@@ -2119,6 +2146,7 @@ RECOVERED SESSION SAFETY (highest priority):
     )
     llm = GoogleLLMService(
         api_key=gemini_key,
+        http_options=_voice_google_http_options(),
         settings=llm_settings,
         retry_on_timeout=True,
         retry_timeout_secs=VOICE_LLM_RETRY_TIMEOUT_SECONDS,
@@ -2127,6 +2155,7 @@ RECOVERED SESSION SAFETY (highest priority):
     def create_gemini_tts_service() -> RateLimitRetryGeminiTTSService:
         return RateLimitRetryGeminiTTSService(
             api_key=gemini_key,
+            http_options=_voice_google_http_options(),
             text_aggregation_mode=TextAggregationMode.TOKEN,
             settings=RateLimitRetryGeminiTTSService.Settings(
                 model=os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts"),
@@ -2141,6 +2170,55 @@ RECOVERED SESSION SAFETY (highest priority):
     # This avoids a new provider request for each short assistant sentence.
     tts = create_gemini_tts_service()
     tts_sentence_batcher = GeminiResponseSentenceBatcher(batch_size=2)
+
+    tts_logger = logging.getLogger("voice.tts")
+
+    @tts.event_handler("on_connected")
+    async def on_gemini_tts_connected(_service: Any) -> None:
+        tts_logger.info("Gemini TTS service connected (session=%s)", session_id)
+        record_diagnostic(
+            "tts_provider_connected",
+            code="tts_connected",
+            provider="gemini",
+            processor=type(tts).__name__,
+        )
+
+    @tts.event_handler("on_disconnected")
+    async def on_gemini_tts_disconnected(_service: Any) -> None:
+        tts_logger.warning("Gemini TTS service disconnected (session=%s)", session_id)
+        record_diagnostic(
+            "tts_provider_disconnected",
+            severity="warning",
+            code="tts_disconnected",
+            provider="gemini",
+            processor=type(tts).__name__,
+        )
+
+    @tts.event_handler("on_connection_error")
+    async def on_gemini_tts_connection_error(_service: Any, error: str) -> None:
+        # Keep the original provider payload out of logs and persistent diagnostics.
+        error_code = classify_voice_provider_error(error)
+        tts_logger.warning(
+            "Gemini TTS provider error (session=%s error_code=%s)",
+            session_id,
+            error_code,
+        )
+        record_diagnostic(
+            "tts_provider_error",
+            severity="error",
+            code=error_code,
+            provider="gemini",
+            processor=type(tts).__name__,
+        )
+
+    @tts.event_handler("on_tts_request")
+    async def on_gemini_tts_request(_service: Any, _context_id: str, text: str) -> None:
+        # Character counts let us compare synthesis load without logging legal intake text.
+        tts_logger.info(
+            "Gemini TTS request started (session=%s chars=%d)",
+            session_id,
+            len(text),
+        )
 
     transport = FastAPIWebsocketTransport(
         websocket=websocket,
@@ -3106,9 +3184,23 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             # Configuration loading and call-log creation each cross the
             # Python-to-Node bridge. Run them concurrently to avoid two
             # sequential serverless/network round trips before the greeting.
+            async def timed_bootstrap_stage(name: str, operation: Any) -> Any:
+                stage_started = asyncio.get_running_loop().time()
+                try:
+                    return await operation
+                finally:
+                    logging.getLogger("voice.session").info(
+                        "Voice bootstrap stage completed (stage=%s duration_ms=%d)",
+                        name,
+                        round((asyncio.get_running_loop().time() - stage_started) * 1000),
+                    )
+
             clinic_result, call_log_result = await asyncio.gather(
-                load_company_config(tenant_id),
-                asyncio.sleep(0, result=None) if resume_requested else insert_browser_call_log(tenant_id),
+                timed_bootstrap_stage("firm_config_bridge", load_company_config(tenant_id)),
+                timed_bootstrap_stage(
+                    "call_log_bridge",
+                    asyncio.sleep(0, result=None) if resume_requested else insert_browser_call_log(tenant_id),
+                ),
                 return_exceptions=True,
             )
             if resume_requested:
