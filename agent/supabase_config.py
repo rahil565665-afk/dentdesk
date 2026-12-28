@@ -32,29 +32,38 @@ _bridge_context: ContextVar[_BridgeContext | None] = ContextVar("counseldesk_bri
 # Reuse keep-alive connections to the same-origin Node bridge between voice
 # sessions on a warm Vercel Python instance. The request headers remain
 # request-local, so tenant cookies and signed bridge tokens are never shared.
-_bridge_http_client: httpx.AsyncClient | None = None
-_bridge_http_client_loop: asyncio.AbstractEventLoop | None = None
+_bridge_http_clients: dict[str, tuple[asyncio.AbstractEventLoop, httpx.AsyncClient]] = {}
 
 
-def _get_bridge_http_client() -> httpx.AsyncClient:
-    global _bridge_http_client, _bridge_http_client_loop
+def _get_bridge_http_client(tenant_id: str) -> httpx.AsyncClient:
+    """Reuse one pool per tenant so httpx's cookie jar cannot cross tenant boundaries."""
     loop = asyncio.get_running_loop()
-    if (
-        _bridge_http_client is None
-        or _bridge_http_client.is_closed
-        or _bridge_http_client_loop is not loop
-    ):
-        _bridge_http_client = httpx.AsyncClient(
-            timeout=httpx.Timeout(8.0),
-            follow_redirects=False,
-            limits=httpx.Limits(
-                max_connections=20,
-                max_keepalive_connections=10,
-                keepalive_expiry=20.0,
-            ),
-        )
-        _bridge_http_client_loop = loop
-    return _bridge_http_client
+    existing = _bridge_http_clients.get(tenant_id)
+    if existing is not None:
+        existing_loop, existing_client = existing
+        if existing_loop is loop and not existing_client.is_closed:
+            return existing_client
+
+    client = httpx.AsyncClient(
+        timeout=httpx.Timeout(8.0),
+        follow_redirects=False,
+        limits=httpx.Limits(
+            max_connections=20,
+            max_keepalive_connections=10,
+            keepalive_expiry=20.0,
+        ),
+    )
+    _bridge_http_clients[tenant_id] = (loop, client)
+
+    # Bound the in-memory pool in case a warm instance serves many firms.
+    while len(_bridge_http_clients) > 16:
+        evicted_tenant_id = next(iter(_bridge_http_clients))
+        if evicted_tenant_id == tenant_id and len(_bridge_http_clients) > 1:
+            evicted_tenant_id = next(key for key in _bridge_http_clients if key != tenant_id)
+        _, evicted_client = _bridge_http_clients.pop(evicted_tenant_id)
+        if not evicted_client.is_closed and loop.is_running():
+            asyncio.create_task(evicted_client.aclose())
+    return client
 
 
 def set_bridge_context(tenant_id: str, signing_secret: str, dashboard_origin: str, tenant_cookie: str) -> Token[_BridgeContext | None]:
@@ -129,7 +138,7 @@ async def _bridge_request(method: str, path: str, payload: dict[str, Any] | None
         headers["Content-Type"] = "application/json"
     started_at = time.perf_counter()
     try:
-        client = _get_bridge_http_client()
+        client = _get_bridge_http_client(tenant_id)
         response = await client.request(method, f"{origin}{path}", headers=headers, json=payload)
     except httpx.RequestError:
         raise TenantConfigError("The dashboard data bridge could not be reached") from None
