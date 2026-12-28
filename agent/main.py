@@ -45,8 +45,11 @@ from pipecat.services.google.llm import GoogleLLMService
 from pipecat.services.google.tts import GeminiTTSService
 from pipecat.services.llm_service import FunctionCallParams
 from pipecat.transcriptions.language import Language
-from pipecat.turns.user_start.transcription_user_turn_start_strategy import TranscriptionUserTurnStartStrategy
-from pipecat.turns.user_turn_strategies import UserTurnStrategies
+from pipecat.turns.user_turn_strategies import (
+    TranscriptionUserTurnStartStrategy,
+    UserTurnStrategies,
+    VADUserTurnStartStrategy,
+)
 from pipecat.transports.websocket.fastapi import (
     FastAPIWebsocketParams,
     FastAPIWebsocketTransport,
@@ -306,7 +309,10 @@ def _voice_user_aggregator_params(mode: str = "native", *, text_only: bool = Fal
     avoids that race while retaining the default VAD fallback.
     """
     strategies = (
-        UserTurnStrategies(start=[TranscriptionUserTurnStartStrategy(use_interim=False)])
+        UserTurnStrategies(start=[
+            VADUserTurnStartStrategy(),
+            TranscriptionUserTurnStartStrategy(use_interim=False),
+        ])
         if not text_only
         else None
     )
