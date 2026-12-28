@@ -855,7 +855,9 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("await worker.queue_frames", input_handler)
         self.assertIn('"repair.text.input.accepted"', input_handler)
         self.assertIn("text_only=text_only", session)
-        self.assertIn('user_params=None if use_live_voice else _voice_user_aggregator_params("native", text_only=text_only)', session)
+        self.assertIn("user_params=(", session)
+        self.assertIn("_live_voice_user_aggregator_params()", session)
+        self.assertIn('else _voice_user_aggregator_params("native", text_only=text_only)', session)
 
     def test_voice_runtime_registers_redacted_pipeline_and_completion_diagnostics(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
