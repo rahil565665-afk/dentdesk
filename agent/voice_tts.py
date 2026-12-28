@@ -20,6 +20,7 @@ from pipecat.frames.frames import (
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.google.tts import GeminiTTSService
 from pipecat.services.tts_service import TextAggregationMode
+from pipecat.utils.string import SENTENCE_ENDING_PUNCTUATION
 from pipecat.utils.text.simple_text_aggregator import SimpleTextAggregator
 
 
@@ -77,6 +78,14 @@ class GeminiResponseSentenceBatcher(FrameProcessor):
             language="en-US",
         )
 
+    def _has_sentence_ending_candidate(self) -> bool:
+        buffered = self._aggregator.text.text.rstrip()
+        # Ignore closing quotes/brackets after terminal punctuation, while
+        # avoiding timed flushes for arbitrary mid-word stream fragments.
+        while buffered and buffered[-1] in "\\\"'”’)]}":
+            buffered = buffered[:-1].rstrip()
+        return bool(buffered) and buffered[-1] in SENTENCE_ENDING_PUNCTUATION
+
     async def _cancel_pending_flush(self) -> None:
         task = self._pending_flush_task
         self._pending_flush_task = None
@@ -97,6 +106,12 @@ class GeminiResponseSentenceBatcher(FrameProcessor):
             current = asyncio.current_task()
             try:
                 await asyncio.sleep(self._max_batch_delay_seconds)
+                if self._has_sentence_ending_candidate():
+                    # The aggregator holds terminal punctuation until look-ahead
+                    # arrives. At the cap, flush that candidate, but do not flush
+                    # a mid-word fragment merely because the timer elapsed.
+                    await self._collect_remaining()
+                    self._aggregator = self._new_aggregator()
                 if self._pending_sentences:
                     await self._emit_pending()
             except asyncio.CancelledError:
@@ -171,11 +186,11 @@ class GeminiResponseSentenceBatcher(FrameProcessor):
                     self._pending_sentences.append(sentence.text.strip())
                 if len(self._pending_sentences) >= self._batch_size:
                     await self._emit_pending()
-                elif self._pending_sentences:
-                    # Do not wait indefinitely for a second sentence. A later
-                    # sentence inside this window joins the same TTS request;
-                    # otherwise the first completed sentence is emitted alone.
-                    self._schedule_pending_flush()
+            if self._pending_sentences or self._has_sentence_ending_candidate():
+                # A second completed sentence can join the current batch. If
+                # the aggregator still holds only mid-word text, leave it alone;
+                # once terminal punctuation arrives, the hard cap applies.
+                self._schedule_pending_flush()
             return
 
         if isinstance(frame, LLMFullResponseEndFrame):
