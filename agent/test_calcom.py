@@ -259,13 +259,78 @@ class CalComAvailabilityTests(unittest.TestCase):
 
         self.assertEqual(captured, {
             "method": "GET",
-            "path": "/event-types/123",
+            "path": "/event-types/123/booking-fields",
             "version": "2026-06-12",
         })
         self.assertEqual([field["slug"] for field in fields], ["matter_type", "optional_note"])
         self.assertTrue(fields[0]["required"])
         self.assertEqual(fields[0]["options"], [{"value": "family", "label": "Family law"}])
         self.assertNotIn("internalSecret", fields[1])
+
+    def test_find_existing_booking_uses_exact_attendee_event_and_time_filters(self):
+        captured = {}
+
+        async def fake_request(method, path, *, version, params=None, json_body=None):
+            captured.update(method=method, path=path, version=version, params=params)
+            return {"data": [{
+                "uid": "existing-booking-123",
+                "status": "accepted",
+                "start": "2026-06-01T13:00:00Z",
+                "end": "2026-06-01T13:30:00Z",
+                "eventTypeId": 123,
+                "attendees": [{"email": "client@example.com"}],
+            }]}
+
+        self.client._request = fake_request
+        existing = asyncio.run(self.client.find_existing_booking(
+            attendee_email="CLIENT@example.com",
+            start=datetime(2026, 6, 1, 13, tzinfo=timezone.utc),
+        ))
+
+        self.assertEqual(captured["method"], "GET")
+        self.assertEqual(captured["path"], "/bookings")
+        self.assertEqual(captured["version"], "2026-05-01")
+        self.assertEqual(captured["params"]["attendeeEmail"], "client@example.com")
+        self.assertEqual(captured["params"]["eventTypeId"], 123)
+        self.assertEqual(captured["params"]["limit"], 100)
+        self.assertEqual(existing["uid"], "existing-booking-123")
+
+    def test_find_existing_booking_ignores_cancelled_or_different_attendee_records(self):
+        async def fake_request(method, path, *, version, params=None, json_body=None):
+            return {"data": [
+                {
+                    "uid": "cancelled-booking-123",
+                    "status": "cancelled",
+                    "start": "2026-06-01T13:00:00Z",
+                    "eventTypeId": 123,
+                    "attendees": [{"email": "client@example.com"}],
+                },
+                {
+                    "uid": "other-client-booking",
+                    "status": "accepted",
+                    "start": "2026-06-01T13:00:00Z",
+                    "eventTypeId": 123,
+                    "attendees": [{"email": "other@example.com"}],
+                },
+            ]}
+
+        self.client._request = fake_request
+        existing = asyncio.run(self.client.find_existing_booking(
+            attendee_email="client@example.com",
+            start=datetime(2026, 6, 1, 13, tzinfo=timezone.utc),
+        ))
+        self.assertIsNone(existing)
+
+    def test_find_existing_booking_rejects_naive_start_before_provider_request(self):
+        async def fail_if_called(*args, **kwargs):
+            raise AssertionError("Naive datetimes must be rejected before the provider request")
+
+        self.client._request = fail_if_called
+        with self.assertRaises(CalComError):
+            asyncio.run(self.client.find_existing_booking(
+                attendee_email="client@example.com",
+                start=datetime(2026, 6, 1, 13),
+            ))
 
     def test_create_booking_includes_custom_field_responses_and_safe_request_fingerprint(self):
         captured = {}
