@@ -1705,11 +1705,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 && message.processorKind === 'tts'
                 && message.fatal !== true
               );
-              if (recoverableByFallback) {
-                // Gemini is the only voice provider; a speech error does not
-                // imply that the browser transport or conversation model failed.
-                setError('');
-              } else if (speechInputUnavailable || speechOutputUnavailable) {
+              if (speechInputUnavailable || speechOutputUnavailable) {
                 // STT/TTS provider failure is not a browser-transport failure.
                 // Keep the websocket alive and show one stable status message.
                 const speechMessage = speechInputUnavailable
