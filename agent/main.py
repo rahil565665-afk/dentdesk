@@ -3043,7 +3043,8 @@ RECOVERED SESSION SAFETY (highest priority):
     # runner starts its transport receive loop; ASGI buffers the first frame.
     record_diagnostic("pipeline_ready", code="websocket_accepting", provider="transport")
     logging.getLogger("voice.session").info(
-        "Voice pipeline prepared; accepting browser WebSocket"
+        "Voice pipeline prepared; accepting browser WebSocket (elapsed_ms=%d)",
+        round((asyncio.get_running_loop().time() - session_started_at) * 1000),
     )
     await websocket.accept()
     audio_ingress_watchdog_task = asyncio.create_task(watch_audio_ingress())
