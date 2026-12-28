@@ -277,7 +277,7 @@ test('booking round-trip records synthetic attendee then cancels Cal.com and mar
 
 test('Cal.com validation errors expose only safe field paths, never provider messages or submitted values', async () => {
   const db = makeDb();
-  const fetchImpl: typeof fetch = async (input) => {
+  const fetchImpl: typeof fetch = async (input, init) => {
     const url = String(input);
     const geminiResponse = geminiFetchResponse(url, init);
     if (geminiResponse) return geminiResponse;
