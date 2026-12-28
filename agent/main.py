@@ -1493,7 +1493,7 @@ async def _run_session(
                 if field.get("required") is not True:
                     continue
                 slug = str(field.get("slug", "")).casefold()
-                if field.get("hidden") is True and slug not in standard_fields and field.get("slug") not in supplied_raw:
+                if field.get("hidden") is True and slug not in standard_fields:
                     # Do not ask callers to supply hidden booking fields. If
                     # Cal.com marks one required, staff must fix/prefill it.
                     missing_fields.append({**field, "hiddenRequired": True})
