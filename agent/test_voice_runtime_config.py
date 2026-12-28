@@ -8,9 +8,6 @@ from main import (
     VOICE_LLM_RETRY_TIMEOUT_SECONDS,
     VOICE_LLM_STREAM_IDLE_TIMEOUT_SECONDS,
     VOICE_USER_TURN_STOP_TIMEOUT_SECONDS,
-    CARTESIA_WATCHDOG_MIN_TIMEOUT_SECONDS,
-    CARTESIA_TURN_END_TIMEOUT_MS,
-    CARTESIA_ENABLE_EAGER_END_OF_TURN,
     _google_llm_settings,
     _legal_intake_prompt_context,
     _voice_user_aggregator_params,
@@ -40,11 +37,13 @@ class VoiceRuntimeConfigTests(unittest.TestCase):
         self.assertEqual(params.user_turn_stop_timeout, VOICE_USER_TURN_STOP_TIMEOUT_SECONDS)
         self.assertEqual(VOICE_USER_TURN_STOP_TIMEOUT_SECONDS, 5.0)
 
-    def test_cartesia_waits_for_committed_turns_instead_of_speculative_early_answers(self):
-        self.assertFalse(CARTESIA_ENABLE_EAGER_END_OF_TURN)
-        self.assertEqual(CARTESIA_WATCHDOG_MIN_TIMEOUT_SECONDS, 3.5)
-        self.assertEqual(CARTESIA_TURN_END_TIMEOUT_MS, 2800)
-
+    def test_voice_turns_keep_vad_primary_and_final_transcript_fallback(self):
+        params = _voice_user_aggregator_params()
+        strategies = params.user_turn_strategies.start
+        self.assertEqual(len(strategies), 2)
+        self.assertEqual(type(strategies[0]).__name__, "VADUserTurnStartStrategy")
+        self.assertEqual(type(strategies[1]).__name__, "TranscriptionUserTurnStartStrategy")
+        self.assertFalse(strategies[1]._use_interim)
 
     def test_booking_intent_skips_irrelevant_screening_and_asks_one_field_at_a_time(self):
         prompt = _legal_intake_prompt_context({
