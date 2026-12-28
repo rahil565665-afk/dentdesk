@@ -111,6 +111,7 @@ function geminiFetchResponse(url: string, init?: RequestInit): Response | null {
 
 function fakeGeminiLiveSttSocketFactory(
   inspect?: (url: string, options: { handshakeTimeout: number }, stats: { audioBytes: number; chunks: number }) => void,
+  finalTranscript = true,
 ) {
   return (url: string, options: { handshakeTimeout: number }) => {
     const listeners = new Map<string, (value?: unknown) => void>();
@@ -137,8 +138,11 @@ function fakeGeminiLiveSttSocketFactory(
           stats.chunks += 1;
         }
         if (message.realtimeInput?.audioStreamEnd) {
+          const transcriptFrame = finalTranscript
+            ? { inputTranscription: { text: 'CounselDesk integration check.' }, turnComplete: true }
+            : { interimInputTranscription: { text: 'CounselDesk interim only.' }, turnComplete: true };
           setTimeout(() => listeners.get('message')?.(Buffer.from(JSON.stringify({
-            serverContent: { inputTranscription: { text: 'CounselDesk integration check.' }, turnComplete: true },
+            serverContent: transcriptFrame,
           }))), 0);
         }
       },
@@ -199,6 +203,24 @@ test('safe suite checks Supabase, Gemini reasoning, Gemini TTS and Gemini Live S
   assert.equal(capturedSttProtocol.options.handshakeTimeout, 12_000);
   assert.ok(capturedSttProtocol.stats.audioBytes > 0);
   assert.ok(capturedSttProtocol.stats.chunks > 0);
+});
+
+test('Gemini Live STT check does not treat an interim-only transcript as success', async () => {
+  const db = makeDb();
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const response = geminiFetchResponse(String(input), init);
+    if (response) return response;
+    throw new Error('Unexpected request');
+  };
+  const result = await runTenantIntegrationTests(baseInput, {
+    db: db.client,
+    fetchImpl,
+    now: () => new Date('2026-12-26T12:00:00.000Z'),
+    geminiLiveWebSocketFactory: fakeGeminiLiveSttSocketFactory(undefined, false),
+  });
+  assert.equal(result.results.find((row) => row.id === 'gemini_tts')?.status, 'passed');
+  assert.equal(result.results.find((row) => row.id === 'gemini_stt')?.status, 'failed');
+  assert.equal(result.ok, false);
 });
 
 test('booking round-trip records synthetic attendee then cancels Cal.com and marks the firm row cancelled', async () => {
