@@ -2372,6 +2372,9 @@ RECOVERED SESSION SAFETY (highest priority):
             if use_live_voice
             else _voice_user_aggregator_params("native", text_only=text_only)
         ),
+        # Resolve the realtime mode before the first audio frame; this is
+        # required for local VAD events to drive Gemini Live consistently.
+        realtime_service_mode=use_live_voice,
     )
     response_pacing = HumanResponsePacingProcessor()
     audio_ingress_metrics = VoiceAudioIngressMetrics()
