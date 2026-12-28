@@ -857,6 +857,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("text_only=text_only", session)
         self.assertIn("user_params=(", session)
         self.assertIn("_live_voice_user_aggregator_params()", session)
+        self.assertIn("realtime_service_mode=use_live_voice", session)
         self.assertIn('else _voice_user_aggregator_params("native", text_only=text_only)', session)
 
     def test_voice_runtime_registers_redacted_pipeline_and_completion_diagnostics(self):
