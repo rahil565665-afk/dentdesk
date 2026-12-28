@@ -27,6 +27,8 @@ class GeminiVoiceOutputTests(unittest.TestCase):
     def test_tts_retry_and_sentence_batch_windows_are_bounded(self):
         self.assertEqual(GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS, (0.35, 0.9))
         self.assertEqual(GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS, 0.06)
+        batcher = GeminiResponseSentenceBatcher()
+        self.assertEqual(batcher._max_batch_delay_seconds, GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS)
 
     def test_two_sentence_reply_is_forwarded_as_one_tts_frame(self):
         async def run():
