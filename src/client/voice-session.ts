@@ -136,9 +136,9 @@ export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
       : typeof message.message === 'string' ? message.message : '';
   const normalized = rawError.toLowerCase();
   const retryable = /websocket|transport|network|econnreset|econnaborted|socket hang up|connection (?:closed|lost|reset|failed)|failed to connect/.test(normalized);
-  const speechDirection: VoiceErrorDetails['speechDirection'] = /gemini.*ttsservice|text.to.speech|synthesis/.test(normalized)
+  const speechDirection: VoiceErrorDetails['speechDirection'] = /gemini.*(?:tts|text.to.speech)|(?:tts|text.to.speech).*gemini|synthesis/.test(normalized)
     ? 'output'
-    : /gemini.*sttservice|speech.recognition|speech.to.text|transcription/.test(normalized)
+    : /gemini.*(?:stt|speech recognition)|(?:stt|speech recognition).*gemini|speech.to.text|transcription/.test(normalized)
       ? 'input'
       : null;
   const kind: VoiceErrorKind = /cartesia|text.to.speech|tts|speech output|speech recognition|gemini.*(?:stt|tts)|(?:stt|tts).*gemini/.test(normalized)
