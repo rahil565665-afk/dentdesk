@@ -886,7 +886,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     const text = rawText.trim().slice(0, 8_000);
     if (!text || textOnlyRef.current) return;
     speechOutputUnavailableRef.current = true;
-    const normalize = (value: string) => value.toLowerCase().split(/\\s+/).filter(Boolean).join(' ');
+    const normalize = (value: string) => value.toLowerCase().split(/\s+/).filter(Boolean).join(' ');
     const normalizedText = normalize(text);
     const pendingText = pendingBrowserSpeechTextRef.current.join('').trim();
     if (pendingText) {
