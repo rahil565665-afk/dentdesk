@@ -364,7 +364,7 @@ export interface VoiceDiagnosticEvent {
     | 'stt_provider_error' | 'stt_provider_failover'
     | 'tts_provider_connected' | 'tts_provider_disconnected'
     | 'tts_provider_error' | 'tts_provider_failover'
-    | 'audio_ingress_stalled' | 'audio_ingress_restored';
+    | 'audio_ingress_stalled' | 'audio_ingress_restored' | 'provider_quota_exceeded';
   severity: 'info' | 'warning' | 'error';
   code?: string;
   provider?: 'gemini' | 'cartesia' | 'calcom' | 'transport' | 'unknown';
@@ -375,6 +375,20 @@ export interface VoiceDiagnosticEvent {
   charCount?: number;
   mode?: 'native' | 'cartesia';
   textOnly?: boolean;
+  quotaDimension?: 'tokens_per_minute' | 'requests_per_minute' | 'requests_per_day' | 'concurrent_sessions' | 'spend_window' | 'unknown';
+  quotaMetric?: string;
+  quotaId?: string;
+  quotaValue?: string;
+  retryAfterSeconds?: number;
+  httpStatus?: number;
+  model?: string;
+  quotaDimensions?: {
+    model?: string;
+    location?: string;
+    region?: string;
+    endpoint?: string;
+    tier?: string;
+  };
 }
 
 /** Store content-free voice diagnostics in this firm's own Supabase audit table. */
