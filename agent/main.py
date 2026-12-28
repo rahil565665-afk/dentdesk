@@ -909,6 +909,7 @@ class ApprovalGate:
 
     def __init__(self) -> None:
         self.pending: dict[str, asyncio.Future[bool]] = {}
+        self.cancelled_by_caller: set[str] = set()
 
     async def request(
         self,
@@ -936,19 +937,35 @@ class ApprovalGate:
                 }
             )
             try:
-                return await asyncio.wait_for(future, timeout=timeout_seconds)
+                approved = await asyncio.wait_for(future, timeout=timeout_seconds)
             except asyncio.TimeoutError:
                 try:
                     await rtvi.send_server_message({
                         "type": "repair.approval.expired",
                         "approvalId": approval_id,
                         "operation": operation,
+                        "reason": "timeout",
                     })
                 except Exception:
                     pass
                 return False
+
+            if not approved and approval_id in self.cancelled_by_caller:
+                # Remove the approval card immediately when the caller revokes
+                # consent by voice, rather than leaving an actionable stale card.
+                try:
+                    await rtvi.send_server_message({
+                        "type": "repair.approval.expired",
+                        "approvalId": approval_id,
+                        "operation": operation,
+                        "reason": "caller_withdrew_consent",
+                    })
+                except (RuntimeError, OSError):
+                    pass
+            return approved
         finally:
             self.pending.pop(approval_id, None)
+            self.cancelled_by_caller.discard(approval_id)
 
     def answer(self, approval_id: Any, approved: Any) -> bool:
         if not isinstance(approval_id, str) or type(approved) is not bool:
@@ -960,8 +977,9 @@ class ApprovalGate:
         return True
 
     def deny_pending(self) -> None:
-        for future in self.pending.values():
+        for approval_id, future in self.pending.items():
             if not future.done():
+                self.cancelled_by_caller.add(approval_id)
                 future.set_result(False)
 
 
@@ -1106,7 +1124,7 @@ async def _run_session(
                 continue
             text = _message_text(item.get("content")).casefold()
             return bool(re.search(
-                r"\b(revoke|cancel|stop|don't book|do not book|no booking|forget it|withdraw|changed my mind|never mind|nevermind|not now|hold off|leave it|don't proceed|do not proceed)\b",
+                r"\b(no|no thanks|no thank you|revoke|cancel|stop|don't book|do not book|no booking|forget it|withdraw|changed my mind|change my mind|never mind|nevermind|not anymore|not now|hold off|leave it|don't proceed|do not proceed)\b",
                 text,
             ))
         return False
@@ -2543,7 +2561,7 @@ RECOVERED SESSION SAFETY (highest priority):
         content = message.get("content") if isinstance(message, dict) else getattr(message, "content", None)
         transcript = _message_text(content).strip()
         if transcript and gate.pending and re.search(
-            r"\b(revoke|cancel|stop|don't book|do not book|no booking|forget it|withdraw|changed my mind|never mind|nevermind|not now|hold off|leave it|don't proceed|do not proceed)\b",
+            r"\b(no|no thanks|no thank you|revoke|cancel|stop|don't book|do not book|no booking|forget it|withdraw|changed my mind|change my mind|never mind|nevermind|not anymore|not now|hold off|leave it|don't proceed|do not proceed)\b",
             transcript.casefold(),
         ):
             # A caller can withdraw spoken consent while the browser approval is
