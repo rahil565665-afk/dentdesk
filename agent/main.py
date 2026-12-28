@@ -2120,6 +2120,9 @@ RECOVERED SESSION SAFETY (highest priority):
     llm = GoogleLLMService(
         api_key=gemini_key,
         settings=llm_settings,
+        # Keep retry policy explicit. The google-genai SDK defaults to five
+        # attempts; hidden retries amplify live-call latency under 429 throttling.
+        http_options={"retry_options": {"attempts": 1}},
         retry_on_timeout=True,
         retry_timeout_secs=VOICE_LLM_RETRY_TIMEOUT_SECONDS,
         stream_idle_timeout_secs=VOICE_LLM_STREAM_IDLE_TIMEOUT_SECONDS,
@@ -2127,6 +2130,9 @@ RECOVERED SESSION SAFETY (highest priority):
     def create_gemini_tts_service() -> RateLimitRetryGeminiTTSService:
         return RateLimitRetryGeminiTTSService(
             api_key=gemini_key,
+            # Google SDK retries default to five attempts. Disable hidden retries
+            # so a quota response reaches the bounded app-level cooldown immediately.
+            http_options={"retry_options": {"attempts": 1}},
             text_aggregation_mode=TextAggregationMode.TOKEN,
             settings=RateLimitRetryGeminiTTSService.Settings(
                 model=os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts"),
