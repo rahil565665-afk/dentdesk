@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 import time
 from contextvars import ContextVar, Token
 from typing import Any
@@ -27,6 +28,28 @@ class TenantConfigError(RuntimeError):
 
 _BridgeContext = tuple[str, str, str, str]
 _bridge_context: ContextVar[_BridgeContext | None] = ContextVar("counseldesk_bridge_context", default=None)
+
+# Keep one bounded connection pool for the Node bridge on each warm Vercel
+# Python worker. The previous implementation created and closed an AsyncClient
+# for every config/log operation, forcing repeated TCP/TLS handshakes at startup.
+_bridge_http_client: httpx.AsyncClient | None = None
+_bridge_http_client_lock = threading.Lock()
+
+
+def _get_bridge_http_client() -> httpx.AsyncClient:
+    global _bridge_http_client
+    with _bridge_http_client_lock:
+        if _bridge_http_client is None or _bridge_http_client.is_closed:
+            _bridge_http_client = httpx.AsyncClient(
+                timeout=httpx.Timeout(8.0),
+                limits=httpx.Limits(
+                    max_connections=40,
+                    max_keepalive_connections=20,
+                    keepalive_expiry=30.0,
+                ),
+                follow_redirects=False,
+            )
+        return _bridge_http_client
 
 
 def set_bridge_context(tenant_id: str, signing_secret: str, dashboard_origin: str, tenant_cookie: str) -> Token[_BridgeContext | None]:
@@ -100,8 +123,8 @@ async def _bridge_request(method: str, path: str, payload: dict[str, Any] | None
     if payload is not None:
         headers["Content-Type"] = "application/json"
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(8.0), follow_redirects=False) as client:
-            response = await client.request(method, f"{origin}{path}", headers=headers, json=payload)
+        client = _get_bridge_http_client()
+        response = await client.request(method, f"{origin}{path}", headers=headers, json=payload)
     except httpx.RequestError:
         raise TenantConfigError("The dashboard data bridge could not be reached") from None
     if response.status_code < 200 or response.status_code >= 300:
