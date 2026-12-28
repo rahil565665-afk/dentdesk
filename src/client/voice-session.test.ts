@@ -44,8 +44,8 @@ test('heartbeat acknowledgements must be new and must match a sequence sent by t
   assert.equal(isFreshVoiceHeartbeatAck(4, Number.NaN, 5), false);
 });
 
-test('voice recovery is bounded but allows three automatic reconnect attempts', () => {
-  assert.equal(MAX_AUTOMATIC_VOICE_RECOVERIES, 3);
+test('voice recovery is bounded but allows five automatic reconnect attempts', () => {
+  assert.equal(MAX_AUTOMATIC_VOICE_RECOVERIES, 5);
 });
 
 test('a slow assistant response warns before the old thirty-second dead-air window without closing the call', () => {
