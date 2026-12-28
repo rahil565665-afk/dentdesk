@@ -257,7 +257,6 @@ function Overview({ tenant, go }: { tenant: Company; go: (page: Page) => void })
   }, [tenant.id]);
   const checks = [
     { id: 'gemini', label: 'Gemini Live', value: integrations.gemini?.configured },
-    { id: 'cartesia', label: 'Cartesia voice', value: integrations.cartesia?.configured },
     { id: 'calcom', label: 'Cal.com', value: integrations.calcom?.configured },
     { id: 'supabase', label: 'Firm Supabase database', value: integrations.supabase?.configured },
   ];
@@ -375,14 +374,12 @@ function Integrations({ tenant }: { tenant: Company }) {
   }, [tenant.id]);
 
   const providerInfo: Record<string, { title: string; description: string }> = {
-    gemini: { title: 'Gemini', description: 'Conversation reasoning and, in Gemini speech mode, speech recognition and speech output.' },
-    cartesia: { title: 'Cartesia voice', description: 'Cartesia Ink speech recognition and Cartesia Sonic speech output. Gemini still handles conversation reasoning.' },
+    gemini: { title: 'Gemini', description: 'Primary speech recognition, speech output and conversation reasoning for every call.' },
     calcom: { title: 'Cal.com (optional)', description: 'External consultation booking. Dashboard working hours remain the availability source of truth.' },
     twilio: { title: 'Twilio credentials', description: 'Credential storage only. Phone transport is not currently connected or enabled.' },
   };
   const providers = [
     { id: 'gemini', label: providerInfo.gemini.title },
-    { id: 'cartesia', label: providerInfo.cartesia.title },
     { id: 'calcom', label: providerInfo.calcom.title },
     { id: 'supabase', label: 'Firm Supabase database' },
     { id: 'twilio', label: providerInfo.twilio.title },
@@ -417,10 +414,6 @@ function Integrations({ tenant }: { tenant: Company }) {
       keyFields = ['geminiApiKey'];
       payload = { apiKey: fields.geminiApiKey.trim() };
     }
-    if (provider === 'cartesia') {
-      keyFields = ['cartesiaApiKey'];
-      payload = { apiKey: fields.cartesiaApiKey.trim(), voiceId: fields.cartesiaVoiceId.trim() };
-    }
     if (provider === 'calcom') {
       keyFields = ['calcomApiKey'];
       payload = {
@@ -445,7 +438,6 @@ function Integrations({ tenant }: { tenant: Company }) {
         next.calcomUsername = '';
         next.calcomTeamSlug = '';
       }
-      if (provider === 'cartesia') next.cartesiaVoiceId = '';
       if (provider === 'twilio') next.phoneNumber = '';
       setFields(next);
       await refresh();
@@ -626,7 +618,6 @@ function Integrations({ tenant }: { tenant: Company }) {
         <div className="privacy-note"><ShieldCheck size={16} /><span>Credentials can be changed after the receptionist is created. Enter a replacement in a secret field; leave it blank to keep the current saved key. The application never displays stored secret values.</span></div>
         <form onSubmit={(event) => void save(event)}>
           {provider === 'gemini' && secretInput('geminiApiKey', 'Gemini API key')}
-          {provider === 'cartesia' && <>{secretInput('cartesiaApiKey', 'Cartesia API key')}{textInput('cartesiaVoiceId', 'Cartesia voice ID')}</>}
           {provider === 'calcom' && <>{secretInput('calcomApiKey', 'Cal.com API key')}{textInput('calcomEventTypeId', 'Numeric event type ID', 'e.g. 12345')}{textInput('calcomEventTypeSlug', 'Event type slug', 'Use with a username or team slug')}{textInput('calcomUsername', 'Cal.com username')}{textInput('calcomTeamSlug', 'Cal.com team slug')}</>}
           {provider === 'twilio' && <>{secretInput('accountSid', 'TWILIO_ACCOUNT_SID')}{secretInput('authToken', 'TWILIO_AUTH_TOKEN')}{textInput('phoneNumber', 'TWILIO_PHONE_NUMBER', '+15551234567')}</>}
           <div className="form-bottom"><button className="button primary" disabled={saving}>{saving ? 'Saving…' : provider === 'twilio' ? 'Save credentials' : 'Save connection'}</button></div>
