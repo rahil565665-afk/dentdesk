@@ -80,6 +80,7 @@ if __package__:
         update_browser_call_log,
         record_voice_diagnostics,
     )
+    from .voice_tts import GeminiResponseSentenceBatcher, RateLimitRetryGeminiTTSService, TextAggregationMode
 else:
     from calcom import CalComClient, CalComError
     from availability import get_open_consultation_slots
@@ -104,6 +105,7 @@ else:
         update_browser_call_log,
         record_voice_diagnostics,
     )
+    from voice_tts import GeminiResponseSentenceBatcher, RateLimitRetryGeminiTTSService, TextAggregationMode
 
 DEFAULT_GEMINI_TEXT_MODEL = "gemini-3.5-flash-lite"
 VOICE_LLM_MAX_TOKENS = 512
@@ -823,6 +825,23 @@ CONVERSATION STATE AND TURN-TAKING:
   important detail once, with the full value, after it is complete.
 - Do not append repeated role disclaimers to ordinary acknowledgements. The role disclaimer is
   given once near the beginning and repeated only when relevant to a legal-advice request.
+- Use varied, brief acknowledgements. Do not begin every turn with "Thank you"; a simple
+  acknowledgement or a natural transition is enough. Avoid filler and unnecessary summaries.
+- Once the caller has supplied a field and you have confirmed it, treat it as collected. Do not
+  read it back again or ask for confirmation again unless the caller corrects it or a tool rejects it.
+- After the caller confirms a date/time and the browser approval has been granted, submit the
+  booking once. Do not offer the same slot again or request another approval for the same details.
+- If a booking tool reports required calendar fields, ask for only the next missing field, one at a
+  time. Include only the exact caller answers in booking_fields_responses; never fabricate them.
+- If the caller says "revoke", "cancel", "stop", "don't book", or otherwise withdraws consent while
+  a calendar action is awaiting approval, stop that pending action. A later request requires a new
+  explicit confirmation and a fresh browser approval.
+- If the calendar rejects a booking, say clearly that nothing was booked. Do not silently retry the
+  same rejected details or show the same approval again. Ask only for the missing/corrected detail,
+  or offer a staff callback.
+- If a booking tool reports that an identical booking attempt is already processing or has an
+  uncertain outcome, do not submit another request. Tell the caller the result needs staff/calendar
+  verification and offer a callback.
 - If the same detail remains unclear after two patient attempts, offer to take a message for staff.
 - If the caller corrects any detail, accept the correction and update the field ledger.
 
@@ -849,8 +868,12 @@ CONSULTATIONS AND CALENDAR:
   must confirm it.
 - Never claim a consultation is booked, rescheduled or cancelled until the calendar confirms.
 - Booking, rescheduling and cancellation require explicit browser approval of the exact action.
-  Spoken consent alone is not approval. Confirm the attendee email matches an existing booking
-  before changing or cancelling it.
+  Spoken consent alone is not approval. Once the browser approval is granted, execute the exact
+  action at most once and wait for the provider result. Do not request a second approval while that
+  action is still processing. Confirm the attendee email matches an existing booking before changing
+  or cancelling it.
+- If the event type requires additional booking fields, collect each required field before asking
+  for browser approval. The booking tool identifies the exact missing fields; do not guess them.
 - A calendar event is only a consultation slot. It is not acceptance of a case or promise of
   representation.
 
@@ -890,6 +913,10 @@ class ApprovalGate:
         *,
         timeout_seconds: float = 60,
     ) -> bool:
+        # Only one destructive action can await browser approval at a time.
+        # A duplicated model tool call must never produce another popup.
+        if self.pending:
+            return False
         approval_id = secrets.token_urlsafe(18)
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         self.pending[approval_id] = future
@@ -960,6 +987,11 @@ async def _run_session(
     # Keep only the last verified date bounds (not returned slots) so the
     # explicit third smoke step can make a fresh provider request for the same range.
     last_successful_availability_window: tuple[str, str] | None = None
+    booking_fields_cache: list[dict[str, Any]] | None = None
+    # Booking attempts are keyed by a hash of the complete approved request.
+    # This prevents repeated LLM tool calls from opening multiple approval cards
+    # or submitting the same booking twice within one live session.
+    booking_attempts: dict[str, dict[str, Any]] = {}
     session_logger = logging.getLogger("voice.session")
     diagnostics_logger = logging.getLogger("voice.diagnostics")
     stt_logger = logging.getLogger("voice.stt")
@@ -1032,6 +1064,45 @@ async def _run_session(
                 code=cal_error_code or "calendar_not_configured",
             )
         return cal
+
+    async def configured_booking_fields() -> list[dict[str, Any]]:
+        nonlocal booking_fields_cache
+        if booking_fields_cache is None:
+            booking_fields_cache = await require_cal().get_booking_fields()
+        return booking_fields_cache
+
+    async def emit_booking_result(
+        *,
+        calendar_booked: bool,
+        dashboard_saved: bool = False,
+        error_code: str | None = None,
+    ) -> None:
+        message: dict[str, Any] = {
+            "type": "repair.booking.result",
+            "operation": "book",
+            "calendarBooked": calendar_booked,
+            "dashboardSaved": dashboard_saved,
+        }
+        if error_code:
+            message["errorCode"] = error_code
+        try:
+            await worker.rtvi.send_server_message(message)
+        except (RuntimeError, OSError):
+            # A caller may have disconnected after the provider result; the
+            # approval must still remain consumed in the server-side state.
+            pass
+
+    def latest_caller_withdrew_booking() -> bool:
+        messages = context.get_messages()
+        for item in reversed(messages if isinstance(messages, list) else []):
+            if not isinstance(item, dict) or item.get("role") != "user":
+                continue
+            text = _message_text(item.get("content")).casefold()
+            return bool(re.search(
+                r"\b(revoke|cancel|stop|don't book|do not book|no booking|forget it|withdraw)\b",
+                text,
+            ))
+        return False
 
     async def find_bookable_slot(
         target_start: datetime,
@@ -1315,6 +1386,7 @@ async def _run_session(
             ))
 
     async def create_booking(params: FunctionCallParams) -> None:
+        fingerprint: str | None = None
         try:
             name = _clean_text(params.arguments.get("prospective_client_name"), "prospective_client_name", max_len=120)
             email = _clean_email(params.arguments.get("prospective_client_email"))
@@ -1329,12 +1401,119 @@ async def _run_session(
                 raise ValueError("Consultation start must be in the future")
             slot = await find_bookable_slot(start)
             if slot is None:
+                await emit_booking_result(calendar_booked=False, error_code="calendar_slot_unavailable")
                 await params.result_callback({
                     "ok": False,
-                    "message": "That exact time is not currently available or is outside the firm's configured consultation hours. Check live availability and choose a returned slot.",
+                    "code": "calendar_slot_unavailable",
+                    "message": "That exact time is no longer available. Nothing was booked. Check the live calendar again and choose a newly returned slot.",
                 })
                 return
+
             booking_client = require_cal()
+            # Read the event type's real required questions before asking the
+            # user to approve a booking that would fail validation.
+            event_fields = await configured_booking_fields()
+            supplied_raw = params.arguments.get("booking_fields_responses")
+            if supplied_raw is None:
+                supplied_raw = {}
+            if not isinstance(supplied_raw, dict) or len(supplied_raw) > 40:
+                raise ValueError("Additional calendar booking answers were invalid")
+            fields_by_slug = {
+                field["slug"]: field for field in event_fields
+                if isinstance(field, dict) and isinstance(field.get("slug"), str)
+            }
+            unknown_fields = sorted(str(key) for key in supplied_raw if key not in fields_by_slug)
+            if unknown_fields:
+                await emit_booking_result(calendar_booked=False, error_code="calendar_booking_fields_invalid")
+                await params.result_callback({
+                    "ok": False,
+                    "code": "calendar_booking_fields_invalid",
+                    "message": "The calendar returned a different set of required booking questions. Do not submit another approval yet; collect the listed required fields again from the caller.",
+                    "requiredFields": [fields_by_slug[key] for key in fields_by_slug if fields_by_slug[key].get("required")],
+                })
+                return
+
+            standard_fields = {
+                "name", "email", "phone", "phonenumber", "attendeename",
+                "attendeeemail", "attendeephonenumber", "timezone", "language",
+            }
+            missing_fields = [
+                field for field in event_fields
+                if field.get("required") is True
+                and str(field.get("slug", "")).casefold() not in standard_fields
+                and field.get("slug") not in supplied_raw
+            ]
+            if missing_fields:
+                await emit_booking_result(calendar_booked=False, error_code="calendar_required_fields_missing")
+                await params.result_callback({
+                    "ok": False,
+                    "code": "calendar_required_fields_missing",
+                    "requiredFields": missing_fields,
+                    "message": "The connected calendar requires additional information before a booking can be created. Ask the caller for the next missing field only, one question at a time. After they answer, retry the booking tool with booking_fields_responses keyed by the exact field slugs. Do not request browser approval until all required fields are present.",
+                })
+                return
+
+            booking_fields_responses: dict[str, Any] = {}
+            for slug, value in supplied_raw.items():
+                field = fields_by_slug[slug]
+                if isinstance(value, str):
+                    normalized_value: Any = _clean_text(value, f"booking_field_{slug}", max_len=2_000)
+                elif isinstance(value, bool) or isinstance(value, (int, float)):
+                    normalized_value = value
+                elif isinstance(value, list) and len(value) <= 30 and all(isinstance(item, str) and item.strip() for item in value):
+                    normalized_value = [item.strip()[:120] for item in value]
+                else:
+                    raise ValueError(f"The answer for {field.get('label', slug)} has an unsupported format")
+                options = field.get("options")
+                if isinstance(options, list) and options:
+                    allowed_values = {
+                        str(option.get("value") if isinstance(option, dict) else option)
+                        for option in options
+                    }
+                    values = normalized_value if isinstance(normalized_value, list) else [normalized_value]
+                    if any(str(item) not in allowed_values for item in values):
+                        raise ValueError(f"Choose one of the listed options for {field.get('label', slug)}")
+                booking_fields_responses[slug] = normalized_value
+
+            duration_seconds = int((slot[1] - slot[0]).total_seconds())
+            if duration_seconds <= 0 or duration_seconds % 60:
+                raise CalComError("Cal.com returned a slot with an invalid duration")
+            attempt_data = {
+                "name": name,
+                "email": email,
+                "phone": phone,
+                "start": slot[0].isoformat(),
+                "end": slot[1].isoformat(),
+                "timeZone": zone_name,
+                "bookingFieldsResponses": booking_fields_responses,
+            }
+            fingerprint = hashlib.sha256(
+                json.dumps(attempt_data, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+            ).hexdigest()[:48]
+            existing_attempt = booking_attempts.get(fingerprint)
+            if existing_attempt is not None:
+                if existing_attempt.get("status") == "completed":
+                    await emit_booking_result(
+                        calendar_booked=True,
+                        dashboard_saved=existing_attempt.get("dashboardSaved") is True,
+                    )
+                    await params.result_callback(existing_attempt["result"])
+                else:
+                    await emit_booking_result(
+                        calendar_booked=False,
+                        error_code="booking_attempt_already_processed",
+                    )
+                    await params.result_callback({
+                        "ok": False,
+                        "code": "booking_attempt_already_processed",
+                        "message": "This exact consultation request has already been processed or its result is uncertain. Nothing will be submitted again. Ask the caller whether they would like a staff member to verify the calendar, or collect a different time and details before trying again.",
+                    })
+                return
+
+            # Set the guard before the first await that can request approval.
+            # A duplicated model tool call for identical details is now blocked.
+            booking_attempts[fingerprint] = {"status": "awaiting_approval"}
+
             approved = await gate.request(
                 worker.rtvi,
                 "book_initial_consultation",
@@ -1345,67 +1524,138 @@ async def _run_session(
                     "start": slot[0].isoformat(),
                     "end": slot[1].isoformat(),
                     "timeZone": zone_name,
+                    "additionalFields": [
+                        {"label": fields_by_slug[slug]["label"], "value": value}
+                        for slug, value in booking_fields_responses.items()
+                    ],
                 },
             )
             if not approved:
-                await params.result_callback({"ok": False, "message": "Booking was not approved in the browser."})
-                return
-            latest_slot = await find_bookable_slot(start)
-            if latest_slot != slot:
+                booking_attempts[fingerprint] = {"status": "declined"}
+                await emit_booking_result(calendar_booked=False, error_code="booking_not_approved")
                 await params.result_callback({
                     "ok": False,
+                    "code": "booking_not_approved",
+                    "message": "The booking was not approved or the caller withdrew consent. Nothing was booked. Continue the conversation without opening another approval for these identical details.",
+                })
+                return
+
+            booking_attempts[fingerprint]["status"] = "processing"
+            # A caller can revoke spoken consent while the browser approval is
+            # open. Do a final server-side check immediately before the write.
+            if latest_caller_withdrew_booking():
+                booking_attempts[fingerprint] = {"status": "declined"}
+                await emit_booking_result(calendar_booked=False, error_code="booking_consent_withdrawn")
+                await params.result_callback({
+                    "ok": False,
+                    "code": "booking_consent_withdrawn",
+                    "message": "The caller withdrew consent. Nothing was booked. Do not submit or request approval again unless the caller makes a new request.",
+                })
+                return
+
+            latest_slot = await find_bookable_slot(start)
+            if latest_slot != slot:
+                booking_attempts[fingerprint] = {"status": "failed"}
+                await emit_booking_result(calendar_booked=False, error_code="calendar_slot_unavailable")
+                await params.result_callback({
+                    "ok": False,
+                    "code": "calendar_slot_unavailable",
                     "message": "That consultation time changed or is no longer available. Nothing was booked; check live availability again.",
                 })
                 return
-            duration_seconds = int((slot[1] - slot[0]).total_seconds())
-            if duration_seconds <= 0 or duration_seconds % 60:
-                raise CalComError("Cal.com returned a slot with an invalid duration")
-            result = await booking_client.create_booking(
-                name=name,
-                email=email,
-                start=slot[0],
-                time_zone=zone_name,
-                length_in_minutes=duration_seconds // 60,
-                phone_number=phone,
-            )
+
+            try:
+                result = await booking_client.create_booking(
+                    name=name,
+                    email=email,
+                    start=slot[0],
+                    time_zone=zone_name,
+                    length_in_minutes=duration_seconds // 60,
+                    phone_number=phone,
+                    booking_fields_responses=booking_fields_responses,
+                    request_fingerprint=fingerprint,
+                )
+            except CalComError as exc:
+                # A 400 response explicitly means the request was rejected. Other
+                # provider failures can have an uncertain outcome, so neither case
+                # is blindly re-posted with the same fingerprint.
+                booking_attempts[fingerprint] = {
+                    "status": "failed" if exc.code == "calendar_validation_error" else "uncertain",
+                    "errorCode": exc.code,
+                }
+                await emit_booking_result(calendar_booked=False, error_code=exc.code)
+                await params.result_callback({
+                    "ok": False,
+                    "code": exc.code,
+                    "message": str(exc),
+                })
+                return
+
             booking_uid = result.get("uid")
             starts_at = result.get("start")
+            if not isinstance(booking_uid, str) or not isinstance(starts_at, str):
+                booking_attempts[fingerprint] = {"status": "uncertain"}
+                await emit_booking_result(calendar_booked=False, error_code="calendar_booking_result_incomplete")
+                await params.result_callback({
+                    "ok": False,
+                    "code": "calendar_booking_result_incomplete",
+                    "message": "The calendar did not return a complete booking confirmation. Do not retry the same request; a staff member must verify the calendar first.",
+                })
+                return
+
             logged = False
-            if isinstance(booking_uid, str) and isinstance(starts_at, str):
-                try:
-                    parsed_start = _aware_iso(starts_at, "Cal.com booking start")
-                    raw_end = result.get("end")
-                    parsed_end = _aware_iso(raw_end, "Cal.com booking end") if isinstance(raw_end, str) else None
-                    event_type = result.get("eventType")
-                    appointment_type = event_type.get("title", "initial_consultation") if isinstance(event_type, dict) else "initial_consultation"
-                    logged = await record_appointment({
-                        "bookingUid": _clean_booking_uid(booking_uid),
-                        "status": _booking_status(result.get("status")),
-                        "startsAt": parsed_start.isoformat(),
-                        "endsAt": parsed_end.isoformat() if parsed_end else None,
-                        "appointmentType": _clean_text(appointment_type, "appointment_type", max_len=160),
-                        "attendeeName": name,
-                        "attendeeEmail": email,
-                        "attendeePhone": phone,
-                        "callId": call_log_id,
-                    })
-                except ValueError:
-                    logged = False
-            await worker.rtvi.send_server_message({
-                "type": "repair.booking.result",
-                "operation": "book",
-                "calendarBooked": True,
-                "dashboardSaved": logged,
-            })
-            await params.result_callback({
+            parsed_start = _aware_iso(starts_at, "Cal.com booking start")
+            raw_end = result.get("end")
+            parsed_end = _aware_iso(raw_end, "Cal.com booking end") if isinstance(raw_end, str) else None
+            event_type = result.get("eventType")
+            appointment_type = event_type.get("title", "initial_consultation") if isinstance(event_type, dict) else "initial_consultation"
+            try:
+                logged = await record_appointment({
+                    "bookingUid": _clean_booking_uid(booking_uid),
+                    "status": _booking_status(result.get("status")),
+                    "startsAt": parsed_start.isoformat(),
+                    "endsAt": parsed_end.isoformat() if parsed_end else None,
+                    "appointmentType": _clean_text(appointment_type, "appointment_type", max_len=160),
+                    "attendeeName": name,
+                    "attendeeEmail": email,
+                    "attendeePhone": phone,
+                    "callId": call_log_id,
+                })
+            except (ValueError, TenantConfigError):
+                logged = False
+            success_result = {
                 "ok": True,
                 "booking": result,
                 "calendarBooked": True,
                 "dashboardSaved": logged,
                 "dashboardNote": None if logged else "The calendar provider confirmed the consultation, but the dashboard could not save its firm record. Tell the caller the consultation booking exists but staff must verify the dashboard record; do not claim that both systems were updated.",
-            })
+            }
+            booking_attempts[fingerprint] = {
+                "status": "completed",
+                "dashboardSaved": logged,
+                "result": success_result,
+            }
+            await emit_booking_result(calendar_booked=True, dashboard_saved=logged)
+            await params.result_callback(success_result)
         except (ValueError, CalComError) as exc:
-            await params.result_callback({"ok": False, "message": str(exc)})
+            if fingerprint and fingerprint in booking_attempts:
+                booking_attempts[fingerprint] = {"status": "failed", "errorCode": getattr(exc, "code", "calendar_validation_error")}
+            await emit_booking_result(calendar_booked=False, error_code=getattr(exc, "code", "calendar_validation_error"))
+            await params.result_callback({"ok": False, "code": getattr(exc, "code", "calendar_validation_error"), "message": str(exc)})
+        except Exception as exc:
+            if fingerprint and fingerprint in booking_attempts:
+                booking_attempts[fingerprint] = {"status": "uncertain", "errorCode": "calendar_internal_error"}
+            tool_logger.error(
+                "Calendar booking failed unexpectedly (session=%s exception_type=%s)",
+                session_id,
+                type(exc).__name__,
+            )
+            await emit_booking_result(calendar_booked=False, error_code="calendar_internal_error")
+            await params.result_callback({
+                "ok": False,
+                "code": "calendar_internal_error",
+                "message": "The calendar could not confirm the booking. Do not retry the same request; offer a staff callback so the calendar can be checked first.",
+            })
 
     async def reschedule_booking(params: FunctionCallParams) -> None:
         try:
@@ -1612,6 +1862,7 @@ async def _run_session(
                 "prospective_client_phone_country": {"type": "string", "description": "Country explicitly stated by the caller for the callback number; include only when they have answered the country question."},
                 "start": {"type": "string", "description": "ISO-8601 consultation datetime with timezone."},
                 "time_zone": {"type": "string", "description": "IANA timezone."},
+                "booking_fields_responses": {"type": "object", "description": "Optional extra Cal.com booking answers keyed by the exact field slugs returned by the booking tool. Include only fields the caller supplied."},
             }, required=["prospective_client_name", "prospective_client_email", "start", "time_zone"], handler=track_tool(create_booking, mutating=True),
         ),
         FunctionSchema(
@@ -1706,10 +1957,11 @@ RECOVERED SESSION SAFETY (highest priority):
         retry_timeout_secs=VOICE_LLM_RETRY_TIMEOUT_SECONDS,
         stream_idle_timeout_secs=VOICE_LLM_STREAM_IDLE_TIMEOUT_SECONDS,
     )
-    def create_gemini_tts_service() -> GeminiTTSService:
-        return GeminiTTSService(
+    def create_gemini_tts_service() -> RateLimitRetryGeminiTTSService:
+        return RateLimitRetryGeminiTTSService(
             api_key=gemini_key,
-            settings=GeminiTTSService.Settings(
+            text_aggregation_mode=TextAggregationMode.TOKEN,
+            settings=RateLimitRetryGeminiTTSService.Settings(
                 model=os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts"),
                 voice=os.getenv("GEMINI_TTS_VOICE", "Kore"),
                 language="en-US",
@@ -1717,9 +1969,11 @@ RECOVERED SESSION SAFETY (highest priority):
             ),
         )
 
-    # Gemini is the only speech synthesizer. No Cartesia fallback or switcher
-    # is involved in new voice sessions.
+    # Gemini is the only speech synthesizer. Short adjacent sentences are
+    # batched by the processor immediately before TTS, then sent in TOKEN mode.
+    # This avoids a new provider request for each short assistant sentence.
     tts = create_gemini_tts_service()
+    tts_sentence_batcher = GeminiResponseSentenceBatcher(batch_size=2)
 
     transport = FastAPIWebsocketTransport(
         websocket=websocket,
@@ -1752,7 +2006,7 @@ RECOVERED SESSION SAFETY (highest priority):
         pipeline_processors.append(stt)
     pipeline_processors.extend([user_aggregator, response_pacing, llm])
     if not text_only:
-        pipeline_processors.append(tts)
+        pipeline_processors.extend([tts_sentence_batcher, tts])
     pipeline_processors.extend([transport.output(), assistant_aggregator])
     pipeline = Pipeline(pipeline_processors)
     if text_only:
@@ -2139,6 +2393,13 @@ RECOVERED SESSION SAFETY (highest priority):
         # Never run the LLM for an empty turn: it can replay the original greeting.
         content = message.get("content") if isinstance(message, dict) else getattr(message, "content", None)
         transcript = _message_text(content).strip()
+        if transcript and gate.pending and re.search(
+            r"\b(revoke|cancel|stop|don't book|do not book|no booking|forget it|withdraw)\b",
+            transcript.casefold(),
+        ):
+            # A caller can withdraw spoken consent while the browser approval is
+            # visible. Resolve the pending gate as declined before any provider write.
+            gate.deny_pending()
         turn_logger.info(
             "Caller turn %d stopped (transcript_chars=%d, inference_triggers=%d)",
             turn_diagnostics["turn"],
