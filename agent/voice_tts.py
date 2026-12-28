@@ -67,7 +67,8 @@ def gemini_tts_cooldown_seconds(error: Any) -> int:
     daily_limit = any(marker in message for marker in (
         "per_day", "per day", "daily quota", "requests per day",
         "generate_requests_per_model_per_day", "generate_requests_per_day_per_model_per_project",
-        "generate requests per day per model per project", "requests per model per day", "per_day_per_project",
+        "generate requests per day per model per project", "generaterequestsperdaypermodelperproject",
+        "requests per model per day", "per_day_per_project",
     ))
     if daily_limit:
         configured = os.getenv("GEMINI_TTS_DAILY_COOLDOWN_SECONDS", "").strip()
