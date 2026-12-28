@@ -29,17 +29,17 @@ class VoiceGoogleHttpOptionsTests(unittest.TestCase):
         retries = _voice_google_http_options().retry_options
         self.assertNotIn(429, retries.http_status_codes)
 
-    def test_voice_llm_defaults_to_the_lowest_latency_flash_lite_model(self):
+    def test_voice_llm_uses_the_supported_recommended_flash_lite_default(self):
         model, settings = _google_llm_settings("Use the configured legal intake system.")
         self.assertEqual(model, DEFAULT_GEMINI_TEXT_MODEL)
-        self.assertEqual(model, "gemini-3.1-flash-lite")
+        self.assertEqual(model, "gemini-3.5-flash-lite")
         self.assertEqual(settings.max_tokens, 512)
         self.assertEqual(settings.thinking.thinking_level, "minimal")
 
-    def test_explicit_35_flash_lite_override_keeps_minimal_thinking(self):
-        with patch.dict(os.environ, {"GEMINI_TEXT_MODEL": "gemini-3.5-flash-lite"}):
+    def test_explicit_31_flash_lite_override_keeps_minimal_thinking(self):
+        with patch.dict(os.environ, {"GEMINI_TEXT_MODEL": "gemini-3.1-flash-lite"}):
             model, settings = _google_llm_settings("Keep the legal intake prompt.")
-        self.assertEqual(model, "gemini-3.5-flash-lite")
+        self.assertEqual(model, "gemini-3.1-flash-lite")
         self.assertEqual(settings.thinking.thinking_level, "minimal")
 
 
