@@ -325,6 +325,30 @@ class GoogleQuotaDiagnosticTests(unittest.TestCase):
         self.assertEqual(result["quotaDimension"], "unknown")
         self.assertFalse(result["quotaMetadataAvailable"])
 
+    def test_diagnostic_journal_stores_content_free_audio_usage_totals(self):
+        from voice_diagnostics import VoiceDiagnosticJournal
+
+        journal = VoiceDiagnosticJournal("test-session")
+        event = journal.record(
+            "provider_usage",
+            severity="info",
+            provider="gemini",
+            count=4,
+            usage_metadata={
+                "prompt_tokens": 2_000,
+                "completion_tokens": 250,
+                "total_tokens": 2_250,
+                "input_audio_tokens": 1_600,
+                "output_audio_tokens": 180,
+                "unapproved_field": "caller transcript must not be stored",
+            },
+        )
+        self.assertEqual(event["inputTokens"], 2_000)
+        self.assertEqual(event["outputTokens"], 250)
+        self.assertEqual(event["totalTokens"], 2_250)
+        self.assertEqual(event["inputAudioTokens"], 1_600)
+        self.assertEqual(event["outputAudioTokens"], 180)
+        self.assertNotIn("unapproved_field", event)
     def test_diagnostic_journal_keeps_only_allowlisted_quota_fields(self):
         from voice_diagnostics import VoiceDiagnosticJournal
 
