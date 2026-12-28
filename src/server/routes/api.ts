@@ -127,9 +127,8 @@ apiRouter.get('/agent/clinic-config', asyncRoute(async (req, res) => {
   const id = await assertAgentBridge(req);
   const company = await getCompany(id);
   if (!company.is_active) throw new HttpError(403, "This firm's intake assistant is inactive.");
-  const [gemini, cartesia, calcom] = await Promise.all([
+  const [gemini, calcom] = await Promise.all([
     getTenantIntegrationSecret(id, 'gemini'),
-    getTenantIntegrationSecret(id, 'cartesia'),
     getTenantIntegrationSecret(id, 'calcom'),
   ]);
   res.setHeader('Cache-Control', 'no-store');
@@ -139,12 +138,11 @@ apiRouter.get('/agent/clinic-config', asyncRoute(async (req, res) => {
     firm_name: company.name,
     business_type: company.business_type,
     timezone: company.timezone,
-    receptionist_config: { ...company.receptionist_config, firm_name: company.name, clinic_name: company.name },
+    receptionist_config: { ...company.receptionist_config, firm_name: company.name, clinic_name: company.name, voice_output_mode: 'native' },
     // The endpoint is accessible only with a short-lived tenant-scoped agent bridge JWT.
     // These keys are never sent to the browser and are held only for the active voice session.
     provider_credentials: {
       gemini_api_key: gemini?.apiKey || process.env.GEMINI_API_KEY || '',
-      cartesia_api_key: cartesia?.apiKey || process.env.CARTESIA_API_KEY || '',
       calcom_api_key: calcom?.apiKey || process.env.CALCOM_API_KEY || '',
     },
   });
@@ -275,10 +273,18 @@ apiRouter.get('/tenants', asyncRoute(async (req, res) => {
   const tenants = await Promise.all(ids.map(async (id) => {
     try {
       const company = await getCompany(id);
-      return { ...company, connectionStatus: 'connected' as const };
+      return {
+        ...company,
+        receptionist_config: { ...company.receptionist_config, voice_output_mode: 'native' },
+        connectionStatus: 'connected' as const,
+      };
     } catch {
       const snapshot = await getTenantRegistrySnapshot(id);
-      if (snapshot) return { ...snapshot, connectionStatus: 'disconnected' as const };
+      if (snapshot) return {
+        ...snapshot,
+        receptionist_config: { ...nestedRecord(snapshot.receptionist_config), voice_output_mode: 'native' },
+        connectionStatus: 'disconnected' as const,
+      };
       return {
         id,
         slug: `firm-${id.slice(0, 8)}`,
@@ -286,7 +292,7 @@ apiRouter.get('/tenants', asyncRoute(async (req, res) => {
         business_type: 'law_firm',
         is_active: false,
         timezone: 'America/New_York',
-        receptionist_config: { firm_name: `Firm ${id.slice(0, 8)}`, profile_needs_setup: true },
+        receptionist_config: { firm_name: `Firm ${id.slice(0, 8)}`, profile_needs_setup: true, voice_output_mode: 'native' },
         connectionStatus: 'disconnected' as const,
       };
     }
@@ -394,11 +400,10 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
     jurisdictions: input.receptionist_config.jurisdictions,
     greeting: input.receptionist_config.greeting,
     knowledge_base: input.receptionist_config.knowledge_base,
-    voice_output_mode: voiceOutputMode,
+    voice_output_mode: 'native',
     working_hours: input.receptionist_config.working_hours ?? {},
     faqs: [],
     transfer_enabled: true,
-    cartesia: { voice_id: cartesiaVoiceId },
     calcom: {
       event_type_id: integration.calcomEventTypeId,
       event_type_slug: integration.calcomEventTypeSlug || null,
@@ -421,7 +426,6 @@ apiRouter.post('/tenants', asyncRoute(async (req, res) => {
     });
 
     if (geminiApiKey) await saveTenantIntegrationSecret(id, 'gemini', { apiKey: geminiApiKey });
-    if (cartesiaApiKey) await saveTenantIntegrationSecret(id, 'cartesia', { apiKey: cartesiaApiKey });
     if (calcomApiKey) await saveTenantIntegrationSecret(id, 'calcom', { apiKey: calcomApiKey });
 
     const updatedAt = new Date().toISOString();
@@ -506,9 +510,11 @@ apiRouter.patch('/tenants/:tenantId', asyncRoute(async (req, res) => {
     receptionist_config: receptionistConfigSchema.optional(),
   }).strict();
   const changes = parseBody(schema, req.body);
-  const current = await getCompany(id);
-  if (changes.receptionist_config?.voice_output_mode === 'cartesia' && !configuredStatus(current, 'cartesia').configured) {
-    throw new HttpError(409, 'Configure a Cartesia API key and voice ID in Provider Connections before switching this firm to Cartesia mode.');
+  if (changes.receptionist_config) {
+    if (changes.receptionist_config.voice_output_mode === 'cartesia') {
+      throw new HttpError(400, 'Cartesia voice is no longer supported. This receptionist uses Gemini for speech recognition and speech output.');
+    }
+    changes.receptionist_config = { ...changes.receptionist_config, voice_output_mode: 'native' };
   }
   res.json({ tenant: await updateCompany(id, changes) });
 }));
@@ -752,28 +758,20 @@ apiRouter.get('/tenants/:tenantId/deployment-status', asyncRoute(async (req, res
   const id = tenantId(req);
   await requireTenantRole(req, id);
   const company = await getCompany(id);
-  const [tenantSupabase, gemini, cartesia] = await Promise.all([
+  const [tenantSupabase, gemini] = await Promise.all([
     getTenantSupabaseStatus(id),
     getTenantIntegrationSecret(id, 'gemini'),
-    getTenantIntegrationSecret(id, 'cartesia'),
   ]);
-  const config = company.receptionist_config ?? {};
-  const mode = config.voice_output_mode === 'cartesia' ? 'cartesia' : 'native';
-  const cartesiaVoiceId = nestedRecord(config.cartesia).voice_id;
   const geminiReady = Boolean(gemini?.apiKey || process.env.GEMINI_API_KEY);
-  const cartesiaReady = mode !== 'cartesia'
-    || Boolean((cartesia?.apiKey || process.env.CARTESIA_API_KEY) && typeof cartesiaVoiceId === 'string' && cartesiaVoiceId.trim());
   const databaseReady = Boolean(tenantSupabase.configured && isVoiceDatabaseSchemaReady(tenantSupabase.schemaVersion));
-  const runtimeReady = Boolean(databaseReady && geminiReady && cartesiaReady);
+  const runtimeReady = Boolean(databaseReady && geminiReady);
   const readinessMessage = !tenantSupabase.configured
     ? 'Connect this firm’s own Supabase project before starting voice.'
     : !databaseReady
       ? `This firm’s Supabase schema is version ${tenantSupabase.schemaVersion ?? 'unknown'}. Upgrade it to v3 in Provider Connections before starting voice so call logs and consultation records can be saved reliably.`
       : !geminiReady
         ? 'Configure the firm’s Gemini API key before starting voice.'
-        : !cartesiaReady
-          ? 'Configure the firm’s Cartesia API key and voice ID before starting voice.'
-          : 'This firm is configured to use the shared Vercel voice runtime.';
+        : 'This firm is configured to use Gemini for speech recognition, speech output and conversation reasoning.';
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     runtimeAvailable: true,
@@ -790,14 +788,22 @@ apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => 
     assertTrustedOrigin(req);
     const id = tenantId(req);
     await requireTenantRole(req, id);
-    const company = await getCompany(id);
+    let company = await getCompany(id);
     if (!company.is_active) throw new HttpError(409, 'This firm is inactive.');
-    const receptionist = company.receptionist_config ?? {};
-    const voiceOutputMode = receptionist.voice_output_mode === 'cartesia' ? 'cartesia' : 'native';
-    const [tenantSupabase, gemini, cartesia] = await Promise.all([
+    let receptionist = company.receptionist_config ?? {};
+    // Migrate existing firms once at the next voice start. Workspace ID, data,
+    // credentials and Supabase project stay exactly the same.
+    if (receptionist.voice_output_mode !== 'native') {
+      company = await updateCompany(id, {
+        receptionist_config: { ...receptionist, voice_output_mode: 'native' },
+      });
+      receptionist = company.receptionist_config ?? {};
+      await saveTenantRegistrySnapshot(id, company as unknown as Record<string, unknown>);
+    }
+    const voiceOutputMode = 'native';
+    const [tenantSupabase, gemini] = await Promise.all([
       getTenantSupabaseStatus(id),
       getTenantIntegrationSecret(id, 'gemini'),
-      getTenantIntegrationSecret(id, 'cartesia'),
     ]);
     if (!tenantSupabase.configured) {
       throw new HttpError(409, 'Connect this firm’s own Supabase project before starting voice.');
@@ -807,9 +813,6 @@ apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => 
     }
     if (!gemini?.apiKey && !process.env.GEMINI_API_KEY) {
       throw new HttpError(409, 'Configure the Gemini API key before starting the voice assistant.');
-    }
-    if (voiceOutputMode === 'cartesia' && (!(cartesia?.apiKey || process.env.CARTESIA_API_KEY) || !nestedRecord(receptionist.cartesia).voice_id)) {
-      throw new HttpError(409, 'Configure the Cartesia API key and voice ID before using Cartesia output.');
     }
     const tenantConnection = await getTenantSupabaseConnectionCookie(id);
     const token = await new SignJWT({ tenantId: id, purpose: 'voice', voiceOutputMode, tenantConnection })
