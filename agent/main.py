@@ -2200,7 +2200,6 @@ RECOVERED SESSION SAFETY (highest priority):
             system_instruction=system_instruction,
             voice=os.getenv("GEMINI_LIVE_VOICE", "Kore").strip() or "Kore",
             language=Language.EN_US,
-            context_window_compression={"enabled": True},
         )
         llm = GeminiLiveLLMService(
             api_key=gemini_key,
@@ -2741,6 +2740,10 @@ RECOVERED SESSION SAFETY (highest priority):
 
     @user_aggregator.event_handler("on_user_turn_started")
     async def on_user_turn_started(_aggregator: Any, _strategy: Any) -> None:
+        # Gemini Live commits the authoritative caller transcript through
+        # on_user_turn_message_added. Do not double-count start-frame events.
+        if use_live_voice:
+            return
         turn_diagnostics["turn"] += 1
         turn_diagnostics["inferences"] = 0
         llm_recovery_state["turn"] = turn_diagnostics["turn"]
@@ -2758,6 +2761,33 @@ RECOVERED SESSION SAFETY (highest priority):
             audio_ingress_metrics.snapshot(),
         )
 
+    @user_aggregator.event_handler("on_user_turn_message_added")
+    async def on_user_turn_message_added(_aggregator: Any, message: Any) -> None:
+        if not use_live_voice:
+            return
+        transcript = _message_text(getattr(message, "content", None)).strip()
+        turn_diagnostics["turn"] += 1
+        turn_diagnostics["inferences"] = 0
+        llm_recovery_state["turn"] = turn_diagnostics["turn"]
+        llm_recovery_state["retry_count"] = 0
+        llm_recovery_state["retry_pending"] = False
+        llm_recovery_state["mutating_tool_used"] = False
+        llm_recovery_state["assistant_response_started"] = False
+        llm_recovery_state["fallback_sent"] = False
+        session_diagnostics["empty_turn_prompt_sent"] = False
+        if transcript and gate.pending and re.search(
+            r"\\b(no|no thanks|no thank you|revoke|cancel|stop|don't book|do not book|no booking|forget it|withdraw|changed my mind|change my mind|never mind|nevermind|not anymore|not now|hold off|leave it|don't proceed|do not proceed)\\b",
+            transcript.casefold(),
+        ):
+            # Realtime mode writes the completed transcript when the assistant
+            # starts its response. Resolve revoked approval before any booking write.
+            gate.deny_pending()
+        turn_logger.info(
+            "Realtime caller transcript committed (turn=%d chars=%d)",
+            turn_diagnostics["turn"],
+            len(transcript),
+        )
+
     @user_aggregator.event_handler("on_user_turn_inference_triggered")
     async def on_user_turn_inference_triggered(
         _aggregator: Any, _strategy: Any, speculation: Any = None
@@ -2772,6 +2802,10 @@ RECOVERED SESSION SAFETY (highest priority):
 
     @user_aggregator.event_handler("on_user_turn_stopped")
     async def on_user_turn_stopped(_aggregator: Any, _strategy: Any, message: Any) -> None:
+        # Gemini Live doesn't provide a reliable UserStoppedSpeakingFrame;
+        # realtime context writes arrive through on_user_turn_message_added.
+        if use_live_voice:
+            return
         # Empty turns are usually noise, speaker echo, or speech the STT could not decode.
         # Never run the LLM for an empty turn: it can replay the original greeting.
         content = message.get("content") if isinstance(message, dict) else getattr(message, "content", None)
