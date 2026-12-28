@@ -108,7 +108,8 @@ else:
     )
     from voice_tts import GeminiResponseSentenceBatcher, RateLimitRetryGeminiTTSService, TextAggregationMode
 
-DEFAULT_GEMINI_TEXT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GEMINI_TEXT_MODEL = "gemini-3.1-flash-lite"
+LOW_LATENCY_GEMINI_MODELS = frozenset({"gemini-3.1-flash-lite", "gemini-3.5-flash-lite"})
 VOICE_LLM_MAX_TOKENS = 512
 VOICE_LLM_RETRY_TIMEOUT_SECONDS = 5.0
 VOICE_GOOGLE_HTTP_TIMEOUT_MS = 12_000
@@ -412,7 +413,7 @@ def _google_llm_settings(system_instruction: str) -> tuple[str, GoogleLLMService
         "system_instruction": system_instruction,
         "max_tokens": VOICE_LLM_MAX_TOKENS,
     }
-    if model_name == DEFAULT_GEMINI_TEXT_MODEL:
+    if model_name in LOW_LATENCY_GEMINI_MODELS:
         settings["thinking"] = GoogleLLMService.ThinkingConfig(thinking_level="minimal")
     return model, GoogleLLMService.Settings(**settings)
 
