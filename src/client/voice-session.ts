@@ -136,9 +136,9 @@ export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
       : typeof message.message === 'string' ? message.message : '';
   const normalized = rawError.toLowerCase();
   const retryable = /websocket|transport|network|econnreset|econnaborted|socket hang up|connection (?:closed|lost|reset|failed)|failed to connect/.test(normalized);
-  const speechDirection: VoiceErrorDetails['speechDirection'] = /text.to.speech|\\btts\\b|synthesis|gemini.*tts/.test(normalized)
+  const speechDirection: VoiceErrorDetails['speechDirection'] = /text.to.speech|tts|synthesis|gemini.*tts/.test(normalized)
     ? 'output'
-    : /speech.recognition|speech.to.text|\\bstt\\b|transcription|gemini.*stt/.test(normalized)
+    : /speech.recognition|speech.to.text|stt|transcription|gemini.*stt/.test(normalized)
       ? 'input'
       : null;
   const kind: VoiceErrorKind = /cartesia|text.to.speech|tts|speech output|speech recognition|gemini.*(?:stt|tts)|(?:stt|tts).*gemini/.test(normalized)
@@ -165,7 +165,7 @@ export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
   const fatal = data.fatal === true;
   const code = /llm completion timeout/.test(normalized) ? 'llm_completion_timeout'
     : /unauthorized|forbidden|authentication|api key|credential/.test(normalized) ? 'provider_auth_error'
-      : /rate.?limit|too many requests|\\b429\\b|resource.?exhausted|quota exceeded/.test(normalized) ? 'provider_rate_limit'
+      : /rate.?limit|too many requests|429|resource.?exhausted|quota exceeded/.test(normalized) ? 'provider_rate_limit'
         : /gemini|google.*(model|llm|generation)/.test(normalized) ? 'gemini_provider_error'
           : /cartesia|text.to.speech|tts|speech output/.test(normalized) ? 'cartesia_provider_error'
             : /websocket|network|transport|econnreset|econnaborted|socket hang up/.test(normalized) ? 'transport_error'
