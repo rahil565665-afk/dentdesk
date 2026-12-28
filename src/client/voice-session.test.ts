@@ -108,6 +108,16 @@ test('maps Gemini TTS throttling to a recoverable speech error without exposing 
   assert.match(result.message, /local browser speech/i);
   assert.doesNotMatch(result.message, /private response/);
 });
+test('does not enable TTS fallback for a Gemini speech-recognition outage', () => {
+  const result = getVoiceErrorDetails({ data: { error: 'GeminiSTTService transcription error: private response', fatal: false } });
+  assert.equal(result.fatal, false);
+  assert.equal(result.kind, 'speech');
+  assert.equal(result.speechDirection, 'input');
+  assert.match(result.message, /speech recognition/i);
+  assert.doesNotMatch(result.message, /local browser speech/i);
+  assert.doesNotMatch(result.message, /private response/);
+});
+
 
 test('preserves fatality while sanitizing unknown transport errors', () => {
   const result = getVoiceErrorDetails({ data: { error: 'Bearer secret-token websocket error', fatal: true } });
