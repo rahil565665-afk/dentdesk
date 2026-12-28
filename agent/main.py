@@ -1017,7 +1017,7 @@ async def _run_session(
     """Run one tenant-scoped Pipecat pipeline with preloaded firm configuration."""
     session_started_at = asyncio.get_running_loop().time()
     session_id = secrets.token_hex(8)
-    session_diagnostics = {"heartbeats": 0, "resume_messages": 0, "disconnects": 0, "text_only": text_only, "smoke_step": 0, "client_ready": False, "microphone_track_started_at": None, "audio_ingress_stall_events": 0, "tts_unavailable_notice_sent": False}
+    session_diagnostics = {"heartbeats": 0, "resume_messages": 0, "disconnects": 0, "text_only": text_only, "smoke_step": 0, "client_ready": False, "microphone_track_started_at": None, "audio_ingress_stall_events": 0, "stt_unavailable_notice_sent": False, "tts_unavailable_notice_sent": False, "empty_turn_prompt_sent": False}
     llm_recovery_state = {
         "turn": 0,
         "retry_count": 0,
@@ -1975,54 +1975,35 @@ RECOVERED SESSION SAFETY (highest priority):
         processor_kind = classify_voice_processor_kind(
             processor,
             llm_processor=llm,
-            stt_switcher=stt_switcher,
-            tts_switcher=tts_switcher,
+            stt_switcher=None,
+            tts_switcher=None,
         )
-        # Attribute a ServiceSwitcher failure to the active child service; its
-        # generic class name otherwise hides whether STT or TTS actually failed.
-        provider_source = processor
-        if processor is stt_switcher and stt_switcher is not None:
-            provider_source = stt_switcher.strategy.active_service
-        elif processor is tts_switcher and tts_switcher is not None:
-            provider_source = tts_switcher.strategy.active_service
-        provider_name = type(provider_source).__name__.casefold() if provider_source is not None else ""
+        provider_name = type(processor).__name__.casefold() if processor is not None else ""
         provider = (
-            "cartesia" if "cartesia" in provider_name
-            else "gemini" if any(marker in provider_name for marker in ("google", "gemini", "llm"))
+            "gemini" if any(marker in provider_name for marker in ("google", "gemini", "llm"))
             else "unknown"
         )
         error_text = getattr(frame, "error", "")
         error_code = classify_voice_provider_error(error_text)
         fatal = getattr(frame, "fatal", False) is True
         processor_usable = getattr(processor, "is_usable", True) is not False
-        recoverable_by_fallback = is_cartesia_error_recoverable_by_fallback(
-            provider,
-            processor_name,
-            fatal,
-            stt_fallback_available=(
-                stt_switcher is not None and gemini_stt_fallback is not None
-            ),
-            tts_fallback_available=(
-                tts_switcher is not None and cartesia_tts_fallback is not None
-            ),
-            processor_kind=processor_kind,
-        )
-        # If Cartesia and its Gemini backup both fail, do not turn a speech
-        # quota error into another LLM generation or a transport restart.
-        speech_output_unavailable = (
-            processor_kind == "tts"
-            and not fatal
-            and not recoverable_by_fallback
+        # Speech service failures never cause a second conversation-model
+        # request or tear down an otherwise healthy browser session.
+        speech_input_unavailable = processor_kind == "stt" and not fatal
+        speech_output_unavailable = processor_kind == "tts" and not fatal
+        notify_speech_input_unavailable = (
+            speech_input_unavailable and not session_diagnostics["stt_unavailable_notice_sent"]
         )
         notify_speech_output_unavailable = (
-            speech_output_unavailable
-            and not session_diagnostics["tts_unavailable_notice_sent"]
+            speech_output_unavailable and not session_diagnostics["tts_unavailable_notice_sent"]
         )
+        if notify_speech_input_unavailable:
+            session_diagnostics["stt_unavailable_notice_sent"] = True
         if notify_speech_output_unavailable:
             session_diagnostics["tts_unavailable_notice_sent"] = True
+        should_notify_speech = notify_speech_input_unavailable or notify_speech_output_unavailable
         severity = (
-            "error" if speech_output_unavailable
-            else "warning" if recoverable_by_fallback
+            "error" if speech_input_unavailable or speech_output_unavailable
             else "error" if fatal or not processor_usable
             else "warning"
         )
@@ -2036,7 +2017,7 @@ RECOVERED SESSION SAFETY (highest priority):
         )
         session_logger.log(
             logging.WARNING if recoverable_by_fallback or severity == "warning" else logging.ERROR,
-            "Pipecat pipeline error (session=%s code=%s provider=%s processor=%s processor_kind=%s fatal=%s processor_usable=%s recoverable_by_fallback=%s speech_output_unavailable=%s)",
+            "Pipecat pipeline error (session=%s code=%s provider=%s processor=%s processor_kind=%s fatal=%s processor_usable=%s speech_input_unavailable=%s speech_output_unavailable=%s)",
             session_id,
             error_code,
             provider,
@@ -2044,12 +2025,12 @@ RECOVERED SESSION SAFETY (highest priority):
             processor_kind,
             fatal,
             processor_usable,
-            recoverable_by_fallback,
+            speech_input_unavailable,
             speech_output_unavailable,
         )
-        # Preserve every provider event in logs, but send only one TTS-unavailable
-        # message per session so duplicate ErrorFrames do not flash/rebuild the UI.
-        if not speech_output_unavailable or notify_speech_output_unavailable or recoverable_by_fallback or fatal or processor_kind != "tts":
+        # Preserve every event in server logs, but report at most one notice for
+        # each speech direction so the browser does not flash repeated errors.
+        if not (speech_input_unavailable or speech_output_unavailable) or should_notify_speech or fatal:
             try:
                 await rtvi.send_server_message({
                     "type": "repair.runtime.diagnostic",
@@ -2060,14 +2041,13 @@ RECOVERED SESSION SAFETY (highest priority):
                     "processor": processor_name,
                     "processorKind": processor_kind,
                     "processorUsable": processor_usable,
-                    "recoverableByFallback": recoverable_by_fallback,
+                    "recoverableByFallback": False,
+                    "speechInputUnavailable": speech_input_unavailable,
                     "speechOutputUnavailable": speech_output_unavailable,
                 })
             except (RuntimeError, OSError):
                 pass
         # Only the actual conversation LLM may trigger a generation retry.
-        # Gemini STT/TTS errors and their ServiceSwitcher wrappers are speech
-        # failures, not generation failures.
         if should_recover_gemini_llm_error(processor, llm, fatal):
             await recover_gemini_turn(error_code, processor_usable=processor_usable)
 
@@ -2204,6 +2184,7 @@ RECOVERED SESSION SAFETY (highest priority):
         llm_recovery_state["mutating_tool_used"] = False
         llm_recovery_state["assistant_response_started"] = False
         llm_recovery_state["fallback_sent"] = False
+        session_diagnostics["empty_turn_prompt_sent"] = False
         turn_logger.info(
             "Caller turn %d started (session=%s stt_state=%s; %s)",
             turn_diagnostics["turn"],
@@ -2253,10 +2234,9 @@ RECOVERED SESSION SAFETY (highest priority):
             turn_logger.debug(
                 "Could not send empty-transcription notice because the browser disconnected"
             )
-        if not text_only:
-            # A failed/empty recognition turn must not leave the caller hearing
-            # nothing. This is a fixed, safe retry prompt; it does not trigger a
-            # second LLM turn or replay the firm's greeting.
+        if not text_only and not session_diagnostics["empty_turn_prompt_sent"]:
+            session_diagnostics["empty_turn_prompt_sent"] = True
+            # A failed/empty recognition turn must not lead to repeated prompts.
             await worker.queue_frames([
                 TTSSpeakFrame("I'm sorry, I didn't catch that. Could you please repeat?")
             ])
