@@ -211,10 +211,8 @@ test('booking round-trip records synthetic attendee then cancels Cal.com and mar
     const method = init?.method ?? 'GET';
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : undefined;
     calls.push({ url, method, body });
-    if (url.includes('generativelanguage.googleapis.com')) {
-      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }), { status: 200 });
-    }
-    if (url.includes('api.cartesia.ai/tts/bytes')) return new Response(new Uint8Array([1, 2]), { status: 200 });
+    const geminiResponse = geminiFetchResponse(url, init);
+    if (geminiResponse) return geminiResponse;
     if (url.includes('/slots?')) return new Response(JSON.stringify(slotPayload()), { status: 200 });
     if (url.endsWith('/bookings') && method === 'POST') {
       return new Response(JSON.stringify({ data: {
@@ -285,7 +283,6 @@ test('missing integrations are marked skipped and do not trigger external reques
   const result = await runTenantIntegrationTests({
     ...baseInput,
     geminiApiKey: '',
-    cartesiaApiKey: '',
     calcomApiKey: '',
   }, {
     db: db.client,
