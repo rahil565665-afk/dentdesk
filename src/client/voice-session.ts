@@ -134,10 +134,10 @@ export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
       : typeof message.message === 'string' ? message.message : '';
   const normalized = rawError.toLowerCase();
   const retryable = /websocket|transport|network|econnreset|econnaborted|socket hang up|connection (?:closed|lost|reset|failed)|failed to connect/.test(normalized);
-  const kind: VoiceErrorKind = /llm completion timeout|gemini|google.*(model|llm|generation)|model.*(timeout|unavailable)/.test(normalized)
-    ? 'model'
-    : /cartesia|text.to.speech|tts|speech output/.test(normalized)
-      ? 'speech'
+  const kind: VoiceErrorKind = /cartesia|text.to.speech|tts|speech output|speech recognition|gemini.*(?:stt|tts)|(?:stt|tts).*gemini/.test(normalized)
+    ? 'speech'
+    : /llm completion timeout|gemini|google.*(model|llm|generation)|model.*(timeout|unavailable)/.test(normalized)
+      ? 'model'
       : /timeout|timed out|deadline exceeded/.test(normalized)
         ? 'timeout'
         : retryable ? 'transport' : 'other';
@@ -145,7 +145,7 @@ export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
   if (kind === 'model') {
     description = 'The assistant model did not respond in time. The live call is still open; please wait or try speaking again. If this repeats, check the firm’s Gemini connection and provider availability.';
   } else if (kind === 'speech') {
-    description = 'The speech provider reported a temporary problem. The live call is still open; check the firm’s Cartesia connection if speech does not resume.';
+    description = 'The speech provider reported a temporary problem. The live call remains connected; local browser speech may be used while Gemini recovers.';
   } else if (kind === 'timeout') {
     description = 'The assistant took too long to respond. The live call is still open; please wait or try again.';
   } else if (kind === 'transport') {
