@@ -364,7 +364,7 @@ export interface VoiceDiagnosticEvent {
     | 'stt_provider_error' | 'stt_provider_failover'
     | 'tts_provider_connected' | 'tts_provider_disconnected'
     | 'tts_provider_error' | 'tts_provider_failover'
-    | 'audio_ingress_stalled' | 'audio_ingress_restored' | 'provider_quota_exceeded';
+    | 'audio_ingress_stalled' | 'audio_ingress_restored' | 'provider_quota_exceeded' | 'provider_usage';
   severity: 'info' | 'warning' | 'error';
   code?: string;
   provider?: 'gemini' | 'cartesia' | 'calcom' | 'transport' | 'unknown';
@@ -389,6 +389,11 @@ export interface VoiceDiagnosticEvent {
     endpoint?: string;
     tier?: string;
   };
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  inputAudioTokens?: number;
+  outputAudioTokens?: number;
 }
 
 /** Store content-free voice diagnostics in this firm's own Supabase audit table. */
