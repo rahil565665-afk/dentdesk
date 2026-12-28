@@ -9,6 +9,7 @@ clinic.
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import re
@@ -34,6 +35,14 @@ _bridge_context: ContextVar[_BridgeContext | None] = ContextVar("counseldesk_bri
 # for every config/log operation, forcing repeated TCP/TLS handshakes at startup.
 _bridge_http_client: httpx.AsyncClient | None = None
 _bridge_http_client_lock = threading.Lock()
+
+# The dashboard prewarms the authenticated firm's config while its voice panel
+# is open. A short tenant-keyed cache lets the subsequent WS connect skip another
+# Python -> Node -> tenant-Supabase fetch. Secrets remain server-side and the TTL
+# is deliberately short so dashboard edits are quickly reflected.
+_COMPANY_CONFIG_CACHE_TTL_SECONDS = 5.0
+_company_config_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_company_config_cache_lock = threading.Lock()
 
 
 def _get_bridge_http_client() -> httpx.AsyncClient:
@@ -242,14 +251,30 @@ def normalize_company_row(row: dict[str, Any], tenant_id: str) -> dict[str, Any]
 
 
 async def load_company_config(tenant_id: str) -> dict[str, Any]:
-    """Fetch one clinic's non-secret receptionist config through the signed bridge."""
+    """Fetch one clinic's config, reusing the just-prewarmed tenant snapshot briefly."""
     configured_id, _, _, _ = _bridge_settings()
     if configured_id != tenant_id:
         raise TenantConfigError("This firm agent cannot read another firm's configuration")
+
+    now = time.monotonic()
+    with _company_config_cache_lock:
+        cached = _company_config_cache.get(tenant_id)
+        if cached and now - cached[0] <= _COMPANY_CONFIG_CACHE_TTL_SECONDS:
+            return copy.deepcopy(cached[1])
+        if cached:
+            _company_config_cache.pop(tenant_id, None)
+
     row = await _bridge_request("GET", "/api/agent/clinic-config")
     if not isinstance(row, dict):
         raise TenantConfigError("The dashboard returned invalid firm configuration")
-    return normalize_company_row(row, tenant_id)
+    normalized = normalize_company_row(row, tenant_id)
+    with _company_config_cache_lock:
+        _company_config_cache[tenant_id] = (time.monotonic(), copy.deepcopy(normalized))
+        # Bound per-worker memory if many distinct firms use the same warm instance.
+        if len(_company_config_cache) > 100:
+            oldest = min(_company_config_cache.items(), key=lambda item: item[1][0])[0]
+            _company_config_cache.pop(oldest, None)
+    return copy.deepcopy(normalized)
 
 
 async def insert_browser_call_log(tenant_id: str) -> str | None:
