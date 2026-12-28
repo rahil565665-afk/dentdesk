@@ -97,7 +97,7 @@ const voiceDiagnosticEventSchema = z.object({
     'stt_provider_error', 'stt_provider_failover',
     'tts_provider_connected', 'tts_provider_disconnected',
     'tts_provider_error', 'tts_provider_failover',
-    'audio_ingress_stalled', 'audio_ingress_restored', 'provider_quota_exceeded',
+    'audio_ingress_stalled', 'audio_ingress_restored', 'provider_quota_exceeded', 'provider_usage',
   ]),
   severity: z.enum(['info', 'warning', 'error']),
   code: z.string().regex(/^[a-z0-9_]{1,64}$/).optional(),
@@ -126,6 +126,11 @@ const voiceDiagnosticEventSchema = z.object({
     endpoint: z.string().max(100).optional(),
     tier: z.string().max(100).optional(),
   }).strict().optional(),
+  inputTokens: z.number().int().min(0).max(2_000_000_000).optional(),
+  outputTokens: z.number().int().min(0).max(2_000_000_000).optional(),
+  totalTokens: z.number().int().min(0).max(2_000_000_000).optional(),
+  inputAudioTokens: z.number().int().min(0).max(2_000_000_000).optional(),
+  outputAudioTokens: z.number().int().min(0).max(2_000_000_000).optional(),
 }).strict();
 
 const agentAppointmentSchema = z.object({
