@@ -98,6 +98,8 @@ export interface VoiceErrorDetails {
   /** A message-text heuristic for diagnostics only; it must never tear down a live socket. */
   retryable: boolean;
   kind: VoiceErrorKind;
+  /** Set only when a provider error clearly identifies the STT or TTS direction. */
+  speechDirection: 'input' | 'output' | null;
   /** Stable, content-free error category for runtime diagnostics. */
   code: string;
 }
@@ -134,6 +136,11 @@ export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
       : typeof message.message === 'string' ? message.message : '';
   const normalized = rawError.toLowerCase();
   const retryable = /websocket|transport|network|econnreset|econnaborted|socket hang up|connection (?:closed|lost|reset|failed)|failed to connect/.test(normalized);
+  const speechDirection: VoiceErrorDetails['speechDirection'] = /text.to.speech|\\btts\\b|synthesis|gemini.*tts/.test(normalized)
+    ? 'output'
+    : /speech.recognition|speech.to.text|\\bstt\\b|transcription|gemini.*stt/.test(normalized)
+      ? 'input'
+      : null;
   const kind: VoiceErrorKind = /cartesia|text.to.speech|tts|speech output|speech recognition|gemini.*(?:stt|tts)|(?:stt|tts).*gemini/.test(normalized)
     ? 'speech'
     : /llm completion timeout|gemini|google.*(model|llm|generation)|model.*(timeout|unavailable)/.test(normalized)
@@ -145,7 +152,11 @@ export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
   if (kind === 'model') {
     description = 'The assistant model did not respond in time. The live call is still open; please wait or try speaking again. If this repeats, check the firm’s Gemini connection and provider availability.';
   } else if (kind === 'speech') {
-    description = 'The speech provider reported a temporary problem. The live call remains connected; local browser speech may be used while Gemini recovers.';
+    description = speechDirection === 'input'
+      ? 'Gemini speech recognition is temporarily unavailable. The live call remains connected, but microphone input may not be transcribed until recognition recovers.'
+      : speechDirection === 'output'
+        ? 'Gemini speech output is temporarily unavailable. The live call remains connected; local browser speech may be used while Gemini recovers.'
+        : 'The speech provider reported a temporary problem. The live call remains connected; check the speech input and output status.';
   } else if (kind === 'timeout') {
     description = 'The assistant took too long to respond. The live call is still open; please wait or try again.';
   } else if (kind === 'transport') {
@@ -161,7 +172,7 @@ export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
               : /timeout|timed out|deadline exceeded/.test(normalized) ? 'provider_timeout'
                 : fatal ? 'fatal_runtime_error' : 'voice_service_error';
   if (fatal) description = 'The voice runtime reported a fatal session error. This test call cannot continue; start a new call after checking the firm’s voice connections.';
-  return { message: description, fatal, retryable, kind, code };
+  return { message: description, fatal, retryable, kind, speechDirection, code };
 }
 
 /** Preserve safe API failure details instead of replacing every token error with one generic message. */
