@@ -109,6 +109,14 @@ test('maps Gemini TTS throttling to a recoverable speech error without exposing 
   assert.match(result.message, /local browser speech/i);
   assert.doesNotMatch(result.message, /private response/);
 });
+test('sanitized Gemini TTS cooldown frame is classified as recoverable speech output', () => {
+  const result = getVoiceErrorDetails({ data: { error: 'Gemini TTS rate limited (429); local browser speech is active.', fatal: false } });
+  assert.equal(result.fatal, false);
+  assert.equal(result.kind, 'speech');
+  assert.equal(result.speechDirection, 'output');
+  assert.equal(result.code, 'provider_rate_limit');
+});
+
 test('does not enable TTS fallback for a Gemini speech-recognition outage', () => {
   const result = getVoiceErrorDetails({ data: { error: 'GeminiSTTService transcription error: private response', fatal: false } });
   assert.equal(result.fatal, false);
