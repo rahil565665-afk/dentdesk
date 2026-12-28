@@ -1703,6 +1703,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               staffNotified?: unknown;
               phoneTransferred?: unknown;
               calendarBooked?: unknown;
+              existingBooking?: unknown;
               dashboardSaved?: unknown;
               sessionId?: unknown;
               inputId?: unknown;
