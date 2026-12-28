@@ -20,10 +20,12 @@ from pipecat.frames.frames import (
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.google.tts import GeminiTTSService
 from pipecat.services.tts_service import TextAggregationMode
+from pipecat.utils.string import SENTENCE_ENDING_PUNCTUATION
 from pipecat.utils.text.simple_text_aggregator import SimpleTextAggregator
 
 
 GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS = (0.35, 0.9)
+GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS = 0.06
 
 
 def is_retryable_gemini_tts_rate_limit(error: Any) -> bool:
@@ -48,16 +50,26 @@ class GeminiResponseSentenceBatcher(FrameProcessor):
 
     Pipecat's default sentence mode makes one Gemini request per sentence. This
     processor keeps the assistant's text stream intact for the transcript/LLM
-    context, but forwards two adjacent sentences as one LLMTextFrame. The final
-    sentence is flushed at response end, so one-sentence replies keep low latency.
+    context, but forwards two adjacent sentences as one LLMTextFrame when the
+    second completes inside a short, hard-capped coalescing window. An unpaired
+    sentence is flushed when that window expires, not at the end of the full
+    LLM response. The timer is cancelled at response boundaries and on caller
+    interruption.
     """
 
-    def __init__(self, *, batch_size: int = 2):
+    def __init__(
+        self,
+        *,
+        batch_size: int = 2,
+        max_batch_delay_seconds: float = GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS,
+    ):
         super().__init__()
         self._batch_size = max(1, min(int(batch_size), 4))
+        self._max_batch_delay_seconds = max(0.01, min(float(max_batch_delay_seconds), 0.25))
         self._aggregator = self._new_aggregator()
         self._pending_sentences: list[str] = []
         self._source_frame: LLMTextFrame | None = None
+        self._pending_flush_task: asyncio.Task[None] | None = None
 
     @staticmethod
     def _new_aggregator() -> SimpleTextAggregator:
@@ -66,12 +78,58 @@ class GeminiResponseSentenceBatcher(FrameProcessor):
             language="en-US",
         )
 
+    def _has_sentence_ending_candidate(self) -> bool:
+        buffered = self._aggregator.text.text.rstrip()
+        # Ignore closing quotes/brackets after terminal punctuation, while
+        # avoiding timed flushes for arbitrary mid-word stream fragments.
+        closing_chars = ('"', "'", "”", "’", ")", "]", "}")
+        while buffered and buffered[-1] in closing_chars:
+            buffered = buffered[:-1].rstrip()
+        return bool(buffered) and buffered[-1] in SENTENCE_ENDING_PUNCTUATION
+
+    async def _cancel_pending_flush(self) -> None:
+        task = self._pending_flush_task
+        self._pending_flush_task = None
+        if task is None or task is asyncio.current_task():
+            return
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    def _schedule_pending_flush(self) -> None:
+        task = self._pending_flush_task
+        if task is not None and not task.done():
+            return
+
+        async def flush_after_delay() -> None:
+            current = asyncio.current_task()
+            try:
+                await asyncio.sleep(self._max_batch_delay_seconds)
+                if self._has_sentence_ending_candidate():
+                    # The aggregator holds terminal punctuation until look-ahead
+                    # arrives. At the cap, flush that candidate, but do not flush
+                    # a mid-word fragment merely because the timer elapsed.
+                    await self._collect_remaining()
+                    self._aggregator = self._new_aggregator()
+                if self._pending_sentences:
+                    await self._emit_pending()
+            except asyncio.CancelledError:
+                return
+            finally:
+                if self._pending_flush_task is current:
+                    self._pending_flush_task = None
+
+        self._pending_flush_task = asyncio.create_task(flush_after_delay())
+
     async def _collect_remaining(self) -> None:
         remaining = await self._aggregator.flush()
         if remaining and remaining.text.strip():
             self._pending_sentences.append(remaining.text.strip())
 
     async def _emit_pending(self) -> None:
+        await self._cancel_pending_flush()
         if not self._pending_sentences:
             self._source_frame = None
             return
@@ -109,6 +167,7 @@ class GeminiResponseSentenceBatcher(FrameProcessor):
 
         if isinstance(frame, InterruptionFrame):
             # Never speak the buffered tail of an answer the caller interrupted.
+            await self._cancel_pending_flush()
             self._pending_sentences.clear()
             self._source_frame = None
             self._aggregator = self._new_aggregator()
@@ -128,6 +187,11 @@ class GeminiResponseSentenceBatcher(FrameProcessor):
                     self._pending_sentences.append(sentence.text.strip())
                 if len(self._pending_sentences) >= self._batch_size:
                     await self._emit_pending()
+            if self._pending_sentences or self._has_sentence_ending_candidate():
+                # A second completed sentence can join the current batch. If
+                # the aggregator still holds only mid-word text, leave it alone;
+                # once terminal punctuation arrives, the hard cap applies.
+                self._schedule_pending_flush()
             return
 
         if isinstance(frame, LLMFullResponseEndFrame):
@@ -180,6 +244,7 @@ class RateLimitRetryGeminiTTSService(GeminiTTSService):
 
 __all__ = [
     "GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS",
+    "GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS",
     "GeminiResponseSentenceBatcher",
     "RateLimitRetryGeminiTTSService",
     "is_retryable_gemini_tts_rate_limit",
