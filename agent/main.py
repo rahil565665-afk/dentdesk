@@ -32,9 +32,11 @@ from pipecat.frames.frames import (
     LLMTextFrame,
     LLMMessagesAppendFrame,
     LLMRunFrame,
+    MetricsFrame,
     TTSSpeakFrame,
 )
 from pipecat.observers.base_observer import BaseObserver, FramePushed
+from pipecat.metrics.metrics import LLMUsageMetricsData
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -193,14 +195,27 @@ class VoiceAudioIngressObserver(BaseObserver):
 class VoicePipelineDiagnosticsObserver(BaseObserver):
     """Record LLM-context dispatch metadata without inserting a processor into the pipeline."""
 
-    def __init__(self, record_event: Any, on_llm_text: Any = None):
+    def __init__(self, record_event: Any, on_llm_text: Any = None, on_llm_usage: Any = None):
         super().__init__(observe_every_push=False)
         self._record_event = record_event
         self._on_llm_text = on_llm_text
+        self._on_llm_usage = on_llm_usage
         self._logger = logging.getLogger("voice.diagnostics")
 
     async def on_push_frame(self, data: FramePushed) -> None:
         if data.direction != FrameDirection.DOWNSTREAM:
+            return
+        if isinstance(data.frame, MetricsFrame):
+            try:
+                if callable(self._on_llm_usage):
+                    for metric in data.frame.data:
+                        if isinstance(metric, LLMUsageMetricsData):
+                            self._on_llm_usage(metric.value)
+            except Exception as exc:
+                self._logger.warning(
+                    "LLM usage observer failed (exception_type=%s)",
+                    type(exc).__name__,
+                )
             return
         if isinstance(data.frame, LLMTextFrame):
             try:
@@ -1063,6 +1078,14 @@ async def _run_session(
     diagnostic_journal = VoiceDiagnosticJournal(session_id)
     diagnostic_persistence_tasks: set[asyncio.Task[Any]] = set()
     quota_diagnostic_fingerprints: set[str] = set()
+    usage_totals = {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "input_audio_tokens": 0,
+        "output_audio_tokens": 0,
+        "response_count": 0,
+    }
 
     async def persist_quota_diagnostic(event: dict[str, Any]) -> None:
         try:
@@ -2321,6 +2344,30 @@ RECOVERED SESSION SAFETY (highest priority):
     response_pacing = HumanResponsePacingProcessor()
     audio_ingress_metrics = VoiceAudioIngressMetrics()
     audio_ingress_observer = VoiceAudioIngressObserver(audio_ingress_metrics)
+    def observe_llm_usage(usage: Any) -> None:
+        field_map = (
+            ("prompt_tokens", "prompt_tokens"),
+            ("completion_tokens", "completion_tokens"),
+            ("total_tokens", "total_tokens"),
+            ("input_audio_tokens", "input_audio_tokens"),
+            ("output_audio_tokens", "output_audio_tokens"),
+        )
+        safe_values: dict[str, int] = {}
+        for source_key, target_key in field_map:
+            raw_value = getattr(usage, source_key, None)
+            value = raw_value if isinstance(raw_value, int) and not isinstance(raw_value, bool) and 0 <= raw_value <= 2_000_000_000 else 0
+            usage_totals[target_key] += value
+            safe_values[target_key] = value
+        usage_totals["response_count"] += 1
+        diagnostics_logger.info(
+            "VOICE_USAGE %s",
+            json.dumps(
+                {"sessionId": session_id, "model": llm_model, **safe_values},
+                separators=(",", ":"),
+                sort_keys=True,
+            ),
+        )
+
     def observe_assistant_text(text: str) -> None:
         llm_recovery_state["assistant_response_started"] = True
         if use_live_voice and isinstance(text, str) and text.strip():
@@ -2330,6 +2377,7 @@ RECOVERED SESSION SAFETY (highest priority):
     pipeline_diagnostics_observer = VoicePipelineDiagnosticsObserver(
         record_diagnostic,
         on_llm_text=observe_assistant_text,
+        on_llm_usage=observe_llm_usage,
     )
     # Observability is attached to the worker as non-invasive observers. Do not
     # insert diagnostics processors into the speech path: a monitoring failure
@@ -2355,7 +2403,7 @@ RECOVERED SESSION SAFETY (highest priority):
     worker = PipelineWorker(
         pipeline,
         observers=[audio_ingress_observer, pipeline_diagnostics_observer],
-        params=PipelineParams(enable_metrics=False, enable_usage_metrics=False),
+        params=PipelineParams(enable_metrics=False, enable_usage_metrics=not text_only),
     )
     rtvi = worker.rtvi
     turn_diagnostics = {"turn": 0, "inferences": 0, "assistant_responses": 0, "stt_updates": 0}
@@ -3284,6 +3332,14 @@ RECOVERED SESSION SAFETY (highest priority):
             await audio_ingress_watchdog_task
         except asyncio.CancelledError:
             pass
+        if usage_totals["response_count"]:
+            record_diagnostic(
+                "provider_usage",
+                code="session_usage_summary",
+                provider="gemini",
+                count=min(usage_totals["response_count"], 1_000),
+                usage_metadata=usage_totals,
+            )
         record_diagnostic(
             "session_finished",
             code="runner_stopped",
