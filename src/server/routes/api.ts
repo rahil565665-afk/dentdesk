@@ -40,7 +40,7 @@ import {
   saveTenantIntegrationSecret,
 } from '../integrations/tenant-supabase.js';
 import { deleteTenantRegistryEntry, listTenantRegistryIds, verifyTenantRegistryConnection } from '../integrations/tenant-registry.js';
-import { calcomIntegrationStatus, cartesiaIntegrationStatus, type ProviderIntegrationStatus } from '../integrations/provider-status.js';
+import { calcomIntegrationStatus, type ProviderIntegrationStatus } from '../integrations/provider-status.js';
 import { runTenantIntegrationTests } from '../integrations/integration-tests.js';
 
 export const apiRouter = Router();
@@ -316,8 +316,6 @@ const createTenantSchema = z.object({
   }).strict(),
   integrations: z.object({
     geminiApiKey: z.string().trim().max(4096),
-    cartesiaApiKey: z.string().trim().max(4096),
-    cartesiaVoiceId: z.string().trim().max(256),
     calcomApiKey: z.string().trim().max(4096),
     calcomEventTypeId: z.number().int().positive().nullable(),
     calcomEventTypeSlug: z.string().trim().max(160),
@@ -659,20 +657,6 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
     }
     if (input.apiKey) await saveTenantIntegrationSecret(id, 'gemini', { apiKey: input.apiKey });
     nextStatus = { configured: true, apiKeyConfigured: true, updatedAt, note: 'Encrypted in this clinic’s own Supabase project and loaded by the shared Vercel voice runtime.' };
-  } else if (input.provider === 'cartesia') {
-    if (input.apiKey) await saveTenantIntegrationSecret(id, 'cartesia', { apiKey: input.apiKey });
-    if (input.voiceId) {
-      const cartesia = nestedRecord(config.cartesia);
-      config.cartesia = { ...cartesia, voice_id: input.voiceId };
-    }
-    if (!input.apiKey && !input.voiceId) throw new HttpError(400, 'Enter a Cartesia API key or voice ID.');
-    const voiceId = nestedRecord(config.cartesia).voice_id;
-    const apiKeyConfigured = Boolean(input.apiKey || existingSecret?.apiKey || process.env.CARTESIA_API_KEY);
-    nextStatus = cartesiaIntegrationStatus({ ...existingStatus, apiKeyConfigured }, {
-      apiKeyProvided: Boolean(input.apiKey),
-      voiceIdConfigured: typeof voiceId === 'string' && Boolean(voiceId.trim()),
-      updatedAt,
-    });
   } else if (input.provider === 'calcom') {
     if (input.apiKey) await saveTenantIntegrationSecret(id, 'calcom', { apiKey: input.apiKey });
     const calcom = nestedRecord(config.calcom);
@@ -711,7 +695,7 @@ apiRouter.put('/tenants/:tenantId/integrations', asyncRoute(async (req, res) => 
     nextStatus = { configured: false, updatedAt, note: 'Credentials are encrypted but phone transport is not implemented or enabled.' };
   }
 
-  if (input.provider === 'cartesia' || input.provider === 'calcom') {
+  if (input.provider === 'calcom') {
     await updateCompany(id, { receptionist_config: config });
   }
   await updateIntegrationStatus(id, input.provider, nextStatus);
