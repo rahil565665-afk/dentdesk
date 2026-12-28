@@ -108,7 +108,7 @@ test('STT and TTS service failures preserve the browser session and emit one sha
   assert.match(source, /const speechFailoverNoticeRef = useRef\(false\)/);
   assert.match(source, /if \(!speechFailoverNoticeRef\.current\)/);
   assert.match(source, /speechInputUnavailable\s*\|\|\s*speechOutputUnavailable/);
-  const speechBranch = handler.indexOf('} else if (speechInputUnavailable || speechOutputUnavailable) {');
+  const speechBranch = handler.indexOf('if (speechInputUnavailable || speechOutputUnavailable) {');
   const disconnectBranch = handler.indexOf('} else if (processorUsable === false) {');
   assert.ok(speechBranch >= 0 && disconnectBranch > speechBranch);
   assert.match(handler, /Gemini speech recognition is temporarily unavailable/);
