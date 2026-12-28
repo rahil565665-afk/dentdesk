@@ -348,7 +348,10 @@ async function runGeminiTtsCheck(
           contents: [{ role: 'user', parts: [{ text: 'CounselDesk integration check. Please say this sentence exactly.' }] }],
           generationConfig: {
             responseModalities: ['AUDIO'],
-            speechConfig: { voiceConfig: { voice: safeString(process.env.GEMINI_TTS_VOICE) || 'Kore' } },
+            speechConfig: {
+              languageCode: 'en-US',
+              voiceConfig: { prebuiltVoiceConfig: { voiceName: safeString(process.env.GEMINI_TTS_VOICE) || 'Kore' } },
+            },
           },
         }),
       },
