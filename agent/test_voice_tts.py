@@ -34,8 +34,8 @@ class GeminiVoiceOutputTests(unittest.TestCase):
         self.assertEqual(prepare_gemini_tts_browser_fallback("  Hello caller.  "), "Hello caller.")
         self.assertEqual(len(prepare_gemini_tts_browser_fallback("x" * 9_000) or ""), 8_000)
 
-    def test_tts_retry_and_sentence_batch_windows_are_bounded(self):
-        self.assertEqual(GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS, (0.35, 0.9))
+    def test_tts_quota_retries_are_disabled_and_sentence_batch_window_is_bounded(self):
+        self.assertEqual(GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS, ())
         self.assertEqual(GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS, 0.06)
         batcher = GeminiResponseSentenceBatcher()
         self.assertEqual(batcher._max_batch_delay_seconds, GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS)
