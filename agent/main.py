@@ -2016,7 +2016,7 @@ RECOVERED SESSION SAFETY (highest priority):
             fatal=fatal,
         )
         session_logger.log(
-            logging.WARNING if recoverable_by_fallback or severity == "warning" else logging.ERROR,
+            logging.ERROR if severity == "error" else logging.WARNING,
             "Pipecat pipeline error (session=%s code=%s provider=%s processor=%s processor_kind=%s fatal=%s processor_usable=%s speech_input_unavailable=%s speech_output_unavailable=%s)",
             session_id,
             error_code,
