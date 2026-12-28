@@ -10,9 +10,9 @@ from pipecat.frames.frames import (
 from pipecat.processors.frame_processor import FrameDirection
 
 from voice_tts import (
-    GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS,
     GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS,
     GeminiResponseSentenceBatcher,
+    gemini_tts_cooldown_seconds,
     is_retryable_gemini_tts_rate_limit,
 )
 
@@ -24,8 +24,13 @@ class GeminiVoiceOutputTests(unittest.TestCase):
         self.assertFalse(is_retryable_gemini_tts_rate_limit("invalid voice name"))
         self.assertFalse(is_retryable_gemini_tts_rate_limit("connection reset"))
 
-    def test_tts_retry_and_sentence_batch_windows_are_bounded(self):
-        self.assertEqual(GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS, (0.35, 0.9))
+    def test_gemini_sdk_rate_limit_response_is_handled_with_bounded_cooldown(self):
+        self.assertEqual(gemini_tts_cooldown_seconds("429 RESOURCE_EXHAUSTED"), 30)
+        self.assertEqual(gemini_tts_cooldown_seconds("retryDelay: 250ms"), 1)
+        self.assertEqual(gemini_tts_cooldown_seconds("retry after 5 minutes"), 300)
+        self.assertEqual(gemini_tts_cooldown_seconds("GenerateRequestsPerDayPerModelPerProject"), 21_600)
+
+    def test_sentence_batch_window_is_bounded(self):
         self.assertEqual(GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS, 0.06)
         batcher = GeminiResponseSentenceBatcher()
         self.assertEqual(batcher._max_batch_delay_seconds, GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS)
