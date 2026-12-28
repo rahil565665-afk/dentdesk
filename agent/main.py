@@ -2529,7 +2529,8 @@ RECOVERED SESSION SAFETY (highest priority):
             else "error" if fatal or not processor_usable
             else "warning"
         )
-        record_quota_diagnostic(error_text, processor=processor_name, model=llm_model)
+        quota_error = getattr(frame, "exception", None) or error_text
+        record_quota_diagnostic(quota_error, processor=processor_name, model=llm_model)
         record_diagnostic(
             "pipeline_error",
             severity=severity,
