@@ -842,7 +842,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     setTranscript((rows) => {
       const last = rows[rows.length - 1];
       if (last?.role === 'assistant') {
-        const separator = last.text && !/\\s$/.test(last.text) && !/^[,.;:!?)]/.test(cleaned) ? ' ' : '';
+        const alreadySeparated = last.text.endsWith(' ') || last.text.endsWith('\n') || last.text.endsWith('\t');
+        const startsWithPunctuation = ',.;:!?)]'.includes(cleaned[0] ?? '');
+        const separator = last.text && !alreadySeparated && !startsWithPunctuation ? ' ' : '';
         return [...rows.slice(0, -1), { role: 'assistant', text: last.text + separator + cleaned }];
       }
       return [...rows, { role: 'assistant', text: cleaned }];
@@ -859,8 +861,11 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       return;
     }
     // Pipecat may normalize whitespace or combine two LLM sentences before
-    // emitting the TTS text event. Do not guess at a partial prefix in that case.
-    if (pendingText.replace(/\s+/g, ' ').trim() === spokenText.replace(/\s+/g, ' ').trim()) {
+    // emitting a TTS text event. Only consume a full normalized match; never
+    // guess at an unspoken suffix.
+    const normalizedPending = pendingText.split(/\s+/).filter(Boolean).join(' ');
+    const normalizedSpoken = spokenText.split(/\s+/).filter(Boolean).join(' ');
+    if (normalizedPending === normalizedSpoken) {
       pendingBrowserSpeechTextRef.current = [];
     }
   }
