@@ -876,6 +876,9 @@ CONSULTATIONS AND CALENDAR:
   or cancelling it.
 - If the event type requires additional booking fields, collect each required field before asking
   for browser approval. The booking tool identifies the exact missing fields; do not guess them.
+- If the booking tool returns existingBooking=true, tell the caller that the matching
+  consultation already exists in the calendar. Do not claim a new booking was created and do not
+  request another approval for that same appointment.
 - A calendar event is only a consultation slot. It is not acceptance of a case or promise of
   representation.
 
@@ -1103,7 +1106,7 @@ async def _run_session(
                 continue
             text = _message_text(item.get("content")).casefold()
             return bool(re.search(
-                r"\b(revoke|cancel|stop|don't book|do not book|no booking|forget it|withdraw)\b",
+                r"\b(revoke|cancel|stop|don't book|do not book|no booking|forget it|withdraw|changed my mind|never mind|nevermind|not now|hold off|leave it|don't proceed|do not proceed)\b",
                 text,
             ))
         return False
@@ -1629,7 +1632,7 @@ async def _run_session(
             # A caller can revoke spoken consent while the browser approval is
             # open. Do a final server-side check immediately before the write.
             if latest_caller_withdrew_booking():
-                booking_attempts[fingerprint] = {"status": "declined"}
+                booking_attempts[fingerprint]["status"] = "declined"
                 await emit_booking_result(calendar_booked=False, error_code="booking_consent_withdrawn")
                 await params.result_callback({
                     "ok": False,
@@ -1701,7 +1704,7 @@ async def _run_session(
             # to change their mind; check the latest committed turn one last time
             # immediately before the external booking write.
             if latest_caller_withdrew_booking():
-                booking_attempts[fingerprint] = {"status": "declined"}
+                booking_attempts[fingerprint]["status"] = "declined"
                 await emit_booking_result(calendar_booked=False, error_code="booking_consent_withdrawn")
                 await params.result_callback({
                     "ok": False,
@@ -1725,10 +1728,10 @@ async def _run_session(
                 # A 400 response explicitly means the request was rejected. Other
                 # provider failures can have an uncertain outcome, so neither case
                 # is blindly re-posted with the same fingerprint.
-                booking_attempts[fingerprint] = {
+                booking_attempts[fingerprint].update({
                     "status": "failed" if exc.code == "calendar_validation_error" else "uncertain",
                     "errorCode": exc.code,
-                }
+                })
                 await emit_booking_result(calendar_booked=False, error_code=exc.code)
                 await params.result_callback({
                     "ok": False,
@@ -2540,7 +2543,7 @@ RECOVERED SESSION SAFETY (highest priority):
         content = message.get("content") if isinstance(message, dict) else getattr(message, "content", None)
         transcript = _message_text(content).strip()
         if transcript and gate.pending and re.search(
-            r"\b(revoke|cancel|stop|don't book|do not book|no booking|forget it|withdraw)\b",
+            r"\b(revoke|cancel|stop|don't book|do not book|no booking|forget it|withdraw|changed my mind|never mind|nevermind|not now|hold off|leave it|don't proceed|do not proceed)\b",
             transcript.casefold(),
         ):
             # A caller can withdraw spoken consent while the browser approval is
