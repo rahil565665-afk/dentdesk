@@ -1293,14 +1293,24 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             // transient errors are reported to the server and audit log, but
             // must not flash a blocking error banner while Gemini failover runs.
             if (!failure.fatal && failure.kind === 'speech') {
-              speechOutputUnavailableRef.current = true;
-              flushBrowserFallbackSpeech();
+              if (failure.speechDirection === 'output') {
+                speechOutputUnavailableRef.current = true;
+                flushBrowserFallbackSpeech();
+              } else if (failure.speechDirection === 'input') {
+                setSttStatus({ provider: 'gemini', state: 'error', errorCode: failure.code });
+              }
               console.warn('[CounselDesk voice fallback]', {
-                event: 'nonfatal-gemini-speech-error-session-preserved',
+                event: failure.speechDirection === 'output'
+                  ? 'nonfatal-gemini-tts-error-session-preserved'
+                  : failure.speechDirection === 'input'
+                    ? 'nonfatal-gemini-stt-error-session-preserved'
+                    : 'nonfatal-gemini-speech-error-session-preserved',
                 sessionId: diagnosticSessionId ?? 'unavailable',
                 code: failure.code,
+                direction: failure.speechDirection,
                 at: diagnosticAt,
               });
+              setError(failure.message);
               return;
             }
             setError(failure.message);
