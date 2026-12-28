@@ -305,7 +305,7 @@ class RateLimitRetryGeminiTTSService(GeminiTTSService):
                 # One recoverable frame activates the browser's local speech path.
                 # Later assistant turns during the cooldown produce no more provider
                 # requests or duplicate error banners; their LLM text is still retained.
-                yield ErrorFrame(error="Gemini TTS is temporarily rate-limited; local browser speech is active.")
+                yield ErrorFrame(error="Gemini TTS rate limited (429); local browser speech is active.")
             return
 
         audio_emitted = False
