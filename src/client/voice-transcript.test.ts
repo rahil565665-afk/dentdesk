@@ -377,3 +377,37 @@ test('caller-withdrawn consent immediately clears the outstanding approval card'
   assert.match(handler, /approvalInFlightRef\.current = false/);
   assert.match(handler, /caller withdrew consent[\s\S]*no calendar change was made/i);
 });
+
+test('non-fatal Gemini speech throttles do not leave a repeated blocking error banner', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  const speechError = source.split("if (!failure.fatal && failure.kind === 'speech')")[1]?.split(
+    'clearTurnResponseTimer();',
+  )[0] ?? '';
+  assert.match(speechError, /speechOutputUnavailableRef\.current = true/);
+  assert.match(speechError, /flushBrowserFallbackSpeech\(\)/);
+  assert.match(speechError, /setError\(''\)/);
+  assert.doesNotMatch(speechError, /setError\(failure\.message\)/);
+  assert.match(source, /speechInputUnavailableNoticeRef\.current/);
+  assert.match(source, /Gemini speech recognition is recovering/);
+});
+
+test('voice-token and client warmup are prefetched before the user presses Start', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  const warmup = source.split('useEffect(() => {')[1]?.split('}, [tenant.id]);')[0] ?? '';
+  assert.match(warmup, /fetch\('\/api\/voice'/);
+  assert.match(warmup, /getVoiceToken\(tokenController\.signal\)/);
+  assert.match(warmup, /scheduleRefresh\(getVoiceTokenRefreshDelayMs/);
+  assert.match(source, /const playerWarmup = client\.initDevices\(\)/);
+  assert.match(source, /client\.connect\(\{ wsUrl: websocketUrl, token: tokenData\.token \}\)/);
+});
+
+test('call-log persistence is no longer awaited before the voice WebSocket is accepted', () => {
+  const source = readFileSync(new URL('../../agent/main.py', import.meta.url), 'utf8');
+  const endpoint = source.split('async def websocket_endpoint')[1]?.split('if __name__ == "__main__"')[0] ?? '';
+  assert.match(endpoint, /call_log_task = asyncio\.create_task\(insert_browser_call_log\(tenant_id\)\)/);
+  assert.match(endpoint, /clinic_result = await load_company_config\(tenant_id\)/);
+  assert.doesNotMatch(endpoint, /await asyncio\.gather\([\s\S]*?insert_browser_call_log\(tenant_id\)/);
+  const ready = source.split('@rtvi\.event_handler\("on_client_ready"\)')[1]?.split('@transport\.event_handler')[0] ?? '';
+  assert.match(ready, /publish_call_log_after_ready/);
+  assert.match(ready, /repair\.call\.log/);
+});
