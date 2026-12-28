@@ -2473,7 +2473,9 @@ RECOVERED SESSION SAFETY (highest priority):
         )
         # Preserve every event in server logs, but report at most one notice for
         # each speech direction so the browser does not flash repeated errors.
-        if notify_speech_output_unavailable and not text_only:
+        if speech_output_unavailable and not text_only:
+            # Each failed TTS request gets one fallback; duplicate ErrorFrames
+            # cannot replay it because the in-flight text is consumed atomically.
             fallback_text = tts_fallback_state.pop("text", None)
             if isinstance(fallback_text, str) and fallback_text.strip():
                 try:
