@@ -97,7 +97,7 @@ const voiceDiagnosticEventSchema = z.object({
     'stt_provider_error', 'stt_provider_failover',
     'tts_provider_connected', 'tts_provider_disconnected',
     'tts_provider_error', 'tts_provider_failover',
-    'audio_ingress_stalled', 'audio_ingress_restored',
+    'audio_ingress_stalled', 'audio_ingress_restored', 'provider_quota_exceeded',
   ]),
   severity: z.enum(['info', 'warning', 'error']),
   code: z.string().regex(/^[a-z0-9_]{1,64}$/).optional(),
@@ -109,6 +109,23 @@ const voiceDiagnosticEventSchema = z.object({
   charCount: z.number().int().min(0).max(20_000).optional(),
   mode: z.enum(['native', 'cartesia']).optional(),
   textOnly: z.boolean().optional(),
+  quotaDimension: z.enum([
+    'tokens_per_minute', 'requests_per_minute', 'requests_per_day',
+    'concurrent_sessions', 'spend_window', 'unknown',
+  ]).optional(),
+  quotaMetric: z.string().max(200).optional(),
+  quotaId: z.string().max(200).optional(),
+  quotaValue: z.string().max(32).optional(),
+  retryAfterSeconds: z.number().int().min(0).max(86_400).optional(),
+  httpStatus: z.number().int().min(100).max(599).optional(),
+  model: z.string().max(100).optional(),
+  quotaDimensions: z.object({
+    model: z.string().max(100).optional(),
+    location: z.string().max(100).optional(),
+    region: z.string().max(100).optional(),
+    endpoint: z.string().max(100).optional(),
+    tier: z.string().max(100).optional(),
+  }).strict().optional(),
 }).strict();
 
 const agentAppointmentSchema = z.object({
