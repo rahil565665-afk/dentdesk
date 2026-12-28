@@ -314,13 +314,20 @@ test('interrupted assistant questions are explicitly requested on resume and nev
 
 
 
-test('server speech-provider failover is surfaced without ending or restarting the active call', () => {
+test('legacy STT and TTS notices share one stable Gemini recovery prompt', () => {
   const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
-  const handler = source.split("if (message.type === 'repair.tts.failover')")[1]?.split(
-    "if (message.type === 'repair.audio.ingress.stalled')",
+  assert.match(source, /const speechFailoverNoticeRef = useRef\(false\)/);
+  assert.match(source, /if \(!speechFailoverNoticeRef\.current\)/);
+  const tts = source.split("if (message.type === 'repair.tts.failover')")[1]?.split(
+    "if (message.type === 'repair.stt.status')",
   )[0] ?? '';
-  assert.match(handler, /speech-provider-failover/);
-  assert.match(handler, /appendTranscript\(\{ role: 'system'/);
-  assert.match(handler, /The call is still active/);
-  assert.doesNotMatch(handler, /client\.disconnect|reconnectRequestedRef/);
+  const stt = source.split("if (message.type === 'repair.stt.failover')")[1]?.split(
+    "if (message.type === 'repair.stt.status')",
+  )[0] ?? '';
+  assert.match(tts, /speechFailoverNoticeRef\.current = true/);
+  assert.match(stt, /speechFailoverNoticeRef\.current = true/);
+  assert.match(tts, /speech provider changed during this call\. Gemini voice is active and the call remains connected/);
+  assert.match(stt, /speech provider changed during this call\. Gemini voice is active and the call remains connected/);
+  assert.doesNotMatch(tts, /client\.disconnect|reconnectRequestedRef/);
+  assert.doesNotMatch(stt, /client\.disconnect|reconnectRequestedRef/);
 });
