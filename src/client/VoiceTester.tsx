@@ -1214,7 +1214,14 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             setStatus(ready ? 'listening' : 'connecting');
           },
           onError: (message) => {
-            const failure = getVoiceErrorDetails(message);
+            // A generic follow-up ErrorFrame can arrive after the server has
+            // already identified this turn as a Gemini TTS failure. Keep that
+            // direction sticky so a later generic message cannot overwrite the
+            // actionable output status or misclassify it as another provider.
+            const failure = getVoiceErrorDetails(
+              message,
+              speechOutputUnavailableRef.current ? 'output' : undefined,
+            );
             // Do not log the raw provider payload: it may contain caller text,
             // contact details, signed URLs, or credentials.
             const diagnosticAt = new Date().toISOString();
@@ -1291,9 +1298,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 // The transport may already be closed. Never block safe error handling.
               }
             }
-            // Cartesia is a replaceable speech processor in this session. Its
-            // transient errors are reported to the server and audit log, but
-            // must not flash a blocking error banner while Gemini failover runs.
+            // Speech-provider failures are independent of the live browser
+            // transport. Gemini TTS errors use the buffered local browser speech
+            // fallback; do not close the call or replace the precise status with
+            // a later generic Pipecat ErrorFrame.
             if (!failure.fatal && failure.kind === 'speech') {
               if (failure.speechDirection === 'output') {
                 speechOutputUnavailableRef.current = true;
