@@ -6,7 +6,7 @@ import logging
 import os
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -365,13 +365,101 @@ class CalComClient:
             return []
         payload = await self._request(
             "GET",
-            f"/event-types/{self._event_type_id}",
+            f"/event-types/{self._event_type_id}/booking-fields",
             version="2026-06-12",
         )
         data = payload.get("data")
-        if not isinstance(data, dict):
-            raise CalComError("Cal.com did not return the configured consultation event type", code="calendar_event_type_unavailable")
+        if not isinstance(data, dict) or not isinstance(data.get("bookingFields"), list):
+            raise CalComError("Cal.com did not return the configured consultation booking fields", code="calendar_event_type_unavailable")
         return self._safe_booking_fields(data)
+
+    async def find_existing_booking(
+        self,
+        *,
+        attendee_email: str,
+        start: datetime,
+    ) -> dict[str, Any] | None:
+        """Find an existing same-attendee, same-slot booking before posting a new one.
+
+        Cal.com does not document an Idempotency-Key for the normal create-booking
+        endpoint. A lookup immediately before POST prevents duplicate events when a
+        prior POST succeeded but its response was lost with a dropped browser socket.
+        """
+        if start.tzinfo is None:
+            raise CalComError("A timezone-aware start is required to check existing bookings")
+        normalized_email = attendee_email.strip().casefold()
+        if not normalized_email:
+            raise CalComError("A valid attendee email is required to check existing bookings")
+
+        start_utc = start.astimezone(timezone.utc)
+        params: dict[str, Any] = {
+            "attendeeEmail": normalized_email,
+            "afterStart": (start_utc - timedelta(minutes=1)).isoformat().replace("+00:00", "Z"),
+            "beforeEnd": (start_utc + timedelta(minutes=1)).isoformat().replace("+00:00", "Z"),
+            "limit": 100,
+        }
+        if self._event_type_id is not None:
+            params["eventTypeId"] = self._event_type_id
+
+        payload = await self._request(
+            "GET",
+            "/bookings",
+            version="2026-05-01",
+            params=params,
+        )
+        records = payload.get("data")
+        if not isinstance(records, list):
+            raise CalComError("Cal.com returned an invalid booking search result", code="calendar_invalid_response")
+
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            status = str(record.get("status") or "").casefold()
+            if status in {"cancelled", "canceled", "rejected", "declined"}:
+                continue
+
+            event_type = record.get("eventType")
+            if self._event_type_id is None:
+                event_slug = event_type.get("slug") if isinstance(event_type, dict) else None
+                if event_slug != self._event_type_slug:
+                    continue
+                # The slug selector also carries username/team ownership. Where
+                # returned, require the matching owner so shared slugs don't collide.
+                hosts = record.get("hosts")
+                if isinstance(hosts, list) and hosts:
+                    host_usernames = {
+                        host.get("username")
+                        for host in hosts
+                        if isinstance(host, dict) and isinstance(host.get("username"), str)
+                    }
+                    if self._username and self._username not in host_usernames:
+                        continue
+
+            attendees = record.get("attendees")
+            matches_email = any(
+                isinstance(attendee, dict)
+                and isinstance(attendee.get("email"), str)
+                and attendee["email"].strip().casefold() == normalized_email
+                for attendee in attendees
+            ) if isinstance(attendees, list) else False
+            if not matches_email:
+                continue
+
+            raw_start = record.get("start")
+            if not isinstance(raw_start, str):
+                continue
+            try:
+                record_start = datetime.fromisoformat(raw_start.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if record_start.tzinfo is None or abs((record_start.astimezone(timezone.utc) - start_utc).total_seconds()) > 60:
+                continue
+
+            summary = self._booking_summary(record)
+            if not isinstance(summary.get("uid"), str):
+                continue
+            return summary
+        return None
 
     def _booking_body_event(self) -> dict[str, Any]:
         if self._event_type_id is not None:
