@@ -198,10 +198,14 @@ class CalComAvailabilityTests(unittest.TestCase):
             def json(self):
                 return {
                     "message": "private attendee phone +14155550123 failed validation",
-                    "issues": [{
-                        "path": ["attendee", "phoneNumber"],
-                        "message": "private value +14155550123 is invalid",
-                    }],
+                    "data": {
+                        "error": {
+                            "details": [{
+                                "fieldPath": ["attendee", "phoneNumber"],
+                                "message": "private value +14155550123 is invalid",
+                            }],
+                        },
+                    },
                 }
 
         class FakeAsyncClient:
@@ -224,6 +228,86 @@ class CalComAvailabilityTests(unittest.TestCase):
         self.assertIn("attendee.phoneNumber", str(caught.exception))
         self.assertNotIn("+14155550123", str(caught.exception))
         self.assertNotIn("private attendee", str(caught.exception))
+
+    def test_event_type_booking_fields_are_loaded_and_sanitized(self):
+        captured = {}
+
+        async def fake_request(method, path, *, version, params=None, json_body=None):
+            captured.update(method=method, path=path, version=version)
+            return {"data": {
+                "bookingFields": [
+                    {
+                        "slug": "matter_type",
+                        "label": "Matter type",
+                        "required": True,
+                        "type": "select",
+                        "options": [{"value": "family", "label": "Family law"}],
+                    },
+                    {
+                        "slug": "optional_note",
+                        "label": "Optional note",
+                        "required": False,
+                        "type": "text",
+                        "internalSecret": "must-not-escape",
+                    },
+                    {"slug": "invalid slug", "label": "Do not expose", "required": True},
+                ],
+            }}
+
+        self.client._request = fake_request
+        fields = asyncio.run(self.client.get_booking_fields())
+
+        self.assertEqual(captured, {
+            "method": "GET",
+            "path": "/event-types/123",
+            "version": "2026-06-12",
+        })
+        self.assertEqual([field["slug"] for field in fields], ["matter_type", "optional_note"])
+        self.assertTrue(fields[0]["required"])
+        self.assertEqual(fields[0]["options"], [{"value": "family", "label": "Family law"}])
+        self.assertNotIn("internalSecret", fields[1])
+
+    def test_create_booking_includes_custom_field_responses_and_safe_request_fingerprint(self):
+        captured = {}
+
+        async def fake_request(method, path, *, version, params=None, json_body=None):
+            captured.update(method=method, path=path, version=version, body=json_body)
+            return {"data": {
+                "uid": "booking-with-fields-123",
+                "status": "accepted",
+                "start": "2026-06-01T13:00:00Z",
+                "end": "2026-06-01T13:30:00Z",
+            }}
+
+        self.client._request = fake_request
+        result = asyncio.run(self.client.create_booking(
+            name="Client",
+            email="client@example.com",
+            start=datetime(2026, 6, 1, 13, tzinfo=timezone.utc),
+            time_zone="America/New_York",
+            booking_fields_responses={"matter_type": "family"},
+            request_fingerprint="a" * 48,
+        ))
+
+        self.assertEqual(result["uid"], "booking-with-fields-123")
+        self.assertEqual(captured["body"]["bookingFieldsResponses"], {"matter_type": "family"})
+        self.assertEqual(captured["body"]["metadata"], {"counseldeskRequestFingerprint": "a" * 48})
+
+    def test_create_booking_rejects_unsafe_custom_field_values(self):
+        async def fail_if_called(*args, **kwargs):
+            raise AssertionError("Unsupported booking-field values must be rejected locally")
+
+        self.client._request = fail_if_called
+        with self.assertRaises(CalComError) as caught:
+            asyncio.run(self.client.create_booking(
+                name="Client",
+                email="client@example.com",
+                start=datetime(2026, 6, 1, 13, tzinfo=timezone.utc),
+                time_zone="America/New_York",
+                booking_fields_responses={"matter_type": {"unexpected": "value"}},
+            ))
+        self.assertEqual(caught.exception.code, "calendar_booking_fields_invalid")
+        self.assertNotIn("unexpected", str(caught.exception))
 
     def test_create_booking_rejects_invalid_duration_before_provider_request(self):
         async def fail_if_called(*args, **kwargs):
