@@ -780,7 +780,14 @@ apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => 
     assertTrustedOrigin(req);
     const id = tenantId(req);
     await requireTenantRole(req, id);
-    let company = await getCompany(id);
+    // These reads are independent. Run them together so the first call does
+    // not pay three sequential central/tenant-database round trips before WS.
+    let [company, tenantSupabase, gemini, tenantConnection] = await Promise.all([
+      getCompany(id),
+      getTenantSupabaseStatus(id),
+      getTenantIntegrationSecret(id, 'gemini'),
+      getTenantSupabaseConnectionCookie(id),
+    ]);
     if (!company.is_active) throw new HttpError(409, 'This firm is inactive.');
     let receptionist = company.receptionist_config ?? {};
     // Migrate existing firms once at the next voice start. Workspace ID, data,
@@ -793,10 +800,6 @@ apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => 
       await saveTenantRegistrySnapshot(id, company as unknown as Record<string, unknown>);
     }
     const voiceOutputMode = 'native';
-    const [tenantSupabase, gemini] = await Promise.all([
-      getTenantSupabaseStatus(id),
-      getTenantIntegrationSecret(id, 'gemini'),
-    ]);
     if (!tenantSupabase.configured) {
       throw new HttpError(409, 'Connect this firm’s own Supabase project before starting voice.');
     }
@@ -806,7 +809,6 @@ apiRouter.post('/tenants/:tenantId/voice-token', asyncRoute(async (req, res) => 
     if (!gemini?.apiKey && !process.env.GEMINI_API_KEY) {
       throw new HttpError(409, 'Configure the Gemini API key before starting the voice assistant.');
     }
-    const tenantConnection = await getTenantSupabaseConnectionCookie(id);
     const token = await new SignJWT({ tenantId: id, purpose: 'voice', voiceOutputMode, tenantConnection })
       .setProtectedHeader({ alg: 'HS256' })
       .setIssuedAt()
