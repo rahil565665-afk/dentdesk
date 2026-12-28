@@ -2104,11 +2104,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               approvalInFlightRef.current = false;
               appendTranscript({
                 role: 'system',
-                text: message.calendarBooked === true && message.dashboardSaved === true
-                  ? "Consultation confirmed by the calendar provider and saved in the firm's dashboard."
-                  : message.calendarBooked === true
-                    ? 'Consultation calendar booking confirmed, but saving its dashboard record failed. Firm staff must verify it.'
-                    : 'The calendar provider did not confirm the consultation.',
+                text: message.calendarBooked === true && message.existingBooking === true
+                  ? 'The calendar already contains this consultation. No duplicate appointment was created.'
+                  : message.calendarBooked === true && message.dashboardSaved === true
+                    ? "Consultation confirmed by the calendar provider and saved in the firm's dashboard."
+                    : message.calendarBooked === true
+                      ? 'Consultation calendar booking confirmed, but saving its dashboard record failed. Firm staff must verify it.'
+                      : 'The calendar provider did not confirm the consultation.',
               });
             }
             if (message.type === 'repair.call.end') {
