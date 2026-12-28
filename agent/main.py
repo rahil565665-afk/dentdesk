@@ -23,6 +23,8 @@ from loguru import logger as pipecat_logger
 from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from pipecat.adapters.llm.schemas.direct_function import tool_options
+from pipecat.audio.vad.silero import SileroVADAnalyzer
+from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.frames.frames import (
@@ -43,7 +45,7 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair, LLMUserAggregatorParams
 from pipecat.serializers.protobuf import ProtobufFrameSerializer
-from pipecat.services.google.gemini_live.llm import GeminiLiveLLMService
+from pipecat.services.google.gemini_live.llm import GeminiLiveLLMService, GeminiVADParams
 from pipecat.services.google.gemini_live.stt import GeminiSTTService
 from pipecat.services.google.llm import GoogleLLMService
 from pipecat.services.google.tts import GeminiTTSService
@@ -361,6 +363,22 @@ def _restore_voice_context(context: LLMContext, raw_messages: Any) -> int:
     for item in reversed(newest_first):
         context.add_message(item)
     return len(newest_first)
+
+
+def _live_voice_user_aggregator_params() -> LLMUserAggregatorParams:
+    """Drive Gemini Live turns from local Silero VAD instead of server-side VAD.
+
+    Gemini Live's server-side speech detector failed to commit caller turns in
+    production even while non-empty 16 kHz microphone frames reached the Live
+    session. Pipecat's supported local-turn mode pairs this analyzer with
+    GeminiVADParams(disabled=True), which sends explicit activity_start and
+    activity_end events and flushes a short pre-roll at speech onset.
+    """
+    return LLMUserAggregatorParams(
+        vad_analyzer=SileroVADAnalyzer(params=VADParams(stop_secs=0.5)),
+        user_turn_stop_timeout=VOICE_USER_TURN_STOP_TIMEOUT_SECONDS,
+        empty_user_turn=None,
+    )
 
 
 def _voice_user_aggregator_params(mode: str = "native", *, text_only: bool = False) -> LLMUserAggregatorParams:
@@ -2230,6 +2248,9 @@ RECOVERED SESSION SAFETY (highest priority):
             system_instruction=system_instruction,
             voice=os.getenv("GEMINI_LIVE_VOICE", "Kore").strip() or "Kore",
             language=Language.EN_US,
+            # Use Pipecat's local VAD start/stop events to drive Live API turns.
+            # This avoids relying on the model's automatic activity detector.
+            vad=GeminiVADParams(disabled=True),
         )
         llm = GeminiLiveLLMService(
             api_key=gemini_key,
@@ -2346,7 +2367,11 @@ RECOVERED SESSION SAFETY (highest priority):
     context = LLMContext(tools=tools)
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
-        user_params=None if use_live_voice else _voice_user_aggregator_params("native", text_only=text_only),
+        user_params=(
+            _live_voice_user_aggregator_params()
+            if use_live_voice
+            else _voice_user_aggregator_params("native", text_only=text_only)
+        ),
     )
     response_pacing = HumanResponsePacingProcessor()
     audio_ingress_metrics = VoiceAudioIngressMetrics()
