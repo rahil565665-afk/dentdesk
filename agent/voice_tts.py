@@ -1,4 +1,4 @@
-"""Gemini voice-output resilience: batch short replies and retry brief provider throttles."""
+"""Batch Gemini voice output and fail fast when the provider quota is exhausted."""
 
 from __future__ import annotations
 
@@ -328,7 +328,7 @@ class RateLimitRetryGeminiTTSService(GeminiTTSService):
                 # Don't let the Google SDK retry internally and then retry again
                 # here. A 429 isn't fixed by an immediate duplicate request. Preserve
                 # caller-visible LLM text and switch only the audio delivery path.
-                yield ErrorFrame(error="Gemini TTS is temporarily rate-limited; local browser speech is active.")
+                yield ErrorFrame(error="Gemini TTS rate limited (429); local browser speech is active.")
                 return
             yield frame
 
