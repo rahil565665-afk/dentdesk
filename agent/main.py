@@ -2171,7 +2171,8 @@ RECOVERED SESSION SAFETY (highest priority):
 """
 
     def create_gemini_stt_service() -> GeminiSTTService:
-        # Gemini is the single speech recognizer for every receptionist.
+        # Legacy cascade mode only. Default live voice mode streams audio through
+        # one Gemini Live session and does not create per-call STT requests.
         return GeminiSTTService(
             api_key=gemini_key,
             http_options=_voice_google_http_options(),
@@ -2187,26 +2188,47 @@ RECOVERED SESSION SAFETY (highest priority):
             ),
         )
 
-    # Gemini is the primary and only speech recognizer. Do not wrap it in a
-    # provider switcher: the previous Cartesia -> Gemini adapter could emit
-    # interim turn boundaries that interrupted the final transcript frame.
-    stt = create_gemini_stt_service()
-    stt_provider_services: list[tuple[Any, str, str]] = [(stt, "gemini", "gemini")]
-    logging.getLogger("voice.stt").info("Gemini speech recognition selected as primary")
+    stt = None
+    if not use_live_voice and not text_only:
+        stt = create_gemini_stt_service()
+        logging.getLogger("voice.stt").info("Gemini cascade speech recognition selected")
 
-    llm_model, llm_settings = _google_llm_settings(system_instruction)
-    logging.getLogger("voice.llm").info(
-        "Gemini conversation model selected: %s (one first-token retry enabled)",
-        llm_model,
-    )
-    llm = GoogleLLMService(
-        api_key=gemini_key,
-        http_options=_voice_google_http_options(),
-        settings=llm_settings,
-        retry_on_timeout=True,
-        retry_timeout_secs=VOICE_LLM_RETRY_TIMEOUT_SECONDS,
-        stream_idle_timeout_secs=VOICE_LLM_STREAM_IDLE_TIMEOUT_SECONDS,
-    )
+    if use_live_voice:
+        llm_model = os.getenv("GEMINI_LIVE_MODEL", "models/gemini-3.8-live").strip()
+        live_settings = GeminiLiveLLMService.Settings(
+            model=llm_model,
+            system_instruction=system_instruction,
+            voice=os.getenv("GEMINI_LIVE_VOICE", "Kore").strip() or "Kore",
+            language=Language.EN_US,
+            context_window_compression={"enabled": True},
+        )
+        llm = GeminiLiveLLMService(
+            api_key=gemini_key,
+            settings=live_settings,
+            tools=tools,
+            http_options=_voice_google_http_options(),
+        )
+        stt_provider_services: list[tuple[Any, str, str]] = [(llm, "gemini", "gemini_live")]
+        logging.getLogger("voice.llm").info(
+            "Unified Gemini Live speech model selected: %s (STT, conversation and speech output share one realtime session)",
+            llm_model,
+        )
+    else:
+        llm_model, llm_settings = _google_llm_settings(system_instruction)
+        logging.getLogger("voice.llm").info(
+            "Gemini conversation model selected: %s (one first-token retry enabled)",
+            llm_model,
+        )
+        llm = GoogleLLMService(
+            api_key=gemini_key,
+            http_options=_voice_google_http_options(),
+            settings=llm_settings,
+            retry_on_timeout=True,
+            retry_timeout_secs=VOICE_LLM_RETRY_TIMEOUT_SECONDS,
+            stream_idle_timeout_secs=VOICE_LLM_STREAM_IDLE_TIMEOUT_SECONDS,
+        )
+        stt_provider_services = [(stt, "gemini", "gemini")] if stt is not None else []
+
     def create_gemini_tts_service() -> RateLimitRetryGeminiTTSService:
         return RateLimitRetryGeminiTTSService(
             api_key=gemini_key,
@@ -2223,8 +2245,8 @@ RECOVERED SESSION SAFETY (highest priority):
     # Gemini is the only speech synthesizer. Short adjacent sentences are
     # batched by the processor immediately before TTS, then sent in TOKEN mode.
     # This avoids a new provider request for each short assistant sentence.
-    tts = create_gemini_tts_service()
-    tts_sentence_batcher = GeminiResponseSentenceBatcher(batch_size=2)
+    tts = create_gemini_tts_service() if not use_live_voice and not text_only else None
+    tts_sentence_batcher = GeminiResponseSentenceBatcher(batch_size=2) if tts is not None else None
 
     tts_logger = logging.getLogger("voice.tts")
     # Keep only the in-flight text needed for a same-session browser fallback.
