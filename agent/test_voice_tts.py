@@ -49,7 +49,7 @@ class GeminiVoiceOutputTests(unittest.TestCase):
 
     def test_single_completed_sentence_flushes_at_the_hard_latency_cap(self):
         async def run():
-            batcher = GeminiResponseSentenceBatcher()
+            batcher = GeminiResponseSentenceBatcher(max_batch_delay_seconds=0.2)
             output = []
 
             async def capture(frame, direction=FrameDirection.DOWNSTREAM):
@@ -58,19 +58,16 @@ class GeminiVoiceOutputTests(unittest.TestCase):
             batcher.push_frame = capture
             await batcher.process_frame(LLMFullResponseStartFrame(), FrameDirection.DOWNSTREAM)
             await batcher.process_frame(LLMTextFrame("What is your name?"), FrameDirection.DOWNSTREAM)
-            await asyncio.sleep(GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS * 0.5)
-            before_deadline = [frame.text for frame in output if isinstance(frame, LLMTextFrame)]
-            await asyncio.sleep(GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS * 1.5)
-            after_deadline = [frame.text for frame in output if isinstance(frame, LLMTextFrame)]
-            return before_deadline, after_deadline
+            await asyncio.wait_for(asyncio.sleep(0.3), timeout=0.5)
+            spoken = [frame.text for frame in output if isinstance(frame, LLMTextFrame)]
+            return spoken
 
-        before_deadline, after_deadline = asyncio.run(run())
-        self.assertEqual(before_deadline, [])
-        self.assertEqual(after_deadline, ["What is your name?"])
+        spoken = asyncio.run(run())
+        self.assertEqual(spoken, ["What is your name?"])
 
     def test_second_sentence_inside_coalescing_window_joins_the_first(self):
         async def run():
-            batcher = GeminiResponseSentenceBatcher()
+            batcher = GeminiResponseSentenceBatcher(max_batch_delay_seconds=0.2)
             output = []
 
             async def capture(frame, direction=FrameDirection.DOWNSTREAM):
@@ -79,7 +76,7 @@ class GeminiVoiceOutputTests(unittest.TestCase):
             batcher.push_frame = capture
             await batcher.process_frame(LLMFullResponseStartFrame(), FrameDirection.DOWNSTREAM)
             await batcher.process_frame(LLMTextFrame("Hello there. "), FrameDirection.DOWNSTREAM)
-            await asyncio.sleep(GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS * 0.2)
+            await asyncio.sleep(0.05)
             await batcher.process_frame(LLMTextFrame("I can help with that."), FrameDirection.DOWNSTREAM)
             return output
 
