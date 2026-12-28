@@ -2511,8 +2511,9 @@ RECOVERED SESSION SAFETY (highest priority):
         processor_usable = getattr(processor, "is_usable", True) is not False
         # Speech service failures never cause a second conversation-model
         # request or tear down an otherwise healthy browser session.
-        speech_input_unavailable = processor_kind == "stt" and not fatal
-        speech_output_unavailable = processor_kind == "tts" and not fatal
+        live_speech_failure = use_live_voice and processor is llm and not fatal
+        speech_input_unavailable = (processor_kind == "stt" and not fatal) or live_speech_failure
+        speech_output_unavailable = (processor_kind == "tts" and not fatal) or live_speech_failure
         notify_speech_input_unavailable = (
             speech_input_unavailable and not session_diagnostics["stt_unavailable_notice_sent"]
         )
@@ -2529,6 +2530,7 @@ RECOVERED SESSION SAFETY (highest priority):
             else "error" if fatal or not processor_usable
             else "warning"
         )
+        record_quota_diagnostic(error_text, processor=processor_name, model=llm_model)
         record_diagnostic(
             "pipeline_error",
             severity=severity,
@@ -2584,7 +2586,7 @@ RECOVERED SESSION SAFETY (highest priority):
             except (RuntimeError, OSError):
                 pass
         # Only the actual conversation LLM may trigger a generation retry.
-        if should_recover_gemini_llm_error(processor, llm, fatal):
+        if not use_live_voice and should_recover_gemini_llm_error(processor, llm, fatal):
             await recover_gemini_turn(error_code, processor_usable=processor_usable)
 
     @llm.event_handler("on_completion_timeout")
@@ -2631,7 +2633,7 @@ RECOVERED SESSION SAFETY (highest priority):
             pass
 
     def is_active_stt_service(service: Any) -> bool:
-        return service is stt
+        return any(service is registered for registered, _provider, _label in stt_provider_services)
 
     def register_stt_provider_events(service: Any, provider_code: str, provider_label: str) -> None:
         @service.event_handler("on_connected")
@@ -2656,7 +2658,15 @@ RECOVERED SESSION SAFETY (highest priority):
                 duration_ms=round((asyncio.get_running_loop().time() - session_started_at) * 1000),
             )
             if active:
+                stt_diagnostics["provider"] = "gemini" if provider_label == "gemini_live" else provider_label
                 await publish_stt_status()
+                if provider_label == "gemini_live":
+                    record_diagnostic(
+                        "tts_provider_connected",
+                        code="live_audio_output_connected",
+                        provider="gemini",
+                        processor=type(service).__name__,
+                    )
 
         @service.event_handler("on_disconnected")
         async def on_stt_disconnected(_service: Any) -> None:
@@ -2679,7 +2689,16 @@ RECOVERED SESSION SAFETY (highest priority):
                 count=audio_ingress_metrics.frame_count,
             )
             if active:
+                stt_diagnostics["provider"] = "gemini" if provider_label == "gemini_live" else provider_label
                 await publish_stt_status()
+                if provider_label == "gemini_live":
+                    record_diagnostic(
+                        "tts_provider_disconnected",
+                        severity="warning",
+                        code="live_audio_output_disconnected",
+                        provider="gemini",
+                        processor=type(service).__name__,
+                    )
 
         @service.event_handler("on_connection_error")
         async def on_stt_connection_error(_service: Any, error: str) -> None:
@@ -2704,8 +2723,18 @@ RECOVERED SESSION SAFETY (highest priority):
                 processor=type(service).__name__,
                 count=audio_ingress_metrics.frame_count,
             )
+            record_quota_diagnostic(error, processor=type(service).__name__, model=llm_model)
             if active:
+                stt_diagnostics["provider"] = "gemini" if provider_label == "gemini_live" else provider_label
                 await publish_stt_status()
+                if provider_label == "gemini_live":
+                    record_diagnostic(
+                        "tts_provider_error",
+                        severity="error",
+                        code=error_code,
+                        provider="gemini",
+                        processor=type(service).__name__,
+                    )
 
     for provider_service, provider_code, provider_label in stt_provider_services:
         register_stt_provider_events(provider_service, provider_code, provider_label)
@@ -2779,15 +2808,17 @@ RECOVERED SESSION SAFETY (highest priority):
             )
         if not text_only and not session_diagnostics["empty_turn_prompt_sent"]:
             session_diagnostics["empty_turn_prompt_sent"] = True
-            # A failed/empty recognition turn must not lead to repeated prompts.
-            await worker.queue_frames([
-                TTSSpeakFrame("I'm sorry, I didn't catch that. Could you please repeat?")
-            ])
+            empty_prompt = "I'm sorry, I didn't catch that. Could you please repeat?"
+            if use_live_voice:
+                await rtvi.send_server_message({"type": "repair.tts.fallback", "text": empty_prompt})
+            else:
+                await worker.queue_frames([TTSSpeakFrame(empty_prompt)])
 
     @assistant_aggregator.event_handler("on_assistant_turn_started")
     async def on_assistant_turn_started(_aggregator: Any) -> None:
         turn_diagnostics["assistant_responses"] += 1
         llm_recovery_state["retry_pending"] = False
+        tts_fallback_state["text"] = None
         record_diagnostic("assistant_response_started", code="assistant_turn_started", provider="gemini", count=turn_diagnostics["assistant_responses"])
         turn_logger.info(
             "Assistant response %d started after caller turn %d",
@@ -3015,9 +3046,11 @@ RECOVERED SESSION SAFETY (highest priority):
                     "Repeating interrupted assistant question after transport recovery (session=%s)",
                     session_id,
                 )
-                await worker.queue_frames([
-                    TTSSpeakFrame("The connection briefly interrupted. I'll repeat my last question. " + replay_question)
-                ])
+                replay_text = "The connection briefly interrupted. I'll repeat my last question. " + replay_question
+                if use_live_voice:
+                    await rtvi.send_server_message({"type": "repair.tts.fallback", "text": replay_text})
+                else:
+                    await worker.queue_frames([TTSSpeakFrame(replay_text)])
             session_logger.info(
                 "Browser conversation resume %s (%d messages; attempt=%d; elapsed_ms=%d)",
                 "accepted" if restored else "rejected",
@@ -3096,7 +3129,17 @@ RECOVERED SESSION SAFETY (highest priority):
         logging.getLogger("voice.session").info(
             "RTVI client-ready received; speaking the single opening greeting"
         )
-        await worker.queue_frames([TTSSpeakFrame(greeting)])
+        if use_live_voice:
+            context.add_message({
+                "role": "developer",
+                "content": (
+                    "Begin this call now. Speak the following opening greeting exactly once, "
+                    "without adding a preamble or extra question, then listen for the caller: " + greeting
+                ),
+            })
+            await worker.queue_frames([LLMRunFrame()])
+        else:
+            await worker.queue_frames([TTSSpeakFrame(greeting)])
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(_transport: Any, _client: Any) -> None:
@@ -3212,6 +3255,9 @@ RECOVERED SESSION SAFETY (highest priority):
             duration_ms=round((asyncio.get_running_loop().time() - session_started_at) * 1000),
             count=turn_diagnostics["assistant_responses"],
         )
+        pending_persistence = tuple(diagnostic_persistence_tasks)
+        if pending_persistence:
+            await asyncio.gather(*pending_persistence, return_exceptions=True)
         remaining_events = diagnostic_journal.snapshot(clear=True)
         if remaining_events:
             try:
