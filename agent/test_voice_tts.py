@@ -198,6 +198,7 @@ class GeminiVoiceOutputTests(unittest.TestCase):
                 "voice_tts.asyncio.sleep", new=AsyncMock()
             ):
                 frames = [frame async for frame in service.run_tts("Hello.", "context-1")]
+            await asyncio.sleep(0)  # Pipecat dispatches event callbacks as tasks.
 
             self.assertEqual(len(frames), 1)
             self.assertIsInstance(frames[0], ErrorFrame)
@@ -221,6 +222,7 @@ class GeminiVoiceOutputTests(unittest.TestCase):
                 "voice_tts.asyncio.sleep", new=AsyncMock()
             ) as sleep:
                 frames = [frame async for frame in service.run_tts("Hello.", "context-2")]
+            await asyncio.sleep(0)  # Pipecat dispatches event callbacks as tasks.
 
             self.assertEqual(len(frames), 1)
             self.assertIsInstance(frames[0], ErrorFrame)
