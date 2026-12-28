@@ -1078,12 +1078,14 @@ async def _run_session(
         calendar_booked: bool,
         dashboard_saved: bool = False,
         error_code: str | None = None,
+        existing_booking: bool = False,
     ) -> None:
         message: dict[str, Any] = {
             "type": "repair.booking.result",
             "operation": "book",
             "calendarBooked": calendar_booked,
             "dashboardSaved": dashboard_saved,
+            "existingBooking": existing_booking,
         }
         if error_code:
             message["errorCode"] = error_code
@@ -1401,6 +1403,60 @@ async def _run_session(
                 raise ValueError("time_zone must be a valid IANA timezone") from exc
             if start <= datetime.now(timezone.utc):
                 raise ValueError("Consultation start must be in the future")
+            booking_client = require_cal()
+
+            # A prior Cal.com POST may have succeeded even if its response was
+            # lost when the browser socket dropped. Check the exact attendee,
+            # event type and start time before interpreting "slot unavailable"
+            # as a failure or asking for another approval.
+            existing_booking = await booking_client.find_existing_booking(
+                attendee_email=email,
+                start=start,
+            )
+            if existing_booking is not None:
+                logged = False
+                starts_at = existing_booking.get("start")
+                booking_uid = existing_booking.get("uid")
+                if isinstance(starts_at, str) and isinstance(booking_uid, str):
+                    try:
+                        parsed_start = _aware_iso(starts_at, "Cal.com booking start")
+                        parsed_end = _aware_iso(existing_booking["end"], "Cal.com booking end") if isinstance(existing_booking.get("end"), str) else None
+                        logged = await record_appointment({
+                            "bookingUid": _clean_booking_uid(booking_uid),
+                            "status": _booking_status(existing_booking.get("status")),
+                            "startsAt": parsed_start.isoformat(),
+                            "endsAt": parsed_end.isoformat() if parsed_end else None,
+                            "appointmentType": "initial_consultation",
+                            "attendeeName": name,
+                            "attendeeEmail": email,
+                            "attendeePhone": phone,
+                            "callId": call_log_id,
+                        })
+                    except (ValueError, TenantConfigError):
+                        logged = False
+                existing_result = {
+                    "ok": True,
+                    "booking": existing_booking,
+                    "calendarBooked": True,
+                    "existingBooking": True,
+                    "dashboardSaved": logged,
+                    "dashboardNote": None if logged else "The consultation already exists in Cal.com; no duplicate was created, but the dashboard record could not be verified.",
+                }
+                booking_attempts_key = hashlib.sha256(
+                    json.dumps({
+                        "email": email,
+                        "start": existing_booking.get("start"),
+                        "uid": booking_uid,
+                    }, sort_keys=True).encode("utf-8")
+                ).hexdigest()[:48]
+                await emit_booking_result(
+                    calendar_booked=True,
+                    dashboard_saved=logged,
+                    existing_booking=True,
+                )
+                await params.result_callback(existing_result)
+                return
+
             slot = await find_bookable_slot(start)
             if slot is None:
                 await emit_booking_result(calendar_booked=False, error_code="calendar_slot_unavailable")
@@ -1411,7 +1467,6 @@ async def _run_session(
                 })
                 return
 
-            booking_client = require_cal()
             # Read the event type's real required questions before asking the
             # user to approve a booking that would fail validation.
             event_fields = await configured_booking_fields()
@@ -1438,20 +1493,33 @@ async def _run_session(
             standard_fields = {
                 "name", "email", "phone", "phonenumber", "attendeename",
                 "attendeeemail", "attendeephonenumber", "timezone", "language",
+                "attendeetimezone", "attendeelanguage",
             }
-            missing_fields = [
-                field for field in event_fields
-                if field.get("required") is True
-                and str(field.get("slug", "")).casefold() not in standard_fields
-                and field.get("slug") not in supplied_raw
-            ]
+            missing_fields = []
+            for field in event_fields:
+                if field.get("required") is not True:
+                    continue
+                slug = str(field.get("slug", "")).casefold()
+                if slug in {"phone", "phonenumber", "attendeephonenumber"} and not phone:
+                    missing_fields.append(field)
+                elif slug not in standard_fields and field.get("slug") not in supplied_raw:
+                    missing_fields.append(field)
+                elif field.get("hidden") is True and field.get("slug") not in supplied_raw:
+                    # Do not ask callers to supply hidden booking fields. If
+                    # Cal.com marks one required, staff must fix/prefill it.
+                    missing_fields.append({**field, "hiddenRequired": True})
             if missing_fields:
+                hidden_missing = any(field.get("hiddenRequired") is True for field in missing_fields)
                 await emit_booking_result(calendar_booked=False, error_code="calendar_required_fields_missing")
                 await params.result_callback({
                     "ok": False,
                     "code": "calendar_required_fields_missing",
                     "requiredFields": missing_fields,
-                    "message": "The connected calendar requires additional information before a booking can be created. Ask the caller for the next missing field only, one question at a time. After they answer, retry the booking tool with booking_fields_responses keyed by the exact field slugs. Do not request browser approval until all required fields are present.",
+                    "message": (
+                        "The connected calendar has a required hidden booking field that the caller cannot see. Do not ask the caller to guess it; tell them staff must check the calendar configuration and offer a callback."
+                        if hidden_missing
+                        else "The connected calendar requires additional information before a booking can be created. Ask the caller for the next missing field only, one question at a time. After they answer, retry the booking tool with booking_fields_responses keyed by the exact field slugs. Do not request browser approval until all required fields are present."
+                    ),
                 })
                 return
 
@@ -1566,6 +1634,55 @@ async def _run_session(
                     "code": "booking_consent_withdrawn",
                     "message": "The caller withdrew consent. Nothing was booked. Do not submit or request approval again unless the caller makes a new request.",
                 })
+                return
+
+            # Recheck the booking list after approval too: another session
+            # may have created this exact appointment while the approval was open.
+            existing_booking = await booking_client.find_existing_booking(
+                attendee_email=email,
+                start=start,
+            )
+            if existing_booking is not None:
+                booking_uid = existing_booking.get("uid")
+                starts_at = existing_booking.get("start")
+                logged = False
+                if isinstance(booking_uid, str) and isinstance(starts_at, str):
+                    try:
+                        parsed_start = _aware_iso(starts_at, "Cal.com booking start")
+                        raw_end = existing_booking.get("end")
+                        parsed_end = _aware_iso(raw_end, "Cal.com booking end") if isinstance(raw_end, str) else None
+                        logged = await record_appointment({
+                            "bookingUid": _clean_booking_uid(booking_uid),
+                            "status": _booking_status(existing_booking.get("status")),
+                            "startsAt": parsed_start.isoformat(),
+                            "endsAt": parsed_end.isoformat() if parsed_end else None,
+                            "appointmentType": "initial_consultation",
+                            "attendeeName": name,
+                            "attendeeEmail": email,
+                            "attendeePhone": phone,
+                            "callId": call_log_id,
+                        })
+                    except (ValueError, TenantConfigError):
+                        logged = False
+                existing_result = {
+                    "ok": True,
+                    "booking": existing_booking,
+                    "calendarBooked": True,
+                    "existingBooking": True,
+                    "dashboardSaved": logged,
+                    "dashboardNote": None if logged else "The consultation already exists in Cal.com; no duplicate was created, but the dashboard record could not be verified.",
+                }
+                booking_attempts[fingerprint] = {
+                    "status": "completed",
+                    "dashboardSaved": logged,
+                    "result": existing_result,
+                }
+                await emit_booking_result(
+                    calendar_booked=True,
+                    dashboard_saved=logged,
+                    existing_booking=True,
+                )
+                await params.result_callback(existing_result)
                 return
 
             latest_slot = await find_bookable_slot(start)
