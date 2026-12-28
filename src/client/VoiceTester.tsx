@@ -1471,9 +1471,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               // TTS fails before or during audio output, only the unspoken tail
               // is handed to the browser's local speech engine.
               pendingBrowserSpeechTextRef.current.push(data.text);
-              if (speechOutputUnavailableRef.current) {
-                appendBrowserFallbackTranscript(data.text);
-              }
               return;
             }
             const text = data.text;
