@@ -2776,7 +2776,7 @@ RECOVERED SESSION SAFETY (highest priority):
         llm_recovery_state["fallback_sent"] = False
         session_diagnostics["empty_turn_prompt_sent"] = False
         if transcript and gate.pending and re.search(
-            r"\\b(no|no thanks|no thank you|revoke|cancel|stop|don't book|do not book|no booking|forget it|withdraw|changed my mind|change my mind|never mind|nevermind|not anymore|not now|hold off|leave it|don't proceed|do not proceed)\\b",
+            r"\b(no|no thanks|no thank you|revoke|cancel|stop|don't book|do not book|no booking|forget it|withdraw|changed my mind|change my mind|never mind|nevermind|not anymore|not now|hold off|leave it|don't proceed|do not proceed)\b",
             transcript.casefold(),
         ):
             # Realtime mode writes the completed transcript when the assistant
