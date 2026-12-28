@@ -288,7 +288,7 @@ class VoiceDiagnosticJournal:
         "client_runtime_error", "stt_provider_connected", "stt_provider_disconnected",
         "stt_provider_error", "stt_provider_failover", "tts_provider_connected",
         "tts_provider_disconnected", "tts_provider_error", "tts_provider_failover",
-        "audio_ingress_stalled", "audio_ingress_restored", "provider_quota_exceeded",
+        "audio_ingress_stalled", "audio_ingress_restored", "provider_quota_exceeded", "provider_usage",
     }
 
     def __init__(self, session_id: str, *, max_events: int = 80) -> None:
@@ -311,6 +311,7 @@ class VoiceDiagnosticJournal:
         mode: str | None = None,
         text_only: bool | None = None,
         quota_metadata: dict[str, Any] | None = None,
+        usage_metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Retain only bounded diagnostic metadata; never accept caller text or provider payloads."""
         if stage not in self._STAGES or severity not in {"info", "warning", "error"}:
@@ -367,6 +368,17 @@ class VoiceDiagnosticJournal:
                         safe_dimensions[key] = safe_value
                 if safe_dimensions:
                     event["quotaDimensions"] = safe_dimensions
+        if isinstance(usage_metadata, dict):
+            for source_key, target_key in (
+                ("prompt_tokens", "inputTokens"),
+                ("completion_tokens", "outputTokens"),
+                ("total_tokens", "totalTokens"),
+                ("input_audio_tokens", "inputAudioTokens"),
+                ("output_audio_tokens", "outputAudioTokens"),
+            ):
+                value = usage_metadata.get(source_key)
+                if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 2_000_000_000:
+                    event[target_key] = value
         self._events.append(event)
         if len(self._events) > self.max_events:
             del self._events[: len(self._events) - self.max_events]
