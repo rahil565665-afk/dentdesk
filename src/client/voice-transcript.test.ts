@@ -338,7 +338,9 @@ test('Gemini TTS failures switch to browser speech only after an output failure 
   assert.match(source, /speechOutputUnavailableRef\.current = true/);
   assert.match(source, /flushBrowserFallbackSpeech\(\)/);
   assert.match(source, /new SpeechSynthesisUtterance\(text\)/);
-  assert.match(source, /speechOutputUnavailableRef\.current\) \{\s*speakBrowserFallbackSpeech/);
+  assert.match(source, /pendingBrowserSpeechTextRef\.current\.push\(data\.text\)/);
+  assert.match(source, /consumeBrowserFallbackText\(data\.text\)/);
+  assert.match(source, /if \(speechOutputUnavailableRef\.current\) return/);
   assert.match(source, /Local browser speech is being used as a temporary fallback/);
   assert.match(source, /if \(textOnlyRef\.current \|\| !speechOutputUnavailableRef\.current/);
   assert.match(source, /cancelBrowserFallbackSpeech\(\)/);
