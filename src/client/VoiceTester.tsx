@@ -1298,13 +1298,14 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             clearTurnResponseTimer();
             if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
             endCallTimerRef.current = null;
-            if (failure.fatal && pendingRef.current) {
+            if (failure.fatal && (pendingRef.current || approvalInFlightRef.current)) {
               sessionFailed = true;
               setError('The connection failed while caller approval was pending. No action was replayed; review the firm activity before starting another call.');
               voicePhaseRef.current = 'error';
               setStatus('error');
               setPending(null);
               pendingRef.current = null;
+              approvalInFlightRef.current = false;
               if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
               heartbeatRef.current = null;
               if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
@@ -1419,7 +1420,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
             assistantOutputSeenRef.current.clear();
             outputSegmentRef.current = null;
-            pendingBrowserSpeechTextRef.current = [];
+            cancelBrowserFallbackSpeech();
             console.debug('[CounselDesk voice transcript]', {
               event: 'assistant-response-started',
               sessionId: voiceSessionIdRef.current ?? 'unavailable',
@@ -1822,13 +1823,16 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                   if (clientRef.current === client) clientRef.current = null;
                   setAudioClient(null);
                   void client.disconnect().catch(() => {});
-                } else if (pendingRef.current) {
+                } else if (pendingRef.current || approvalInFlightRef.current) {
                   sessionFailed = true;
-                  setError('The voice processor failed while caller approval was pending. No action was replayed; review the firm activity before starting another call.');
+                  setError(approvalInFlightRef.current
+                    ? 'The voice processor failed while a calendar action was processing. It was not replayed; check the calendar before trying again.'
+                    : 'The voice processor failed while caller approval was pending. No action was replayed; review the firm activity before starting another call.');
                   voicePhaseRef.current = 'error';
                   setStatus('error');
                   setPending(null);
                   pendingRef.current = null;
+                  approvalInFlightRef.current = false;
                   if (clientRef.current === client) clientRef.current = null;
                   setAudioClient(null);
                   void client.disconnect().catch(() => {});
@@ -2279,8 +2283,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       const maybeRollover = () => {
         rolloverTimerRef.current = null;
         if (clientRef.current !== client) return;
-        if (pendingRef.current) {
-          setError('This browser connection is approaching its hosting time limit while an approval is pending. Complete or decline the approval; do not rely on the connection remaining open.');
+        if (pendingRef.current || approvalInFlightRef.current) {
+          setError(approvalInFlightRef.current
+            ? 'This browser connection is approaching its hosting time limit while a calendar action is processing. The connection will not be refreshed until its outcome is known.'
+            : 'This browser connection is approaching its hosting time limit while an approval is pending. Complete or decline the approval; do not rely on the connection remaining open.');
           return;
         }
         // Never cut off a caller or interrupt an assistant/tool turn for a planned
