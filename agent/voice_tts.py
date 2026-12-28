@@ -220,17 +220,27 @@ class RateLimitRetryGeminiTTSService(GeminiTTSService):
             async for frame in super().run_tts(text, context_id):
                 if isinstance(frame, TTSAudioRawFrame):
                     audio_emitted = True
-                if isinstance(frame, ErrorFrame) and is_retryable_gemini_tts_rate_limit(
-                    getattr(frame, "error", "")
-                ):
-                    retry_error = frame
-                    break
+                if isinstance(frame, ErrorFrame):
+                    error_message = str(getattr(frame, "error", "") or "Gemini TTS request failed")
+                    if is_retryable_gemini_tts_rate_limit(error_message):
+                        retry_error = frame
+                        break
+                    # Gemini's HTTP TTS errors are ErrorFrames, not websocket
+                    # connection callbacks. Emit the registered safe provider
+                    # error event so the session diagnostic handler can classify it.
+                    await self._call_event_handler("on_connection_error", error_message)
+                    yield frame
+                    return
                 yield frame
 
             if retry_error is None:
                 return
             # Never replay a sentence if a provider emitted any part of its audio.
             if audio_emitted or attempt >= len(delays):
+                await self._call_event_handler(
+                    "on_connection_error",
+                    str(getattr(retry_error, "error", "") or "Gemini TTS rate limit"),
+                )
                 yield retry_error
                 return
 
