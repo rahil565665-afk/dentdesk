@@ -271,6 +271,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const heartbeatSequenceRef = useRef(0);
   const lastHeartbeatAckSequenceRef = useRef(0);
   const voiceSessionIdRef = useRef<string | null>(null);
+  const speechFailoverNoticeRef = useRef(false);
   const pendingRef = useRef<Pending | null>(pending);
   const callLogIdRef = useRef<string | null>(null);
   const voicePhaseRef = useRef<VoiceStatus>('idle');
@@ -835,6 +836,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     resumeAckTimerRef.current = null;
     reconnectRequestedRef.current = false;
     voiceSessionIdRef.current = null;
+    speechFailoverNoticeRef.current = false;
     serverReadyRef.current = false;
     transportConnectedRef.current = false;
     setSttStatus(null);
@@ -1140,9 +1142,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               at: diagnosticAt,
             });
             if (diagnosticSessionId) {
-              const diagnosticProvider = failure.kind === 'model' ? 'gemini'
-                : failure.kind === 'speech' ? 'cartesia'
-                  : failure.kind === 'transport' ? 'transport' : 'unknown';
+              const diagnosticProvider = failure.kind === 'model' || failure.kind === 'speech' ? 'gemini'
+                : failure.kind === 'transport' ? 'transport' : 'unknown';
               const diagnosticEvent = {
                 sessionId: diagnosticSessionId,
                 at: diagnosticAt,
@@ -1208,7 +1209,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             // must not flash a blocking error banner while Gemini failover runs.
             if (!failure.fatal && failure.kind === 'speech') {
               console.warn('[CounselDesk voice fallback]', {
-                event: 'nonfatal-speech-provider-error-delegated-to-fallback',
+                event: 'nonfatal-gemini-speech-error-session-preserved',
                 sessionId: diagnosticSessionId ?? 'unavailable',
                 code: failure.code,
                 at: diagnosticAt,
@@ -1587,6 +1588,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               processorUsable?: unknown;
               processorKind?: unknown;
               recoverableByFallback?: unknown;
+              speechInputUnavailable?: unknown;
               speechOutputUnavailable?: unknown;
               calendarConfigured?: unknown;
               registeredTools?: unknown;
@@ -1673,61 +1675,50 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               const code = typeof message.code === 'string' && /^[a-z0-9_]{1,64}$/i.test(message.code) ? message.code : 'voice_runtime_error';
               const stage = typeof message.stage === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(message.stage) ? message.stage : 'unknown_stage';
               const processor = typeof message.processor === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(message.processor) ? message.processor : null;
-              const recoverableByFallback = (
-                message.recoverableByFallback === true
-                && message.provider === 'cartesia'
-                && message.fatal !== true
-              );
-              recordClientDiagnostic(
+              const diagnosticProvider = message.provider === 'gemini'
+                ? 'gemini'
+                : message.provider === 'transport' ? 'transport' : 'unknown';
+              recordClientDiagnostic(code, message.fatal === true ? 'error' : 'warning', {
+                fatal: message.fatal === true,
+                provider: diagnosticProvider,
+              });
+              console.warn('[CounselDesk voice diagnostics]', {
+                event: 'server-runtime-error',
+                sessionId: voiceSessionIdRef.current ?? 'unavailable',
+                stage,
                 code,
-                recoverableByFallback ? 'warning' : message.fatal === true ? 'error' : 'warning',
-                {
-                  fatal: message.fatal === true,
-                  provider: recoverableByFallback ? 'cartesia' : 'unknown',
-                },
-              );
-              if (recoverableByFallback) {
-                console.warn('[CounselDesk voice diagnostics]', {
-                  event: 'primary-provider-error-handled-by-gemini-fallback',
-                  sessionId: voiceSessionIdRef.current ?? 'unavailable',
-                  stage,
-                  code,
-                  processor,
-                  at: new Date().toISOString(),
-                });
-              } else {
-                console.error('[CounselDesk voice diagnostics]', {
-                  event: 'server-runtime-error',
-                  sessionId: voiceSessionIdRef.current ?? 'unavailable',
-                  stage,
-                  code,
-                  fatal: message.fatal === true,
-                  processor,
-                  processorUsable: typeof message.processorUsable === 'boolean' ? message.processorUsable : null,
-                  at: new Date().toISOString(),
-                });
-              }
+                provider: diagnosticProvider,
+                fatal: message.fatal === true,
+                processor,
+                processorUsable: typeof message.processorUsable === 'boolean' ? message.processorUsable : null,
+                at: new Date().toISOString(),
+              });
               const processorUsable = message.processorUsable === false ? false
                 : typeof message.processorUsable === 'boolean' ? message.processorUsable : null;
+              const speechInputUnavailable = (
+                message.speechInputUnavailable === true
+                && message.processorKind === 'stt'
+                && message.fatal !== true
+              );
               const speechOutputUnavailable = (
                 message.speechOutputUnavailable === true
                 && message.processorKind === 'tts'
                 && message.fatal !== true
               );
-              if (recoverableByFallback) {
-                // The failed Cartesia processor has a configured Gemini
-                // replacement. Preserve this WebSocket and all other live
-                // processors; only the backend service switcher changes.
-                setError('');
-              } else if (speechOutputUnavailable) {
-                // A TTS provider/quota failure does not mean STT, the LLM or
-                // the browser transport has failed. Keep this call connected.
-                const speechMessage = code === 'provider_rate_limited'
-                  ? 'Assistant speech is temporarily unavailable because the speech provider is rate-limited. The call remains connected; please try again shortly.'
-                  : 'Assistant speech is temporarily unavailable. The call remains connected; please try again shortly.';
+              if (speechInputUnavailable || speechOutputUnavailable) {
+                // STT/TTS provider failure is not a browser-transport failure.
+                // Keep the websocket alive and show one stable status message.
+                const speechMessage = speechInputUnavailable
+                  ? 'Gemini speech recognition is temporarily unavailable. The call remains connected.'
+                  : 'Gemini speech output is temporarily unavailable. The call remains connected.';
                 setError(speechMessage);
+                if (speechInputUnavailable) {
+                  setSttStatus({ provider: 'gemini', state: 'error', errorCode: code });
+                }
                 console.warn('[CounselDesk voice diagnostics]', {
-                  event: 'speech-output-unavailable-session-preserved',
+                  event: speechInputUnavailable
+                    ? 'speech-input-unavailable-session-preserved'
+                    : 'speech-output-unavailable-session-preserved',
                   sessionId: voiceSessionIdRef.current ?? 'unavailable',
                   code,
                   processor,
@@ -1787,8 +1778,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
             if (message.type === 'repair.tts.failover') {
               const provider = typeof message.provider === 'string' ? message.provider : 'backup';
-              const note = 'Speech output switched to a backup voice after the primary provider stopped returning audio. The call is still active.';
-              appendTranscript({ role: 'system', text: note });
+              if (!speechFailoverNoticeRef.current) {
+                speechFailoverNoticeRef.current = true;
+                appendTranscript({ role: 'system', text: 'The speech provider changed during this call. Gemini voice is active and the call remains connected.' });
+              }
               setError('');
               console.warn('[CounselDesk voice TTS]', {
                 event: 'speech-provider-failover',
@@ -1824,10 +1817,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               const reason = typeof message.reason === 'string' ? message.reason : 'provider_error';
               const nextStatus = { provider, state: 'connected', errorCode: null };
               setSttStatus(nextStatus);
-              appendTranscript({
-                role: 'system',
-                text: 'Speech recognition switched to the Gemini backup. The call is still active.',
-              });
+              if (!speechFailoverNoticeRef.current) {
+                speechFailoverNoticeRef.current = true;
+                appendTranscript({ role: 'system', text: 'The speech provider changed during this call. Gemini voice is active and the call remains connected.' });
+              }
               setError('');
               console.warn('[CounselDesk voice STT]', {
                 event: 'speech-recognition-failover',

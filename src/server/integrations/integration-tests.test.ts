@@ -68,41 +68,82 @@ const baseInput: TenantIntegrationTestInput = {
   timeZone: 'America/New_York',
   receptionistConfig: { calcom: { event_type_id: 123 } },
   geminiApiKey: 'gemini-secret',
-  cartesiaApiKey: 'cartesia-secret',
-  cartesiaVoiceId: 'test-voice',
   calcomApiKey: 'calcom-secret',
   includeBookingTest: false,
 };
 
-function fakeCartesiaSttSocketFactory(
-  inspect?: (url: string, options: { headers: Record<string, string>; handshakeTimeout: number }, stats: { audioBytes: number; chunks: number }) => void,
+function syntheticWavBase64(): string {
+  const sampleRate = 24_000;
+  const samples = 2_400;
+  const dataBytes = samples * 2;
+  const wav = Buffer.alloc(44 + dataBytes);
+  wav.write('RIFF', 0);
+  wav.writeUInt32LE(36 + dataBytes, 4);
+  wav.write('WAVE', 8);
+  wav.write('fmt ', 12);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(sampleRate, 24);
+  wav.writeUInt32LE(sampleRate * 2, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write('data', 36);
+  wav.writeUInt32LE(dataBytes, 40);
+  for (let i = 0; i < samples; i += 1) {
+    wav.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 900), 44 + i * 2);
+  }
+  return wav.toString('base64');
+}
+
+function geminiFetchResponse(url: string, init?: RequestInit): Response | null {
+  if (!url.includes('generativelanguage.googleapis.com')) return null;
+  if (url.includes('gemini-3.8-flash-lite-tts:generateContent')) {
+    assert.equal(new Headers(init?.headers).get('x-goog-api-key'), 'gemini-secret');
+    return new Response(JSON.stringify({
+      candidates: [{ content: { parts: [{ inlineData: { mimeType: 'audio/wav', data: syntheticWavBase64() } }] } }],
+    }), { status: 200 });
+  }
+  return new Response(JSON.stringify({
+    candidates: [{ content: { parts: [{ text: 'CounselDesk integration check passed.' }] } }],
+  }), { status: 200 });
+}
+
+function fakeGeminiLiveSttSocketFactory(
+  inspect?: (url: string, options: { handshakeTimeout: number }, stats: { audioBytes: number; chunks: number }) => void,
+  finalTranscript = true,
 ) {
-  return (url: string, options: { headers: Record<string, string>; handshakeTimeout: number }) => {
+  return (url: string, options: { handshakeTimeout: number }) => {
     const listeners = new Map<string, (value?: unknown) => void>();
     const stats = { audioBytes: 0, chunks: 0 };
     const socket: any = {
       readyState: 1,
       on(event: string, listener: (value?: unknown) => void) {
         listeners.set(event, listener);
-        if (event === 'message') {
+        if (event === 'open') {
           inspect?.(url, options, stats);
-          setTimeout(() => listener(Buffer.from(JSON.stringify({ type: 'connected' }))), 0);
+          setTimeout(() => listener(), 0);
         }
         return socket;
       },
       send(value: Buffer | string) {
-        if (Buffer.isBuffer(value)) {
-          stats.audioBytes += value.byteLength;
-          stats.chunks += 1;
-          return;
+        if (typeof value !== 'string') return;
+        const message = JSON.parse(value) as Record<string, any>;
+        if (message.setup) {
+          setTimeout(() => listeners.get('message')?.(Buffer.from(JSON.stringify({ setupComplete: {} }))), 0);
         }
-        if (value.includes('"type":"close"')) {
-          setTimeout(() => {
-            listeners.get('message')?.(Buffer.from(JSON.stringify({
-              type: 'turn.end',
-              transcript: 'CounselDesk integration check.',
-            })));
-          }, 0);
+        const audio = message.realtimeInput?.audio;
+        if (audio?.data) {
+          stats.audioBytes += Buffer.from(audio.data, 'base64').length;
+          stats.chunks += 1;
+        }
+        if (message.realtimeInput?.audioStreamEnd) {
+          const transcriptFrame = finalTranscript
+            ? { inputTranscription: { text: 'CounselDesk integration check.' }, turnComplete: true }
+            : { interimInputTranscription: { text: 'CounselDesk interim only.' }, turnComplete: true };
+          setTimeout(() => listeners.get('message')?.(Buffer.from(JSON.stringify({
+            serverContent: transcriptFrame,
+          }))), 0);
         }
       },
       close() {
@@ -125,23 +166,15 @@ function slotPayload() {
   };
 }
 
-test('safe suite checks Supabase, Gemini, Cartesia and Cal.com without creating a booking', async () => {
+test('safe suite checks Supabase, Gemini reasoning, Gemini TTS and Gemini Live STT without creating a booking', async () => {
   const db = makeDb();
   const requested: string[] = [];
-  const sttProtocol: { value?: { url: string; headers: Record<string, string>; stats: { audioBytes: number; chunks: number } } } = {};
+  const sttProtocol: { value?: { url: string; options: { handshakeTimeout: number }; stats: { audioBytes: number; chunks: number } } } = {};
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = String(input);
     requested.push(url);
-    if (url.includes('generativelanguage.googleapis.com')) {
-      return new Response(JSON.stringify({
-        candidates: [{ content: { parts: [{ text: 'CounselDesk integration check passed.' }] } }],
-      }), { status: 200 });
-    }
-    if (url.includes('api.cartesia.ai/tts/bytes')) {
-      assert.equal(new Headers(init?.headers).get('X-API-Key'), 'cartesia-secret');
-      assert.equal(new Headers(init?.headers).get('Cartesia-Version'), '2026-03-01');
-      return new Response(new Uint8Array([0, 1, 2, 3]), { status: 200 });
-    }
+    const geminiResponse = geminiFetchResponse(url, init);
+    if (geminiResponse) return geminiResponse;
     if (url.includes('/slots?')) {
       return new Response(JSON.stringify(slotPayload()), { status: 200 });
     }
@@ -152,25 +185,42 @@ test('safe suite checks Supabase, Gemini, Cartesia and Cal.com without creating 
     db: db.client,
     fetchImpl,
     now: () => new Date('2026-12-26T12:00:00.000Z'),
-    sttWebSocketFactory: fakeCartesiaSttSocketFactory((url, options, stats) => {
-      sttProtocol.value = { url, headers: options.headers, stats };
+    geminiLiveWebSocketFactory: fakeGeminiLiveSttSocketFactory((url, options, stats) => {
+      sttProtocol.value = { url, options, stats };
     }),
   });
 
   assert.equal(result.ok, true);
   assert.deepEqual(result.results.map((row) => row.status), ['passed', 'passed', 'passed', 'passed', 'passed']);
-  assert.equal(result.results.find((row) => row.id === 'cartesia_stt')?.status, 'passed');
+  assert.equal(result.results.find((row) => row.id === 'gemini_tts')?.status, 'passed');
+  assert.equal(result.results.find((row) => row.id === 'gemini_stt')?.status, 'passed');
   assert.equal(requested.some((url) => url.endsWith('/bookings')), false);
   assert.equal([...db.markers.values()].filter((row) => row.event_type === 'integration_test_run').length, 1);
   assert.ok(sttProtocol.value);
   const capturedSttProtocol = sttProtocol.value as NonNullable<typeof sttProtocol.value>;
-  assert.match(capturedSttProtocol.url, /\/stt\/turns\/websocket\?/);
-  assert.match(capturedSttProtocol.url, /model=ink-2/);
-  assert.match(capturedSttProtocol.url, /sample_rate=16000/);
-  assert.equal(capturedSttProtocol.headers['X-API-Key'], 'cartesia-secret');
-  assert.equal(capturedSttProtocol.headers['Cartesia-Version'], '2026-03-01');
+  assert.match(capturedSttProtocol.url, /google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent/);
+  assert.match(capturedSttProtocol.url, /key=gemini-secret/);
+  assert.equal(capturedSttProtocol.options.handshakeTimeout, 12_000);
   assert.ok(capturedSttProtocol.stats.audioBytes > 0);
   assert.ok(capturedSttProtocol.stats.chunks > 0);
+});
+
+test('Gemini Live STT check does not treat an interim-only transcript as success', async () => {
+  const db = makeDb();
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const response = geminiFetchResponse(String(input), init);
+    if (response) return response;
+    throw new Error('Unexpected request');
+  };
+  const result = await runTenantIntegrationTests(baseInput, {
+    db: db.client,
+    fetchImpl,
+    now: () => new Date('2026-12-26T12:00:00.000Z'),
+    geminiLiveWebSocketFactory: fakeGeminiLiveSttSocketFactory(undefined, false),
+  });
+  assert.equal(result.results.find((row) => row.id === 'gemini_tts')?.status, 'passed');
+  assert.equal(result.results.find((row) => row.id === 'gemini_stt')?.status, 'failed');
+  assert.equal(result.ok, false);
 });
 
 test('booking round-trip records synthetic attendee then cancels Cal.com and marks the firm row cancelled', async () => {
@@ -183,10 +233,8 @@ test('booking round-trip records synthetic attendee then cancels Cal.com and mar
     const method = init?.method ?? 'GET';
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : undefined;
     calls.push({ url, method, body });
-    if (url.includes('generativelanguage.googleapis.com')) {
-      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }), { status: 200 });
-    }
-    if (url.includes('api.cartesia.ai/tts/bytes')) return new Response(new Uint8Array([1, 2]), { status: 200 });
+    const geminiResponse = geminiFetchResponse(url, init);
+    if (geminiResponse) return geminiResponse;
     if (url.includes('/slots?')) return new Response(JSON.stringify(slotPayload()), { status: 200 });
     if (url.endsWith('/bookings') && method === 'POST') {
       return new Response(JSON.stringify({ data: {
@@ -206,7 +254,7 @@ test('booking round-trip records synthetic attendee then cancels Cal.com and mar
     db: db.client,
     fetchImpl,
     now: () => new Date('2026-12-26T12:00:00.000Z'),
-    sttWebSocketFactory: fakeCartesiaSttSocketFactory(),
+    geminiLiveWebSocketFactory: fakeGeminiLiveSttSocketFactory(),
     recordAppointmentImpl: async (value) => { persisted.push(value); },
     updateAppointmentStatusImpl: async (_tenantId, _uid, status) => { statuses.push(status); },
   });
@@ -229,10 +277,10 @@ test('booking round-trip records synthetic attendee then cancels Cal.com and mar
 
 test('Cal.com validation errors expose only safe field paths, never provider messages or submitted values', async () => {
   const db = makeDb();
-  const fetchImpl: typeof fetch = async (input) => {
+  const fetchImpl: typeof fetch = async (input, init) => {
     const url = String(input);
-    if (url.includes('generativelanguage.googleapis.com')) return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }), { status: 200 });
-    if (url.includes('api.cartesia.ai/tts/bytes')) return new Response(new Uint8Array([1]), { status: 200 });
+    const geminiResponse = geminiFetchResponse(url, init);
+    if (geminiResponse) return geminiResponse;
     if (url.includes('/slots?')) return new Response(JSON.stringify({
       message: 'secret provider response plus caller phone +14155550123',
       issues: [{ path: ['attendee', 'phoneNumber'], message: 'private validation payload' }],
@@ -243,7 +291,7 @@ test('Cal.com validation errors expose only safe field paths, never provider mes
     db: db.client,
     fetchImpl,
     now: () => new Date('2026-12-26T12:00:00.000Z'),
-    sttWebSocketFactory: fakeCartesiaSttSocketFactory(),
+    geminiLiveWebSocketFactory: fakeGeminiLiveSttSocketFactory(),
   });
   const cal = result.results.find((row) => row.id === 'calcom');
   assert.equal(cal?.status, 'failed');
@@ -257,7 +305,6 @@ test('missing integrations are marked skipped and do not trigger external reques
   const result = await runTenantIntegrationTests({
     ...baseInput,
     geminiApiKey: '',
-    cartesiaApiKey: '',
     calcomApiKey: '',
   }, {
     db: db.client,
@@ -276,8 +323,8 @@ test('booking validation errors expose only field paths and do not leave a test 
   const db = makeDb();
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = String(input);
-    if (url.includes('generativelanguage.googleapis.com')) return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }), { status: 200 });
-    if (url.includes('api.cartesia.ai/tts/bytes')) return new Response(new Uint8Array([1]), { status: 200 });
+    const geminiResponse = geminiFetchResponse(url, init);
+    if (geminiResponse) return geminiResponse;
     if (url.includes('/slots?')) return new Response(JSON.stringify(slotPayload()), { status: 200 });
     if (url.endsWith('/bookings') && init?.method === 'POST') {
       return new Response(JSON.stringify({
@@ -291,7 +338,7 @@ test('booking validation errors expose only field paths and do not leave a test 
     db: db.client,
     fetchImpl,
     now: () => new Date('2026-12-26T12:00:00.000Z'),
-    sttWebSocketFactory: fakeCartesiaSttSocketFactory(),
+    geminiLiveWebSocketFactory: fakeGeminiLiveSttSocketFactory(),
   });
   const booking = result.results.find((row) => row.id === 'booking');
   assert.equal(booking?.status, 'failed');
@@ -304,8 +351,8 @@ test('ambiguous Cal.com booking timeout requires cleanup by synthetic attendee e
   const db = makeDb();
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = String(input);
-    if (url.includes('generativelanguage.googleapis.com')) return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }), { status: 200 });
-    if (url.includes('api.cartesia.ai/tts/bytes')) return new Response(new Uint8Array([1]), { status: 200 });
+    const geminiResponse = geminiFetchResponse(url, init);
+    if (geminiResponse) return geminiResponse;
     if (url.includes('/slots?')) return new Response(JSON.stringify(slotPayload()), { status: 200 });
     if (url.endsWith('/bookings') && init?.method === 'POST') {
       throw new DOMException('Connection lost after sending booking request', 'AbortError');
@@ -316,7 +363,7 @@ test('ambiguous Cal.com booking timeout requires cleanup by synthetic attendee e
     db: db.client,
     fetchImpl,
     now: () => new Date('2026-12-26T12:00:00.000Z'),
-    sttWebSocketFactory: fakeCartesiaSttSocketFactory(),
+    geminiLiveWebSocketFactory: fakeGeminiLiveSttSocketFactory(),
   });
   const booking = result.results.find((row) => row.id === 'booking');
   assert.equal(booking?.status, 'failed');
@@ -330,8 +377,8 @@ test('failed booking cancellation reports the booking UID for explicit cleanup',
   const db = makeDb();
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = String(input);
-    if (url.includes('generativelanguage.googleapis.com')) return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }), { status: 200 });
-    if (url.includes('api.cartesia.ai/tts/bytes')) return new Response(new Uint8Array([1]), { status: 200 });
+    const geminiResponse = geminiFetchResponse(url, init);
+    if (geminiResponse) return geminiResponse;
     if (url.includes('/slots?')) return new Response(JSON.stringify(slotPayload()), { status: 200 });
     if (url.endsWith('/bookings') && init?.method === 'POST') {
       return new Response(JSON.stringify({ data: { uid: 'synthetic-test-booking-456', status: 'accepted', start: '2026-12-28T14:00:00Z', end: '2026-12-28T14:30:00Z' } }), { status: 201 });
@@ -343,7 +390,7 @@ test('failed booking cancellation reports the booking UID for explicit cleanup',
     db: db.client,
     fetchImpl,
     now: () => new Date('2026-12-26T12:00:00.000Z'),
-    sttWebSocketFactory: fakeCartesiaSttSocketFactory(),
+    geminiLiveWebSocketFactory: fakeGeminiLiveSttSocketFactory(),
   });
   const booking = result.results.find((row) => row.id === 'booking');
   assert.equal(result.ok, false);

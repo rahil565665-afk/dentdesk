@@ -77,35 +77,43 @@ test('unusable live voice processors recover only when no approval is pending', 
   assert.ok(handler.includes('No action was replayed'));
 });
 
-test('Cartesia processor errors with a configured Gemini fallback do not restart the active voice session', () => {
-  const browser = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+test('existing and new receptionist voice sessions use direct Gemini STT and TTS', () => {
   const server = readFileSync(new URL('../../agent/main.py', import.meta.url), 'utf8');
-  const handler = browser.split("if (message.type === 'repair.runtime.diagnostic')")[1]?.split(
-    "if (message.type === 'repair.stt.status')",
-  )[0] ?? '';
-  assert.match(server, /recoverableByFallback": recoverable_by_fallback/);
-  assert.match(server, /stt_fallback_available=\(/);
-  assert.match(server, /tts_fallback_available=\(/);
-  assert.match(handler, /message\.recoverableByFallback === true/);
-  assert.match(handler, /message\.provider === 'cartesia'/);
-  assert.match(handler, /if \(recoverableByFallback\) \{[\s\S]*?setError\(''\);[\s\S]*?else if \(processorUsable === false\)/);
-  assert.match(handler, /primary-provider-error-handled-by-gemini-fallback/);
+  const api = readFileSync(new URL('../server/routes/api.ts', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8');
+  assert.match(server, /stt = create_gemini_stt_service\(\)/);
+  assert.match(server, /tts = create_gemini_tts_service\(\)/);
+  assert.doesNotMatch(server, /CartesiaSTTFailoverStrategy|GeminiFallbackTurnFrameAdapter|ServiceSwitcher/);
+  assert.match(api, /receptionist\.voice_output_mode !== 'native'/);
+  assert.match(api, /receptionist_config: \{ \.\.\.receptionist, voice_output_mode: 'native' \}/);
+  assert.match(api, /const voiceOutputMode = 'native'/);
+  assert.match(api, /voice_output_mode: 'native'/);
+  assert.match(app, /Gemini is the primary and only speech provider/);
+  assert.doesNotMatch(app, /Cartesia mode uses Cartesia Ink/);
 });
 
-test('Gemini TTS quota errors preserve the live voice session instead of entering transport recovery', () => {
-  const browser = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+test('Gemini caller turns keep VAD start and use only final transcripts as fallback', () => {
   const server = readFileSync(new URL('../../agent/main.py', import.meta.url), 'utf8');
-  const handler = browser.split("if (message.type === 'repair.runtime.diagnostic')")[1]?.split(
+  assert.match(server, /VADUserTurnStartStrategy\(\)/);
+  assert.match(server, /TranscriptionUserTurnStartStrategy\(use_interim=False\)/);
+  assert.match(server, /UserTurnStrategies\(start=\[[\s\S]*?VADUserTurnStartStrategy\(\),[\s\S]*?TranscriptionUserTurnStartStrategy\(use_interim=False\)/);
+  assert.doesNotMatch(server, /ExternalUserTurnStrategies/);
+});
+
+test('STT and TTS service failures preserve the browser session and emit one shared fallback notice', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  const handler = source.split("if (message.type === 'repair.runtime.diagnostic')")[1]?.split(
     "if (message.type === 'repair.stt.status')",
   )[0] ?? '';
-  assert.match(server, /should_recover_gemini_llm_error\(processor, llm, fatal\)/);
-  assert.match(server, /processor_kind == "tts"[\s\S]*?speech_output_unavailable/);
-  assert.match(server, /processor is tts_switcher/);
-  assert.match(handler, /message\.speechOutputUnavailable === true/);
-  const speechBranch = handler.indexOf('} else if (speechOutputUnavailable) {');
+  assert.match(source, /const speechFailoverNoticeRef = useRef\(false\)/);
+  assert.match(source, /if \(!speechFailoverNoticeRef\.current\)/);
+  assert.match(source, /speechInputUnavailable\s*\|\|\s*speechOutputUnavailable/);
+  const speechBranch = handler.indexOf('if (speechInputUnavailable || speechOutputUnavailable) {');
   const disconnectBranch = handler.indexOf('} else if (processorUsable === false) {');
   assert.ok(speechBranch >= 0 && disconnectBranch > speechBranch);
-  assert.match(handler, /speech-output-unavailable-session-preserved/);
+  assert.match(handler, /Gemini speech recognition is temporarily unavailable/);
+  assert.match(handler, /Gemini speech output is temporarily unavailable/);
+  assert.doesNotMatch(handler, /primary-provider-error-handled-by-gemini-fallback/);
 });
 
 test('non-fatal speech-provider errors are audited without flashing a blocking banner', () => {
@@ -115,7 +123,7 @@ test('non-fatal speech-provider errors are audited without flashing a blocking b
   const blockingBanner = source.indexOf('setError(failure.message)', onErrorStart);
   assert.ok(fallbackGuard >= 0);
   assert.ok(blockingBanner > fallbackGuard, 'non-fatal speech errors must return before showing the blocking error banner');
-  assert.match(source, /nonfatal-speech-provider-error-delegated-to-fallback/);
+  assert.match(source, /nonfatal-gemini-speech-error-session-preserved/);
 });
 
 test('keeps the upstream Pipecat interruption-audio fix pinned', () => {
@@ -306,13 +314,20 @@ test('interrupted assistant questions are explicitly requested on resume and nev
 
 
 
-test('server speech-provider failover is surfaced without ending or restarting the active call', () => {
+test('legacy STT and TTS notices share one stable Gemini recovery prompt', () => {
   const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
-  const handler = source.split("if (message.type === 'repair.tts.failover')")[1]?.split(
-    "if (message.type === 'repair.audio.ingress.stalled')",
+  assert.match(source, /const speechFailoverNoticeRef = useRef\(false\)/);
+  assert.match(source, /if \(!speechFailoverNoticeRef\.current\)/);
+  const tts = source.split("if (message.type === 'repair.tts.failover')")[1]?.split(
+    "if (message.type === 'repair.stt.status')",
   )[0] ?? '';
-  assert.match(handler, /speech-provider-failover/);
-  assert.match(handler, /appendTranscript\(\{ role: 'system'/);
-  assert.match(handler, /The call is still active/);
-  assert.doesNotMatch(handler, /client\.disconnect|reconnectRequestedRef/);
+  const stt = source.split("if (message.type === 'repair.stt.failover')")[1]?.split(
+    "if (message.type === 'repair.stt.status')",
+  )[0] ?? '';
+  assert.match(tts, /speechFailoverNoticeRef\.current = true/);
+  assert.match(stt, /speechFailoverNoticeRef\.current = true/);
+  assert.match(tts, /speech provider changed during this call\. Gemini voice is active and the call remains connected/);
+  assert.match(stt, /speech provider changed during this call\. Gemini voice is active and the call remains connected/);
+  assert.doesNotMatch(tts, /client\.disconnect|reconnectRequestedRef/);
+  assert.doesNotMatch(stt, /client\.disconnect|reconnectRequestedRef/);
 });

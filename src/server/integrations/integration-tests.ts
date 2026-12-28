@@ -7,7 +7,7 @@ type JsonRecord = Record<string, unknown>;
 type TestStatus = 'passed' | 'failed' | 'skipped';
 
 export interface IntegrationTestResult {
-  id: 'supabase' | 'gemini' | 'cartesia' | 'cartesia_stt' | 'calcom' | 'booking';
+  id: 'supabase' | 'gemini' | 'gemini_tts' | 'gemini_stt' | 'calcom' | 'booking';
   label: string;
   status: TestStatus;
   message: string;
@@ -21,8 +21,6 @@ export interface TenantIntegrationTestInput {
   timeZone: string;
   receptionistConfig: JsonRecord;
   geminiApiKey?: string;
-  cartesiaApiKey?: string;
-  cartesiaVoiceId?: string;
   calcomApiKey?: string;
   includeBookingTest: boolean;
 }
@@ -42,7 +40,7 @@ interface IntegrationTestDependencies {
   now?: () => Date;
   recordAppointmentImpl?: typeof recordAppointment;
   updateAppointmentStatusImpl?: typeof updateAppointmentStatus;
-  sttWebSocketFactory?: CartesiaSttWebSocketFactory;
+  geminiLiveWebSocketFactory?: GeminiLiveSttWebSocketFactory;
 }
 
 interface CalcomSlot {
@@ -50,22 +48,22 @@ interface CalcomSlot {
   end: string;
 }
 
-interface CartesiaSttSocket {
+interface GeminiLiveSttSocket {
   readyState: number;
   send(data: Buffer | string): void;
   close(): void;
+  on(event: 'open', listener: () => void): this;
   on(event: 'message', listener: (data: unknown) => void): this;
   on(event: 'error' | 'close', listener: (data?: unknown) => void): this;
 }
 
-type CartesiaSttWebSocketFactory = (
+type GeminiLiveSttWebSocketFactory = (
   url: string,
-  options: { headers: Record<string, string>; handshakeTimeout: number },
-) => CartesiaSttSocket;
+  options: { handshakeTimeout: number },
+) => GeminiLiveSttSocket;
 
 const CALCOM_BASE_URL = 'https://api.cal.com/v2';
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
-const CARTESIA_TTS_URL = 'https://api.cartesia.ai/tts/bytes';
 const SAFE_CALCOM_FIELD_NAMES = new Set([
   'attendee', 'name', 'email', 'phoneNumber', 'timeZone', 'start',
   'eventTypeId', 'eventTypeSlug', 'username', 'teamSlug',
@@ -284,201 +282,227 @@ async function runGeminiCheck(
   }
 }
 
-async function runCartesiaCheck(
+function wavToPcm16k(wav: Uint8Array): Uint8Array {
+  const bytes = Buffer.from(wav);
+  let sampleRate = 24_000;
+  let channels = 1;
+  let bitsPerSample = 16;
+  let dataOffset = 0;
+  let dataLength = bytes.length;
+  if (bytes.length >= 44 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WAVE') {
+    let offset = 12;
+    while (offset + 8 <= bytes.length) {
+      const chunkId = bytes.toString('ascii', offset, offset + 4);
+      const chunkSize = bytes.readUInt32LE(offset + 4);
+      const chunkData = offset + 8;
+      if (chunkData + chunkSize > bytes.length) break;
+      if (chunkId === 'fmt ' && chunkSize >= 16) {
+        channels = bytes.readUInt16LE(chunkData + 2);
+        sampleRate = bytes.readUInt32LE(chunkData + 4);
+        bitsPerSample = bytes.readUInt16LE(chunkData + 14);
+      } else if (chunkId === 'data') {
+        dataOffset = chunkData;
+        dataLength = chunkSize;
+        break;
+      }
+      offset = chunkData + chunkSize + (chunkSize % 2);
+    }
+  }
+  if (channels !== 1 || bitsPerSample !== 16 || sampleRate < 8_000 || dataLength < 2) {
+    throw new Error('unsupported_audio_format');
+  }
+  const sourceSamples = Math.floor(dataLength / 2);
+  const targetSamples = Math.floor(sourceSamples * 16_000 / sampleRate);
+  const output = Buffer.alloc(targetSamples * 2);
+  for (let index = 0; index < targetSamples; index += 1) {
+    const position = index * sampleRate / 16_000;
+    const left = Math.min(sourceSamples - 1, Math.floor(position));
+    const right = Math.min(sourceSamples - 1, left + 1);
+    const fraction = position - left;
+    const leftValue = bytes.readInt16LE(dataOffset + left * 2);
+    const rightValue = bytes.readInt16LE(dataOffset + right * 2);
+    const value = Math.max(-32768, Math.min(32767, Math.round(leftValue + (rightValue - leftValue) * fraction)));
+    output.writeInt16LE(value, index * 2);
+  }
+  return new Uint8Array(output);
+}
+
+async function runGeminiTtsCheck(
   apiKey: string,
-  voiceId: string,
   fetchImpl: typeof fetch,
 ): Promise<{ result: IntegrationTestResult; audio?: Uint8Array }> {
   const started = performance.now();
-  if (!voiceId) {
-    return {
-      result: asTestResult('cartesia', 'Cartesia speech output', 'skipped',
-        'A Cartesia voice ID is not configured for this firm.', elapsed(started)),
-    };
+  if (!apiKey) {
+    return { result: asTestResult('gemini_tts', 'Gemini speech output', 'skipped',
+      'No Gemini API key is configured for this firm.', elapsed(started)) };
   }
+  const model = safeString(process.env.GEMINI_TTS_MODEL) || 'gemini-3.8-flash-lite-tts';
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 20_000);
-    let response: Response;
-    try {
-      response = await fetchImpl(CARTESIA_TTS_URL, {
+    const { response, payload } = await requestJson(
+      fetchImpl,
+      GEMINI_BASE_URL + '/' + encodeURIComponent(model) + ':generateContent',
+      {
         method: 'POST',
-        headers: {
-          'X-API-Key': apiKey,
-          'Cartesia-Version': '2026-03-01',
-          'Content-Type': 'application/json',
-        },
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify({
-          model_id: 'sonic-3.6',
-          transcript: 'CounselDesk integration check.',
-          language: 'en',
-          voice: { mode: 'id', id: voiceId },
-          output_format: { container: 'raw', encoding: 'pcm_s16le', sample_rate: 16000 },
+          contents: [{ role: 'user', parts: [{ text: 'CounselDesk integration check. Please say this sentence exactly.' }] }],
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              languageCode: 'en-US',
+              voiceConfig: { prebuiltVoiceConfig: { voiceName: safeString(process.env.GEMINI_TTS_VOICE) || 'Kore' } },
+            },
+          },
         }),
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timeout);
-    }
+      },
+      20_000,
+    );
     if (!response.ok) {
-      return {
-        result: asTestResult('cartesia', 'Cartesia speech output', 'failed',
-          `Cartesia returned HTTP ${response.status}. Check the saved API key and voice ID.`,
-          elapsed(started), { httpStatus: response.status }),
-      };
+      return { result: asTestResult('gemini_tts', 'Gemini speech output', 'failed',
+        'Gemini speech output returned HTTP ' + response.status + '. Check the firm key and TTS model access.',
+        elapsed(started), { httpStatus: response.status }) };
     }
-    const audio = new Uint8Array(await response.arrayBuffer());
-    if (!audio.byteLength) {
-      return {
-        result: asTestResult('cartesia', 'Cartesia speech output', 'failed',
-          'Cartesia accepted the request but returned an empty audio stream.', elapsed(started)),
-      };
+    const candidates = Array.isArray(payload.candidates) ? payload.candidates : [];
+    const parts = Array.isArray(record(record(candidates[0]).content).parts)
+      ? record(record(candidates[0]).content).parts as unknown[]
+      : [];
+    const audioPart = parts.map((part) => record(record(part).inlineData)).find((part) => typeof part.data === 'string' && part.data.length > 0);
+    if (!audioPart || typeof audioPart.data !== 'string') {
+      return { result: asTestResult('gemini_tts', 'Gemini speech output', 'failed',
+        'Gemini accepted the speech request but returned no audio data.', elapsed(started)) };
     }
+    const audio = wavToPcm16k(Buffer.from(audioPart.data, 'base64'));
     return {
-      result: asTestResult('cartesia', 'Cartesia speech output', 'passed',
-        'Cartesia generated a short synthetic PCM audio stream; the audio was kept only in memory for the STT check.',
-        elapsed(started), { audioBytes: audio.byteLength }),
+      result: asTestResult('gemini_tts', 'Gemini speech output', 'passed',
+        'Gemini generated synthetic speech audio with the configured TTS model.',
+        elapsed(started), { audioBytes: audio.byteLength, sampleRate: 16_000, model }),
       audio,
     };
   } catch (error) {
-    return {
-      result: asTestResult('cartesia', 'Cartesia speech output', 'failed',
-        error instanceof Error && error.name === 'AbortError'
-          ? 'Cartesia did not respond within 20 seconds.'
-          : 'Cartesia could not be reached from the voice application.',
-        elapsed(started)),
-    };
+    const unsupportedFormat = error instanceof Error && error.message === 'unsupported_audio_format';
+    return { result: asTestResult('gemini_tts', 'Gemini speech output', 'failed',
+      error instanceof Error && error.name === 'AbortError'
+        ? 'Gemini speech output did not respond within 20 seconds.'
+        : unsupportedFormat
+          ? 'Gemini speech output returned an unsupported audio format.'
+          : 'Gemini speech output could not be reached from the voice application.',
+      elapsed(started)) };
   }
 }
 
-async function runCartesiaSttCheck(
+async function runGeminiSttCheck(
   apiKey: string,
   audio: Uint8Array | undefined,
-  webSocketFactory?: CartesiaSttWebSocketFactory,
+  webSocketFactory?: GeminiLiveSttWebSocketFactory,
 ): Promise<IntegrationTestResult> {
   const started = performance.now();
   if (!audio?.byteLength) {
-    return asTestResult('cartesia_stt', 'Cartesia Ink-2 speech recognition', 'skipped',
-      'The TTS check did not produce synthetic audio, so STT was not exercised.', elapsed(started));
+    return asTestResult('gemini_stt', 'Gemini speech recognition', 'skipped',
+      'Gemini TTS did not produce a test audio sample, so STT was not exercised.', elapsed(started));
   }
-
-  const params = new URLSearchParams({
-    model: 'ink-2',
-    encoding: 'pcm_s16le',
-    sample_rate: '16000',
-    turn_end_timeout_ms: '2800',
-  });
-  const url = `wss://api.cartesia.ai/stt/turns/websocket?${params.toString()}`;
+  const model = safeString(process.env.GEMINI_STT_MODEL) || 'gemini-transcribe-live-1';
+  const url = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=' + encodeURIComponent(apiKey);
   const createSocket = webSocketFactory ?? ((target, options) =>
-    new WebSocket(target, options) as unknown as CartesiaSttSocket);
-
+    new WebSocket(target, options) as unknown as GeminiLiveSttSocket);
   return await new Promise<IntegrationTestResult>((resolve) => {
-    let socket: CartesiaSttSocket | null = null;
+    let socket: GeminiLiveSttSocket | null = null;
     let finished = false;
     let connected = false;
-    let sending = false;
     let offset = 0;
-    let silenceChunks = 35; // Match the receptionist's 2.8-second Ink-2 turn-end timeout.
-    const chunkBytes = 2_560; // 80 ms of 16 kHz, 16-bit mono PCM.
-    const timeout = setTimeout(() => finish(
-      'failed',
-      'Cartesia Ink-2 did not complete the STT test within 20 seconds.',
-    ), 20_000);
-
-    const finish = (
-      status: TestStatus,
-      message: string,
-      details?: Record<string, string | number | boolean>,
-    ) => {
+    let finalTranscript = '';
+    let silenceChunksRemaining = 15;
+    let pumpTimer: ReturnType<typeof setTimeout> | null = null;
+    const chunkBytes = 2_560;
+    const timeout = setTimeout(() => finish('failed',
+      'Gemini Live did not return a final transcript within 20 seconds.'), 20_000);
+    const finish = (status: TestStatus, message: string, details?: Record<string, string | number | boolean>) => {
       if (finished) return;
       finished = true;
       clearTimeout(timeout);
-      try { socket?.close(); } catch { /* The socket may already be closed. */ }
-      resolve(asTestResult('cartesia_stt', 'Cartesia Ink-2 speech recognition', status, message,
-        elapsed(started), details));
+      if (pumpTimer) clearTimeout(pumpTimer);
+      try { socket?.close(); } catch { /* Socket may already be closed. */ }
+      resolve(asTestResult('gemini_stt', 'Gemini speech recognition', status, message, elapsed(started), details));
     };
-
-    const pumpAudio = () => {
-      if (finished || !connected || sending) return;
-      if (!socket) {
-        finish('failed', 'Cartesia Ink-2 STT WebSocket was not initialized.');
-        return;
-      }
-      sending = true;
+    const pump = () => {
+      if (finished || !connected || !socket) return;
       try {
         if (offset < audio.length) {
           const end = Math.min(audio.length, offset + chunkBytes);
           const chunk = Buffer.from(audio.subarray(offset, end));
-          // Keep PCM frames aligned to 16-bit samples.
-          socket.send(chunk.length % 2 === 0 ? chunk : chunk.subarray(0, chunk.length - 1));
+          socket.send(JSON.stringify({ realtimeInput: { audio: {
+            mimeType: 'audio/pcm;rate=16000',
+            data: chunk.toString('base64'),
+          } } }));
           offset = end;
-          sending = false;
-          setTimeout(pumpAudio, 80);
+          pumpTimer = setTimeout(pump, 80);
           return;
         }
-        if (silenceChunks > 0) {
-          socket.send(Buffer.alloc(chunkBytes));
-          silenceChunks -= 1;
-          sending = false;
-          setTimeout(pumpAudio, 80);
+        // Mirror the live browser's 80 ms PCM cadence during the silence tail.
+        // One oversized silence frame can be rejected or endpointed differently
+        // from real microphone audio, making this diagnostic misleading.
+        if (silenceChunksRemaining > 0) {
+          socket.send(JSON.stringify({ realtimeInput: { audio: {
+            mimeType: 'audio/pcm;rate=16000',
+            data: Buffer.alloc(chunkBytes).toString('base64'),
+          } } }));
+          silenceChunksRemaining -= 1;
+          pumpTimer = setTimeout(pump, 80);
           return;
         }
-        socket.send(JSON.stringify({ type: 'close' }));
-        sending = false;
+        socket.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
+        pumpTimer = setTimeout(() => {
+          finish('failed', 'Gemini Live accepted audio but did not return a final speech transcript.');
+        }, 4_000);
       } catch {
-        finish('failed', 'Cartesia STT could not accept the synthetic audio stream.');
+        finish('failed', 'Gemini Live could not accept the synthetic audio stream.');
       }
     };
-
     try {
-      socket = createSocket(url, {
-        headers: {
-          'X-API-Key': apiKey,
-          'Cartesia-Version': '2026-03-01',
-        },
-        handshakeTimeout: 12_000,
+      socket = createSocket(url, { handshakeTimeout: 12_000 });
+      socket.on('open', () => {
+        if (!socket || finished) return;
+        socket.send(JSON.stringify({ setup: {
+          model: 'models/' + model,
+          generationConfig: { responseModalities: ['TEXT'] },
+          inputAudioTranscription: {
+            languageHints: { languageCodes: ['en-US'] },
+            mode: 'VERBATIM',
+          },
+        } }));
       });
       socket.on('message', (raw) => {
         if (finished) return;
         let message: JsonRecord;
         try {
-          const text = typeof raw === 'string'
-            ? raw
-            : Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw ?? '');
-          message = record(JSON.parse(text));
+          const rawText = typeof raw === 'string' ? raw : Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw ?? '');
+          message = record(JSON.parse(rawText));
         } catch {
           return;
         }
-        const type = safeString(message.type);
-        if (type === 'connected') {
+        if (message.setupComplete) {
           connected = true;
-          pumpAudio();
+          pump();
           return;
         }
-        if (type === 'error') {
-          const rawCode = safeString(message.error_code);
-          const code = /^[a-z0-9_]{1,64}$/i.test(rawCode) ? rawCode : 'provider_error';
-          finish('failed', `Cartesia Ink-2 STT returned provider error ${code}.`);
+        const content = record(message.serverContent);
+        const finalText = safeString(record(content.inputTranscription).text);
+        if (finalText) {
+          finalTranscript = (finalTranscript + ' ' + finalText).trim();
+          finish('passed', 'Gemini Live received audio and returned a final speech transcript.',
+            { transcriptChars: finalTranscript.length, model });
           return;
         }
-        if (type === 'turn.end') {
-          const transcript = safeString(message.transcript);
-          if (!transcript) {
-            finish('failed', 'Cartesia Ink-2 accepted the audio but returned an empty final transcript.');
-            return;
-          }
-          finish('passed', 'Cartesia Ink-2 connected and transcribed the synthetic speech.', {
-            transcriptChars: transcript.length,
-            model: 'ink-2',
-          });
-        }
+        if (message.error) finish('failed',
+          "Gemini Live rejected the speech-recognition request. Check the firm's saved key and model access.");
       });
-      socket.on('error', () => finish('failed', 'Cartesia Ink-2 STT WebSocket connection failed.'));
+      socket.on('error', () => finish('failed', 'Gemini Live speech recognition WebSocket connection failed.'));
       socket.on('close', () => {
-        if (!finished) finish('failed', 'Cartesia Ink-2 closed the STT connection before returning a final transcript.');
+        if (!finished) finish('failed', finalTranscript
+          ? 'Gemini Live closed before completing the final transcript.'
+          : 'Gemini Live closed before returning a speech transcript.');
       });
     } catch {
-      finish('failed', 'Cartesia Ink-2 STT WebSocket could not be opened.');
+      finish('failed', 'Gemini Live speech recognition WebSocket could not be opened.');
     }
   });
 }
@@ -754,20 +778,13 @@ export async function runTenantIntegrationTests(
       'No Gemini API key is configured for this firm.', 0));
   }
 
-  if (input.cartesiaApiKey) {
-    const tts = await runCartesiaCheck(input.cartesiaApiKey, input.cartesiaVoiceId ?? '', fetchImpl);
-    results.push(tts.result);
-    results.push(await runCartesiaSttCheck(
-      input.cartesiaApiKey,
-      tts.audio,
-      dependencies.sttWebSocketFactory,
-    ));
-  } else {
-    results.push(asTestResult('cartesia', 'Cartesia speech output', 'skipped',
-      'No Cartesia API key is configured for this firm.', 0));
-    results.push(asTestResult('cartesia_stt', 'Cartesia Ink-2 speech recognition', 'skipped',
-      'No Cartesia API key is configured for this firm.', 0));
-  }
+  const tts = await runGeminiTtsCheck(input.geminiApiKey ?? '', fetchImpl);
+  results.push(tts.result);
+  results.push(await runGeminiSttCheck(
+    input.geminiApiKey ?? '',
+    tts.audio,
+    dependencies.geminiLiveWebSocketFactory,
+  ));
 
   let selectedSlot: CalcomSlot | undefined;
   let selector: Record<string, string | number> | null = null;

@@ -27,31 +27,29 @@ from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.frames.frames import (
     ErrorFrame,
     InputAudioRawFrame,
-    InterimTranscriptionFrame,
     LLMContextFrame,
     LLMTextFrame,
     LLMMessagesAppendFrame,
     LLMRunFrame,
-    ProposedUserStartedSpeakingFrame,
-    ProposedUserStoppedSpeakingFrame,
-    TranscriptionFrame,
     TTSSpeakFrame,
 )
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.pipeline.pipeline import Pipeline
-from pipecat.pipeline.service_switcher import ServiceSwitcher, ServiceSwitcherStrategyFailover
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair, LLMUserAggregatorParams
 from pipecat.serializers.protobuf import ProtobufFrameSerializer
-from pipecat.services.cartesia.turns.stt import CartesiaTurnsSTTService
 from pipecat.services.google.gemini_live.stt import GeminiSTTService
 from pipecat.services.google.llm import GoogleLLMService
 from pipecat.services.google.tts import GeminiTTSService
 from pipecat.services.llm_service import FunctionCallParams
 from pipecat.transcriptions.language import Language
-from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
+from pipecat.turns.user_turn_strategies import (
+    TranscriptionUserTurnStartStrategy,
+    UserTurnStrategies,
+    VADUserTurnStartStrategy,
+)
 from pipecat.transports.websocket.fastapi import (
     FastAPIWebsocketParams,
     FastAPIWebsocketTransport,
@@ -68,7 +66,6 @@ if __package__:
         VoiceDiagnosticJournal,
         classify_voice_provider_error,
         classify_voice_processor_kind,
-        is_cartesia_error_recoverable_by_fallback,
         should_recover_gemini_llm_error,
     )
     from .supabase_config import (
@@ -93,7 +90,6 @@ else:
         VoiceDiagnosticJournal,
         classify_voice_provider_error,
         classify_voice_processor_kind,
-        is_cartesia_error_recoverable_by_fallback,
         should_recover_gemini_llm_error,
     )
     from supabase_config import (
@@ -113,29 +109,10 @@ DEFAULT_GEMINI_TEXT_MODEL = "gemini-3.5-flash-lite"
 VOICE_LLM_MAX_TOKENS = 512
 VOICE_LLM_RETRY_TIMEOUT_SECONDS = 5.0
 
-# Cartesia's WebSocket may reconnect after accepting a request without returning
-# any audio. Close a silent context promptly so Pipecat can fail over instead of
-# leaving the caller waiting indefinitely.
-CARTESIA_TTS_STOP_FRAME_TIMEOUT_SECONDS = 3.0
-CARTESIA_TTS_MAX_CONSECUTIVE_ZERO_AUDIO_CONTEXTS = 1
-
-
-def _cartesia_tts_recovery_kwargs() -> dict[str, Any]:
-    """Make a silent Cartesia synthesis context complete and fail over once."""
-    return {
-        "push_stop_frames": True,
-        "stop_frame_timeout_s": CARTESIA_TTS_STOP_FRAME_TIMEOUT_SECONDS,
-        "max_consecutive_zero_audio_contexts": CARTESIA_TTS_MAX_CONSECUTIVE_ZERO_AUDIO_CONTEXTS,
-    }
-
-
 # Fail a stalled streamed reply quickly; the session-level handler then performs
 # one guarded retry or speaks a deterministic fallback instead of leaving dead air.
 VOICE_LLM_STREAM_IDLE_TIMEOUT_SECONDS = 8.0
 VOICE_USER_TURN_STOP_TIMEOUT_SECONDS = 5.0
-CARTESIA_WATCHDOG_MIN_TIMEOUT_SECONDS = 3.5
-CARTESIA_TURN_END_TIMEOUT_MS = 2800
-CARTESIA_ENABLE_EAGER_END_OF_TURN = False
 # Keep only a tiny conversational cadence; longer fixed pauses compound model and
 # provider latency on every caller turn.
 HUMAN_RESPONSE_PAUSE_SECONDS = 0.15
@@ -149,57 +126,6 @@ class HumanResponsePacingProcessor(FrameProcessor):
         await super().process_frame(frame, direction)
         if isinstance(frame, LLMRunFrame) and direction == FrameDirection.DOWNSTREAM:
             await asyncio.sleep(HUMAN_RESPONSE_PAUSE_SECONDS)
-        await self.push_frame(frame, direction)
-
-
-class CartesiaSTTFailoverStrategy(ServiceSwitcherStrategyFailover):
-    """Retire Cartesia after its first STT error and fail over one-way to Gemini."""
-
-    async def handle_error(self, error: ErrorFrame) -> FrameProcessor | None:
-        failed_service = error.processor or self.active_service
-        primary_service = self.services[0]
-        if failed_service is primary_service and self.active_service is primary_service:
-            # Cartesia's reconnect loop reports rate-limit/network errors as
-            # non-fatal while leaving the processor marked usable. That keeps
-            # ServiceSwitcherStrategyFailover from switching unless we retire it.
-            if primary_service.is_usable:
-                await primary_service.set_usable(False)
-        return await super().handle_error(error)
-
-
-class GeminiFallbackTurnFrameAdapter(FrameProcessor):
-    """Translate Gemini final/interim transcripts into Cartesia-style turn boundaries."""
-
-    def __init__(self, is_active: Any):
-        super().__init__()
-        self._is_active = is_active
-        self._turn_open = False
-
-    async def process_frame(self, frame: Any, direction: FrameDirection):
-        await super().process_frame(frame, direction)
-        if direction != FrameDirection.DOWNSTREAM or not self._is_active():
-            if isinstance(frame, ProposedUserStoppedSpeakingFrame):
-                self._turn_open = False
-            await self.push_frame(frame, direction)
-            return
-
-        if isinstance(frame, InterimTranscriptionFrame):
-            if not self._turn_open:
-                await self.push_frame(ProposedUserStartedSpeakingFrame(), direction)
-                self._turn_open = True
-            await self.push_frame(frame, direction)
-            return
-
-        if isinstance(frame, TranscriptionFrame):
-            if not self._turn_open:
-                await self.push_frame(ProposedUserStartedSpeakingFrame(), direction)
-                self._turn_open = True
-            await self.push_frame(frame, direction)
-            if frame.finalized:
-                await self.push_frame(ProposedUserStoppedSpeakingFrame(), direction)
-                self._turn_open = False
-            return
-
         await self.push_frame(frame, direction)
 
 
@@ -375,13 +301,22 @@ def _restore_voice_context(context: LLMContext, raw_messages: Any) -> int:
 
 
 def _voice_user_aggregator_params(mode: str = "native", *, text_only: bool = False) -> LLMUserAggregatorParams:
-    """Use provider turn frames only when the selected speech recognizer is active.
+    """Start caller turns from VAD, with final transcript as the speech fallback.
 
-    Cartesia Ink emits external caller turn boundaries in audio mode. Text-only
-    sessions have no STT service and inject an explicit user-context frame,
-    so they must not configure a strategy that waits for missing speech events.
+    Pipecat's default transcription start strategy reacts to interim results.
+    When that interim interrupts the pipeline it can flush the final transcript
+    queued behind it, leaving the LLM with an empty caller turn. Keep VAD as the
+    immediate primary start strategy and use only committed transcripts as the
+    fallback when VAD misses quiet speech.
     """
-    strategies = ExternalUserTurnStrategies() if mode == "cartesia" and not text_only else None
+    strategies = (
+        UserTurnStrategies(start=[
+            VADUserTurnStartStrategy(),
+            TranscriptionUserTurnStartStrategy(use_interim=False),
+        ])
+        if not text_only
+        else None
+    )
     return LLMUserAggregatorParams(
         user_turn_strategies=strategies,
         user_turn_stop_timeout=VOICE_USER_TURN_STOP_TIMEOUT_SECONDS,
@@ -555,15 +490,17 @@ def _voice_claims_from_token(token: str | None, tenant_id: str) -> tuple[str, st
         return None
     if claims.get("tenantId") != tenant_id or claims.get("purpose") != "voice":
         return None
-    mode = claims.get("voiceOutputMode", "native")
+    requested_mode = claims.get("voiceOutputMode", "native")
     tenant_connection = claims.get("tenantConnection")
-    if mode not in {"native", "cartesia"} or not isinstance(tenant_connection, str):
+    if requested_mode not in {"native", "cartesia"} or not isinstance(tenant_connection, str):
         return None
     if not re.fullmatch(r"v[12]\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", tenant_connection):
         return None
     if len(tenant_connection) > 3600:
         return None
-    return mode, tenant_connection
+    # Existing browser tokens can briefly outlive the profile migration. Never
+    # allow an older Cartesia claim to activate the retired speech pipeline.
+    return "native", tenant_connection
 
 
 def _valid_origin(websocket: WebSocket) -> bool:
@@ -1009,7 +946,7 @@ async def _run_session(
     """Run one tenant-scoped Pipecat pipeline with preloaded firm configuration."""
     session_started_at = asyncio.get_running_loop().time()
     session_id = secrets.token_hex(8)
-    session_diagnostics = {"heartbeats": 0, "resume_messages": 0, "disconnects": 0, "text_only": text_only, "smoke_step": 0, "client_ready": False, "microphone_track_started_at": None, "audio_ingress_stall_events": 0, "tts_unavailable_notice_sent": False}
+    session_diagnostics = {"heartbeats": 0, "resume_messages": 0, "disconnects": 0, "text_only": text_only, "smoke_step": 0, "client_ready": False, "microphone_track_started_at": None, "audio_ingress_stall_events": 0, "stt_unavailable_notice_sent": False, "tts_unavailable_notice_sent": False, "empty_turn_prompt_sent": False}
     llm_recovery_state = {
         "turn": 0,
         "retry_count": 0,
@@ -1050,19 +987,14 @@ async def _run_session(
     if not isinstance(credentials, dict):
         credentials = {}
     gemini_key = str(credentials.get("gemini_api_key") or os.getenv("GEMINI_API_KEY", "")).strip()
-    cartesia_key = str(credentials.get("cartesia_api_key") or os.getenv("CARTESIA_API_KEY", "")).strip()
     calcom_key = str(credentials.get("calcom_api_key") or os.getenv("CALCOM_API_KEY", "")).strip()
     if not gemini_key:
         await websocket.close(code=1011, reason="Voice service is not configured; add a Gemini API key in firm integrations")
         return False
 
-    if mode not in {"native", "cartesia"}:
+    if mode != "native":
         await websocket.close(code=1011, reason="Unsupported speech provider")
         return False
-    if mode == "cartesia" and (not cartesia_key or not clinic.get("cartesia_voice_id")):
-        await websocket.close(code=1011, reason="Cartesia speech requires an API key and a configured voice ID")
-        return False
-
     gate = ApprovalGate()
     try:
         cal: CalComClient | None = CalComClient.from_environment(
@@ -1740,8 +1672,7 @@ RECOVERED SESSION SAFETY (highest priority):
 """
 
     def create_gemini_stt_service() -> GeminiSTTService:
-        # The same Gemini transcription configuration serves native mode and
-        # the warm standby for Cartesia mode.
+        # Gemini is the single speech recognizer for every receptionist.
         return GeminiSTTService(
             api_key=gemini_key,
             settings=GeminiSTTService.Settings(
@@ -1756,55 +1687,12 @@ RECOVERED SESSION SAFETY (highest priority):
             ),
         )
 
-    stt_switcher: ServiceSwitcher | None = None
-    cartesia_stt_service: CartesiaTurnsSTTService | None = None
-    gemini_stt_fallback: GeminiSTTService | None = None
-    stt_fallback_turn_adapter: GeminiFallbackTurnFrameAdapter | None = None
-    if mode == "cartesia":
-        # Keep Gemini Live STT connected as a warm backup. Cartesia can return
-        # 429/network ErrorFrames while remaining marked usable; the dedicated
-        # strategy retires it and moves the live audio stream to Gemini.
-        cartesia_stt_service = CartesiaTurnsSTTService(
-            api_key=cartesia_key,
-            settings=CartesiaTurnsSTTService.Settings(
-                keyterm=[
-                    "CounselDesk", "law firm", "attorney", "lawyer", "legal matter", "court date",
-                    "filing deadline", "jurisdiction", "consultation", "conflict check",
-                    "practice area", "opposing party", "case intake",
-                ],
-                turn_end_timeout_ms=CARTESIA_TURN_END_TIMEOUT_MS,
-            ),
-            watchdog_min_timeout=CARTESIA_WATCHDOG_MIN_TIMEOUT_SECONDS,
-            enable_eager_end_of_turn=CARTESIA_ENABLE_EAGER_END_OF_TURN,
-        )
-        gemini_stt_fallback = create_gemini_stt_service()
-        stt_switcher = ServiceSwitcher(
-            services=[cartesia_stt_service, gemini_stt_fallback],
-            strategy_type=CartesiaSTTFailoverStrategy,
-        )
-        stt = stt_switcher
-        stt_fallback_turn_adapter = GeminiFallbackTurnFrameAdapter(
-            lambda: (
-                stt_switcher is not None
-                and gemini_stt_fallback is not None
-                and stt_switcher.strategy.active_service is gemini_stt_fallback
-            )
-        )
-        logging.getLogger("voice.stt").info(
-            "Cartesia Ink speech recognition selected with a warm Gemini Live fallback"
-        )
-    else:
-        stt = create_gemini_stt_service()
-        logging.getLogger("voice.stt").info("Gemini speech recognition selected")
-
-    stt_provider_services: list[tuple[Any, str, str]] = []
-    if cartesia_stt_service is not None and gemini_stt_fallback is not None:
-        stt_provider_services.extend([
-            (cartesia_stt_service, "cartesia", "cartesia_ink"),
-            (gemini_stt_fallback, "gemini", "gemini"),
-        ])
-    else:
-        stt_provider_services.append((stt, "gemini", "gemini"))
+    # Gemini is the primary and only speech recognizer. Do not wrap it in a
+    # provider switcher: the previous Cartesia -> Gemini adapter could emit
+    # interim turn boundaries that interrupted the final transcript frame.
+    stt = create_gemini_stt_service()
+    stt_provider_services: list[tuple[Any, str, str]] = [(stt, "gemini", "gemini")]
+    logging.getLogger("voice.stt").info("Gemini speech recognition selected as primary")
 
     llm_model, llm_settings = _google_llm_settings(system_instruction)
     logging.getLogger("voice.llm").info(
@@ -1829,29 +1717,9 @@ RECOVERED SESSION SAFETY (highest priority):
             ),
         )
 
-    tts_switcher: ServiceSwitcher | None = None
-    cartesia_tts_service: Any | None = None
-    cartesia_tts_fallback: GeminiTTSService | None = None
-    if mode == "native":
-        tts = create_gemini_tts_service()
-    else:
-        voice_id = clinic.get("cartesia_voice_id", "").strip()
-        from pipecat.services.cartesia.tts import CartesiaTTSService
-
-        cartesia_tts_service = CartesiaTTSService(
-            api_key=cartesia_key,
-            settings=CartesiaTTSService.Settings(voice=voice_id),
-            **_cartesia_tts_recovery_kwargs(),
-        )
-        # Cartesia is the preferred voice, but an accepted WebSocket request can
-        # still produce zero audio. Gemini TTS is already authenticated for the
-        # conversation and provides a separate output path for that case.
-        cartesia_tts_fallback = create_gemini_tts_service()
-        tts_switcher = ServiceSwitcher(
-            services=[cartesia_tts_service, cartesia_tts_fallback],
-            strategy_type=ServiceSwitcherStrategyFailover,
-        )
-        tts = tts_switcher
+    # Gemini is the only speech synthesizer. No Cartesia fallback or switcher
+    # is involved in new voice sessions.
+    tts = create_gemini_tts_service()
 
     transport = FastAPIWebsocketTransport(
         websocket=websocket,
@@ -1866,7 +1734,7 @@ RECOVERED SESSION SAFETY (highest priority):
     context = LLMContext(tools=tools)
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
-        user_params=_voice_user_aggregator_params(mode, text_only=text_only),
+        user_params=_voice_user_aggregator_params("native", text_only=text_only),
     )
     response_pacing = HumanResponsePacingProcessor()
     audio_ingress_metrics = VoiceAudioIngressMetrics()
@@ -1882,8 +1750,6 @@ RECOVERED SESSION SAFETY (highest priority):
     pipeline_processors = [transport.input()]
     if not text_only:
         pipeline_processors.append(stt)
-        if stt_fallback_turn_adapter is not None:
-            pipeline_processors.append(stt_fallback_turn_adapter)
     pipeline_processors.extend([user_aggregator, response_pacing, llm])
     if not text_only:
         pipeline_processors.append(tts)
@@ -1900,52 +1766,6 @@ RECOVERED SESSION SAFETY (highest priority):
     )
     rtvi = worker.rtvi
     turn_diagnostics = {"turn": 0, "inferences": 0, "assistant_responses": 0, "stt_updates": 0}
-
-    if tts_switcher is not None and cartesia_tts_fallback is not None:
-        @tts_switcher.strategy.event_handler("on_service_switched")
-        async def on_tts_service_switched(_strategy: Any, service: Any) -> None:
-            # Only the Cartesia -> Gemini fallback is automatic. Never replay the
-            # previous assistant text here: some of it may already have reached
-            # the caller before a partial stream failed.
-            if service is not cartesia_tts_fallback or session_diagnostics.get("tts_fallback_notice_sent"):
-                return
-            session_diagnostics["tts_fallback_notice_sent"] = True
-            session_logger.error(
-                "Cartesia produced a completed zero-audio context; switched speech output to Gemini (session=%s)",
-                session_id,
-            )
-            record_diagnostic(
-                "tts_provider_failover",
-                severity="warning",
-                code="cartesia_zero_audio",
-                provider="gemini",
-                processor="ServiceSwitcher",
-                count=turn_diagnostics["assistant_responses"],
-            )
-            try:
-                await rtvi.send_server_message({
-                    "type": "repair.tts.failover",
-                    "provider": "gemini",
-                    "reason": "cartesia_zero_audio",
-                })
-            except Exception as exc:
-                session_logger.warning(
-                    "Could not notify browser about speech-provider failover (exception_type=%s)",
-                    type(exc).__name__,
-                )
-            try:
-                await worker.queue_frames([
-                    TTSSpeakFrame(
-                        "I'm sorry, I had a brief audio problem and switched to a backup voice. "
-                        "I may have missed part of the conversation. Could you please repeat "
-                        "your last answer so I can continue safely?"
-                    )
-                ])
-            except Exception as exc:
-                session_logger.error(
-                    "Could not queue the backup-voice recovery prompt (exception_type=%s)",
-                    type(exc).__name__,
-                )
 
     turn_logger = logging.getLogger("voice.turns")
     record_diagnostic("pipeline_ready", code="worker_pipeline_built", provider="gemini")
@@ -2083,54 +1903,35 @@ RECOVERED SESSION SAFETY (highest priority):
         processor_kind = classify_voice_processor_kind(
             processor,
             llm_processor=llm,
-            stt_switcher=stt_switcher,
-            tts_switcher=tts_switcher,
+            stt_switcher=None,
+            tts_switcher=None,
         )
-        # Attribute a ServiceSwitcher failure to the active child service; its
-        # generic class name otherwise hides whether STT or TTS actually failed.
-        provider_source = processor
-        if processor is stt_switcher and stt_switcher is not None:
-            provider_source = stt_switcher.strategy.active_service
-        elif processor is tts_switcher and tts_switcher is not None:
-            provider_source = tts_switcher.strategy.active_service
-        provider_name = type(provider_source).__name__.casefold() if provider_source is not None else ""
+        provider_name = type(processor).__name__.casefold() if processor is not None else ""
         provider = (
-            "cartesia" if "cartesia" in provider_name
-            else "gemini" if any(marker in provider_name for marker in ("google", "gemini", "llm"))
+            "gemini" if any(marker in provider_name for marker in ("google", "gemini", "llm"))
             else "unknown"
         )
         error_text = getattr(frame, "error", "")
         error_code = classify_voice_provider_error(error_text)
         fatal = getattr(frame, "fatal", False) is True
         processor_usable = getattr(processor, "is_usable", True) is not False
-        recoverable_by_fallback = is_cartesia_error_recoverable_by_fallback(
-            provider,
-            processor_name,
-            fatal,
-            stt_fallback_available=(
-                stt_switcher is not None and gemini_stt_fallback is not None
-            ),
-            tts_fallback_available=(
-                tts_switcher is not None and cartesia_tts_fallback is not None
-            ),
-            processor_kind=processor_kind,
-        )
-        # If Cartesia and its Gemini backup both fail, do not turn a speech
-        # quota error into another LLM generation or a transport restart.
-        speech_output_unavailable = (
-            processor_kind == "tts"
-            and not fatal
-            and not recoverable_by_fallback
+        # Speech service failures never cause a second conversation-model
+        # request or tear down an otherwise healthy browser session.
+        speech_input_unavailable = processor_kind == "stt" and not fatal
+        speech_output_unavailable = processor_kind == "tts" and not fatal
+        notify_speech_input_unavailable = (
+            speech_input_unavailable and not session_diagnostics["stt_unavailable_notice_sent"]
         )
         notify_speech_output_unavailable = (
-            speech_output_unavailable
-            and not session_diagnostics["tts_unavailable_notice_sent"]
+            speech_output_unavailable and not session_diagnostics["tts_unavailable_notice_sent"]
         )
+        if notify_speech_input_unavailable:
+            session_diagnostics["stt_unavailable_notice_sent"] = True
         if notify_speech_output_unavailable:
             session_diagnostics["tts_unavailable_notice_sent"] = True
+        should_notify_speech = notify_speech_input_unavailable or notify_speech_output_unavailable
         severity = (
-            "error" if speech_output_unavailable
-            else "warning" if recoverable_by_fallback
+            "error" if speech_input_unavailable or speech_output_unavailable
             else "error" if fatal or not processor_usable
             else "warning"
         )
@@ -2143,8 +1944,8 @@ RECOVERED SESSION SAFETY (highest priority):
             fatal=fatal,
         )
         session_logger.log(
-            logging.WARNING if recoverable_by_fallback or severity == "warning" else logging.ERROR,
-            "Pipecat pipeline error (session=%s code=%s provider=%s processor=%s processor_kind=%s fatal=%s processor_usable=%s recoverable_by_fallback=%s speech_output_unavailable=%s)",
+            logging.ERROR if severity == "error" else logging.WARNING,
+            "Pipecat pipeline error (session=%s code=%s provider=%s processor=%s processor_kind=%s fatal=%s processor_usable=%s speech_input_unavailable=%s speech_output_unavailable=%s)",
             session_id,
             error_code,
             provider,
@@ -2152,12 +1953,12 @@ RECOVERED SESSION SAFETY (highest priority):
             processor_kind,
             fatal,
             processor_usable,
-            recoverable_by_fallback,
+            speech_input_unavailable,
             speech_output_unavailable,
         )
-        # Preserve every provider event in logs, but send only one TTS-unavailable
-        # message per session so duplicate ErrorFrames do not flash/rebuild the UI.
-        if not speech_output_unavailable or notify_speech_output_unavailable or recoverable_by_fallback or fatal or processor_kind != "tts":
+        # Preserve every event in server logs, but report at most one notice for
+        # each speech direction so the browser does not flash repeated errors.
+        if not (speech_input_unavailable or speech_output_unavailable) or should_notify_speech or fatal:
             try:
                 await rtvi.send_server_message({
                     "type": "repair.runtime.diagnostic",
@@ -2168,14 +1969,13 @@ RECOVERED SESSION SAFETY (highest priority):
                     "processor": processor_name,
                     "processorKind": processor_kind,
                     "processorUsable": processor_usable,
-                    "recoverableByFallback": recoverable_by_fallback,
+                    "recoverableByFallback": False,
+                    "speechInputUnavailable": speech_input_unavailable,
                     "speechOutputUnavailable": speech_output_unavailable,
                 })
             except (RuntimeError, OSError):
                 pass
         # Only the actual conversation LLM may trigger a generation retry.
-        # Gemini STT/TTS errors and their ServiceSwitcher wrappers are speech
-        # failures, not generation failures.
         if should_recover_gemini_llm_error(processor, llm, fatal):
             await recover_gemini_turn(error_code, processor_usable=processor_usable)
 
@@ -2201,7 +2001,7 @@ RECOVERED SESSION SAFETY (highest priority):
         await recover_gemini_turn("llm_completion_timeout", processor_usable=True)
 
     stt_diagnostics: dict[str, Any] = {
-        "provider": "disabled" if text_only else ("cartesia_ink" if mode == "cartesia" else "gemini"),
+        "provider": "disabled" if text_only else "gemini",
         "state": "not_required" if text_only else "connecting",
         "errorCode": None,
         "lastTurnUpdateAt": 0.0,
@@ -2223,7 +2023,7 @@ RECOVERED SESSION SAFETY (highest priority):
             pass
 
     def is_active_stt_service(service: Any) -> bool:
-        return stt_switcher is None or stt_switcher.strategy.active_service is service
+        return service is stt
 
     def register_stt_provider_events(service: Any, provider_code: str, provider_label: str) -> None:
         @service.event_handler("on_connected")
@@ -2302,136 +2102,6 @@ RECOVERED SESSION SAFETY (highest priority):
     for provider_service, provider_code, provider_label in stt_provider_services:
         register_stt_provider_events(provider_service, provider_code, provider_label)
 
-    if stt_switcher is not None and gemini_stt_fallback is not None:
-        @stt_switcher.strategy.event_handler("on_service_switched")
-        async def on_stt_service_switched(_strategy: Any, service: Any) -> None:
-            if service is not gemini_stt_fallback or session_diagnostics.get("stt_fallback_notice_sent"):
-                return
-            session_diagnostics["stt_fallback_notice_sent"] = True
-            reason = stt_diagnostics.get("errorCode") or "cartesia_provider_error"
-            stt_diagnostics["provider"] = "gemini"
-            stt_diagnostics["state"] = "connected"
-            stt_diagnostics["errorCode"] = None
-            stt_logger.warning(
-                "Cartesia speech recognition failed; switched input to Gemini Live (session=%s reason=%s)",
-                session_id,
-                reason,
-            )
-            record_diagnostic(
-                "stt_provider_failover",
-                severity="warning",
-                code=reason,
-                provider="gemini",
-                processor="ServiceSwitcher",
-                count=audio_ingress_metrics.frame_count,
-            )
-            try:
-                await rtvi.send_server_message({
-                    "type": "repair.stt.failover",
-                    "provider": "gemini",
-                    "reason": reason,
-                })
-            except (RuntimeError, OSError):
-                pass
-            await publish_stt_status()
-            # The TTS switcher already asks for a repeat if it has failed too.
-            # Avoid queuing two recovery prompts for the same interruption.
-            if not session_diagnostics.get("tts_fallback_notice_sent"):
-                try:
-                    await worker.queue_frames([
-                        TTSSpeakFrame(
-                            "I had a brief speech-recognition problem, but the call is still active. "
-                            "Could you please repeat the last thing you said so I can continue?"
-                        )
-                    ])
-                except Exception as exc:
-                    stt_logger.error(
-                        "Could not queue the speech-recognition recovery prompt (exception_type=%s)",
-                        type(exc).__name__,
-                    )
-
-    if mode == "cartesia" and not text_only and cartesia_tts_service is not None:
-        tts_logger = logging.getLogger("voice.tts")
-
-        @cartesia_tts_service.event_handler("on_connected")
-        async def on_tts_connected(_service: Any) -> None:
-            record_diagnostic(
-                "tts_provider_connected",
-                code="tts_connected",
-                provider="cartesia",
-                duration_ms=round((asyncio.get_running_loop().time() - session_started_at) * 1000),
-            )
-            tts_logger.info(
-                "Speech output provider connected (session=%s provider=cartesia elapsed_ms=%d)",
-                session_id,
-                round((asyncio.get_running_loop().time() - session_started_at) * 1000),
-            )
-
-        @cartesia_tts_service.event_handler("on_disconnected")
-        async def on_tts_disconnected(_service: Any) -> None:
-            record_diagnostic(
-                "tts_provider_disconnected",
-                severity="warning",
-                code="tts_disconnected",
-                provider="cartesia",
-                count=turn_diagnostics["assistant_responses"],
-            )
-            tts_logger.warning(
-                "Speech output provider disconnected (session=%s assistant_responses=%d)",
-                session_id,
-                turn_diagnostics["assistant_responses"],
-            )
-
-        @cartesia_tts_service.event_handler("on_connection_error")
-        async def on_tts_connection_error(_service: Any, error: str) -> None:
-            error_code = classify_voice_provider_error(error)
-            record_diagnostic(
-                "tts_provider_error",
-                severity="error",
-                code=error_code,
-                provider="cartesia",
-                count=turn_diagnostics["assistant_responses"],
-            )
-            tts_logger.error(
-                "Speech output provider connection error (session=%s provider=cartesia error_code=%s)",
-                session_id,
-                error_code,
-            )
-
-    if cartesia_stt_service is not None:
-        @cartesia_stt_service.event_handler("on_turn_start")
-        async def on_stt_turn_start(_service: Any, transcript: str) -> None:
-            turn_logger.info(
-                "Speech turn started (session=%s transcript_chars=%d; %s)",
-                session_id,
-                len(transcript) if isinstance(transcript, str) else 0,
-                audio_ingress_metrics.snapshot(),
-            )
-
-        @cartesia_stt_service.event_handler("on_turn_update")
-        async def on_stt_turn_update(_service: Any, transcript: str) -> None:
-            now = asyncio.get_running_loop().time()
-            turn_diagnostics["stt_updates"] += 1
-            if now - stt_diagnostics["lastTurnUpdateAt"] >= 1.0:
-                stt_diagnostics["lastTurnUpdateAt"] = now
-                turn_logger.info(
-                    "Speech partial transcript received (session=%s updates=%d transcript_chars=%d; %s)",
-                    session_id,
-                    turn_diagnostics["stt_updates"],
-                    len(transcript) if isinstance(transcript, str) else 0,
-                    audio_ingress_metrics.snapshot(),
-                )
-
-        @cartesia_stt_service.event_handler("on_turn_end")
-        async def on_stt_turn_end(_service: Any, transcript: str) -> None:
-            turn_logger.info(
-                "Speech final transcript received (session=%s transcript_chars=%d updates=%d)",
-                session_id,
-                len(transcript) if isinstance(transcript, str) else 0,
-                turn_diagnostics["stt_updates"],
-            )
-            turn_diagnostics["stt_updates"] = 0
-
     @user_aggregator.event_handler("on_user_turn_started")
     async def on_user_turn_started(_aggregator: Any, _strategy: Any) -> None:
         turn_diagnostics["turn"] += 1
@@ -2442,6 +2112,7 @@ RECOVERED SESSION SAFETY (highest priority):
         llm_recovery_state["mutating_tool_used"] = False
         llm_recovery_state["assistant_response_started"] = False
         llm_recovery_state["fallback_sent"] = False
+        session_diagnostics["empty_turn_prompt_sent"] = False
         turn_logger.info(
             "Caller turn %d started (session=%s stt_state=%s; %s)",
             turn_diagnostics["turn"],
@@ -2491,10 +2162,9 @@ RECOVERED SESSION SAFETY (highest priority):
             turn_logger.debug(
                 "Could not send empty-transcription notice because the browser disconnected"
             )
-        if not text_only:
-            # A failed/empty recognition turn must not leave the caller hearing
-            # nothing. This is a fixed, safe retry prompt; it does not trigger a
-            # second LLM turn or replay the firm's greeting.
+        if not text_only and not session_diagnostics["empty_turn_prompt_sent"]:
+            session_diagnostics["empty_turn_prompt_sent"] = True
+            # A failed/empty recognition turn must not lead to repeated prompts.
             await worker.queue_frames([
                 TTSSpeakFrame("I'm sorry, I didn't catch that. Could you please repeat?")
             ])
@@ -3067,10 +2737,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 code="voice_session_failed",
                 processor=type(exc).__name__,
             )
-            if voice_mode == "cartesia":
-                reason = "Cartesia speech services could not be started; verify the Cartesia key, voice ID, and account access"
-            else:
-                reason = "Voice session could not be started"
+            reason = "Gemini voice session could not be started"
             try:
                 await websocket.close(code=1011, reason=reason)
             except (RuntimeError, OSError):

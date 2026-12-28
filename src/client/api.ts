@@ -18,7 +18,7 @@ function directoryEntry(company: Company): LocalDirectoryEntry {
       firm_name: company.name,
       practice_areas: Array.isArray(company.receptionist_config?.practice_areas) ? company.receptionist_config.practice_areas : [],
       jurisdictions: Array.isArray(company.receptionist_config?.jurisdictions) ? company.receptionist_config.jurisdictions : [],
-      voice_output_mode: company.receptionist_config?.voice_output_mode === 'cartesia' ? 'cartesia' : 'native',
+      voice_output_mode: 'native',
     },
     integration_status: {},
   };
@@ -76,11 +76,9 @@ export interface NewTenantInput {
   name: string;
   slug: string;
   timezone: string;
-  receptionist_config: { firm_name: string; practice_areas: string[]; jurisdictions: string[]; greeting: string; knowledge_base: string; voice_output_mode?: 'native' | 'cartesia'; working_hours: Record<string, { enabled: boolean; start: string; end: string }> };
+  receptionist_config: { firm_name: string; practice_areas: string[]; jurisdictions: string[]; greeting: string; knowledge_base: string; voice_output_mode: 'native'; working_hours: Record<string, { enabled: boolean; start: string; end: string }> };
   integrations: {
     geminiApiKey: string;
-    cartesiaApiKey: string;
-    cartesiaVoiceId: string;
     calcomApiKey: string;
     calcomEventTypeId: number | null;
     calcomEventTypeSlug: string;
