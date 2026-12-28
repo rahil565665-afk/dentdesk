@@ -29,7 +29,6 @@ from pipecat.utils.string import SENTENCE_ENDING_PUNCTUATION
 from pipecat.utils.text.simple_text_aggregator import SimpleTextAggregator
 
 
-GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS = (0.35,)
 GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS = 0.06
 GEMINI_TTS_DEFAULT_COOLDOWN_SECONDS = 30
 GEMINI_TTS_DAILY_QUOTA_COOLDOWN_SECONDS = 21_600
@@ -333,7 +332,6 @@ class RateLimitRetryGeminiTTSService(GeminiTTSService):
 
 
 __all__ = [
-    "GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS",
     "GEMINI_TTS_DEFAULT_COOLDOWN_SECONDS",
     "GEMINI_TTS_DAILY_QUOTA_COOLDOWN_SECONDS",
     "gemini_tts_cooldown_seconds",
