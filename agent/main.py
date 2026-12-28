@@ -220,7 +220,14 @@ class VoicePipelineDiagnosticsObserver(BaseObserver):
         if isinstance(data.frame, LLMTextFrame):
             try:
                 if data.frame.text.strip() and callable(self._on_llm_text):
-                    self._on_llm_text(data.frame.text)
+                    try:
+                        self._on_llm_text(data.frame.text)
+                    except TypeError as callback_signature_error:
+                        # Preserve compatibility with older zero-argument observer callbacks.
+                        try:
+                            self._on_llm_text()
+                        except Exception:
+                            raise callback_signature_error
             except Exception as exc:
                 self._logger.warning(
                     "LLM output observer failed (exception_type=%s)",
