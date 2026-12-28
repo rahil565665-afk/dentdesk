@@ -499,8 +499,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("/api/tenants/\u0024{encodeURIComponent(tenant.id)}/voice-diagnostics", client_source)
         self.assertIn('logging.getLogger("voice.stt").info("Gemini speech recognition selected as primary")', source)
         self.assertIn('tts = create_gemini_tts_service()', source)
-        self.assertIn('"speech_input_unavailable"', source)
-        self.assertIn('"speech_output_unavailable"', source)
+        self.assertIn('speech_input_unavailable = processor_kind == "stt" and not fatal', source)
+        self.assertIn('speech_output_unavailable = processor_kind == "tts" and not fatal', source)
         self.assertNotIn("cartesia_tts_service", source)
         self.assertNotIn("cartesia_stt_service", source)
 
@@ -803,7 +803,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('@service.event_handler("on_connected")', session)
         self.assertIn('@service.event_handler("on_disconnected")', session)
         self.assertIn('@service.event_handler("on_connection_error")', session)
-        self.assertIn('("gemini", "gemini")', session)
+        self.assertIn('stt_provider_services: list[tuple[Any, str, str]] = [(stt, "gemini", "gemini")]', session)
+        self.assertIn('stt = create_gemini_stt_service()', session)
         self.assertIn('"provider": "disabled" if text_only else "gemini"', session)
         self.assertNotIn("cartesia_stt_service", session)
         self.assertNotIn("repair.stt.failover", session)
@@ -836,7 +837,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("await worker.queue_frames", input_handler)
         self.assertIn('"repair.text.input.accepted"', input_handler)
         self.assertIn("text_only=text_only", session)
-        self.assertIn("user_params=_voice_user_aggregator_params(mode, text_only=text_only)", session)
+        self.assertIn('user_params=_voice_user_aggregator_params("native", text_only=text_only)', session)
 
     def test_voice_runtime_registers_redacted_pipeline_and_completion_diagnostics(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
@@ -931,7 +932,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
             1,
         )[0]
         self.assertIn('"type": "repair.transcription.empty"', handler)
-        self.assertIn("if not text_only:", handler)
+        self.assertIn('if not text_only and not session_diagnostics["empty_turn_prompt_sent"]:', handler)
+        self.assertIn('session_diagnostics["empty_turn_prompt_sent"] = True', handler)
         self.assertIn("I'm sorry, I didn't catch that. Could you please repeat?", handler)
         self.assertNotIn("await websocket.close", handler)
 
