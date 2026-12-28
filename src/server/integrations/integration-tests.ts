@@ -464,7 +464,10 @@ async function runGeminiSttCheck(
         socket.send(JSON.stringify({ setup: {
           model: 'models/' + model,
           generationConfig: { responseModalities: ['TEXT'] },
-          inputAudioTranscription: { languageCodes: ['en-US'], mode: 'VERBATIM' },
+          inputAudioTranscription: {
+            languageHints: { languageCodes: ['en-US'] },
+            mode: 'VERBATIM',
+          },
         } }));
       });
       socket.on('message', (raw) => {
