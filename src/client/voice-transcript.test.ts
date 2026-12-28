@@ -366,3 +366,14 @@ test('duplicate approval cards are rejected while another action is awaiting app
   assert.match(approvalHandler, /repair\.approval\.response/);
   assert.match(approvalHandler, /approved: false/);
 });
+
+test('caller-withdrawn consent immediately clears the outstanding approval card', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  const handler = source.split("if (message.type === 'repair.approval.expired'")[1]?.split(
+    "if (message.type === 'repair.booking.result')",
+  )[0] ?? '';
+  assert.match(handler, /message\.reason === 'caller_withdrew_consent'/);
+  assert.match(handler, /setPending\(\(current\)/);
+  assert.match(handler, /approvalInFlightRef\.current = false/);
+  assert.match(handler, /caller withdrew consent[\s\S]*no calendar change was made/i);
+});
