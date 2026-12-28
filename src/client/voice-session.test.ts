@@ -119,6 +119,27 @@ test('does not enable TTS fallback for a Gemini speech-recognition outage', () =
   assert.doesNotMatch(result.message, /private response/);
 });
 
+test('classifies generic TTS errors as speech output rather than mislabeling them as Cartesia', () => {
+  const result = getVoiceErrorDetails({
+    data: { error: 'TTS provider reported a temporary problem.', provider: 'gemini', fatal: false },
+  });
+  assert.equal(result.kind, 'speech');
+  assert.equal(result.speechDirection, 'output');
+  assert.equal(result.code, 'gemini_tts_provider_error');
+  assert.match(result.message, /Gemini speech output is temporarily unavailable/i);
+});
+
+test('preserves the known Gemini TTS direction when a later Pipecat error is generic', () => {
+  const result = getVoiceErrorDetails(
+    { data: { error: 'The speech provider reported a temporary problem.', fatal: false } },
+    'output',
+  );
+  assert.equal(result.kind, 'speech');
+  assert.equal(result.speechDirection, 'output');
+  assert.equal(result.code, 'gemini_tts_provider_error');
+  assert.match(result.message, /local browser speech is being used/i);
+});
+
 test('uses Pipecat processor metadata when the provider error text is generic', () => {
   const input = getVoiceErrorDetails({
     data: { error: 'The speech provider reported a temporary problem.', processor: 'GeminiSTTService', fatal: false },
