@@ -82,7 +82,8 @@ class GeminiResponseSentenceBatcher(FrameProcessor):
         buffered = self._aggregator.text.text.rstrip()
         # Ignore closing quotes/brackets after terminal punctuation, while
         # avoiding timed flushes for arbitrary mid-word stream fragments.
-        while buffered and buffered[-1] in "\\\"'”’)]}":
+        closing_chars = ('"', "'", "”", "’", ")", "]", "}")
+        while buffered and buffered[-1] in closing_chars:
             buffered = buffered[:-1].rstrip()
         return bool(buffered) and buffered[-1] in SENTENCE_ENDING_PUNCTUATION
 
