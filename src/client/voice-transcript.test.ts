@@ -393,7 +393,9 @@ test('non-fatal Gemini speech throttles do not leave a repeated blocking error b
 
 test('voice-token and client warmup are prefetched before the user presses Start', () => {
   const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
-  const warmup = source.split('useEffect(() => {')[1]?.split('}, [tenant.id]);')[0] ?? '';
+  const warmupStart = source.indexOf('// Warm the shared Python function as soon as the voice screen is opened.');
+  const warmupEnd = source.indexOf('}, [tenant.id]);', warmupStart);
+  const warmup = warmupStart >= 0 && warmupEnd > warmupStart ? source.slice(warmupStart, warmupEnd) : '';
   assert.match(warmup, /fetch\('\/api\/voice'/);
   assert.match(warmup, /getVoiceToken\(tokenController\.signal\)/);
   assert.match(warmup, /scheduleRefresh\(getVoiceTokenRefreshDelayMs/);
