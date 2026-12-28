@@ -27,25 +27,19 @@ from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.frames.frames import (
     ErrorFrame,
     InputAudioRawFrame,
-    InterimTranscriptionFrame,
     LLMContextFrame,
     LLMTextFrame,
     LLMMessagesAppendFrame,
     LLMRunFrame,
-    ProposedUserStartedSpeakingFrame,
-    ProposedUserStoppedSpeakingFrame,
-    TranscriptionFrame,
     TTSSpeakFrame,
 )
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.pipeline.pipeline import Pipeline
-from pipecat.pipeline.service_switcher import ServiceSwitcher, ServiceSwitcherStrategyFailover
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair, LLMUserAggregatorParams
 from pipecat.serializers.protobuf import ProtobufFrameSerializer
-from pipecat.services.cartesia.turns.stt import CartesiaTurnsSTTService
 from pipecat.services.google.gemini_live.stt import GeminiSTTService
 from pipecat.services.google.llm import GoogleLLMService
 from pipecat.services.google.tts import GeminiTTSService
@@ -69,7 +63,6 @@ if __package__:
         VoiceDiagnosticJournal,
         classify_voice_provider_error,
         classify_voice_processor_kind,
-        is_cartesia_error_recoverable_by_fallback,
         should_recover_gemini_llm_error,
     )
     from .supabase_config import (
@@ -114,29 +107,10 @@ DEFAULT_GEMINI_TEXT_MODEL = "gemini-3.5-flash-lite"
 VOICE_LLM_MAX_TOKENS = 512
 VOICE_LLM_RETRY_TIMEOUT_SECONDS = 5.0
 
-# Cartesia's WebSocket may reconnect after accepting a request without returning
-# any audio. Close a silent context promptly so Pipecat can fail over instead of
-# leaving the caller waiting indefinitely.
-CARTESIA_TTS_STOP_FRAME_TIMEOUT_SECONDS = 3.0
-CARTESIA_TTS_MAX_CONSECUTIVE_ZERO_AUDIO_CONTEXTS = 1
-
-
-def _cartesia_tts_recovery_kwargs() -> dict[str, Any]:
-    """Make a silent Cartesia synthesis context complete and fail over once."""
-    return {
-        "push_stop_frames": True,
-        "stop_frame_timeout_s": CARTESIA_TTS_STOP_FRAME_TIMEOUT_SECONDS,
-        "max_consecutive_zero_audio_contexts": CARTESIA_TTS_MAX_CONSECUTIVE_ZERO_AUDIO_CONTEXTS,
-    }
-
-
 # Fail a stalled streamed reply quickly; the session-level handler then performs
 # one guarded retry or speaks a deterministic fallback instead of leaving dead air.
 VOICE_LLM_STREAM_IDLE_TIMEOUT_SECONDS = 8.0
 VOICE_USER_TURN_STOP_TIMEOUT_SECONDS = 5.0
-CARTESIA_WATCHDOG_MIN_TIMEOUT_SECONDS = 3.5
-CARTESIA_TURN_END_TIMEOUT_MS = 2800
-CARTESIA_ENABLE_EAGER_END_OF_TURN = False
 # Keep only a tiny conversational cadence; longer fixed pauses compound model and
 # provider latency on every caller turn.
 HUMAN_RESPONSE_PAUSE_SECONDS = 0.15
@@ -150,57 +124,6 @@ class HumanResponsePacingProcessor(FrameProcessor):
         await super().process_frame(frame, direction)
         if isinstance(frame, LLMRunFrame) and direction == FrameDirection.DOWNSTREAM:
             await asyncio.sleep(HUMAN_RESPONSE_PAUSE_SECONDS)
-        await self.push_frame(frame, direction)
-
-
-class CartesiaSTTFailoverStrategy(ServiceSwitcherStrategyFailover):
-    """Retire Cartesia after its first STT error and fail over one-way to Gemini."""
-
-    async def handle_error(self, error: ErrorFrame) -> FrameProcessor | None:
-        failed_service = error.processor or self.active_service
-        primary_service = self.services[0]
-        if failed_service is primary_service and self.active_service is primary_service:
-            # Cartesia's reconnect loop reports rate-limit/network errors as
-            # non-fatal while leaving the processor marked usable. That keeps
-            # ServiceSwitcherStrategyFailover from switching unless we retire it.
-            if primary_service.is_usable:
-                await primary_service.set_usable(False)
-        return await super().handle_error(error)
-
-
-class GeminiFallbackTurnFrameAdapter(FrameProcessor):
-    """Translate Gemini final/interim transcripts into Cartesia-style turn boundaries."""
-
-    def __init__(self, is_active: Any):
-        super().__init__()
-        self._is_active = is_active
-        self._turn_open = False
-
-    async def process_frame(self, frame: Any, direction: FrameDirection):
-        await super().process_frame(frame, direction)
-        if direction != FrameDirection.DOWNSTREAM or not self._is_active():
-            if isinstance(frame, ProposedUserStoppedSpeakingFrame):
-                self._turn_open = False
-            await self.push_frame(frame, direction)
-            return
-
-        if isinstance(frame, InterimTranscriptionFrame):
-            if not self._turn_open:
-                await self.push_frame(ProposedUserStartedSpeakingFrame(), direction)
-                self._turn_open = True
-            await self.push_frame(frame, direction)
-            return
-
-        if isinstance(frame, TranscriptionFrame):
-            if not self._turn_open:
-                await self.push_frame(ProposedUserStartedSpeakingFrame(), direction)
-                self._turn_open = True
-            await self.push_frame(frame, direction)
-            if frame.finalized:
-                await self.push_frame(ProposedUserStoppedSpeakingFrame(), direction)
-                self._turn_open = False
-            return
-
         await self.push_frame(frame, direction)
 
 
@@ -1063,7 +986,7 @@ async def _run_session(
         await websocket.close(code=1011, reason="Voice service is not configured; add a Gemini API key in firm integrations")
         return False
 
-    if mode not in {"native", "cartesia"}:
+    if mode != "native":
         await websocket.close(code=1011, reason="Unsupported speech provider")
         return False
     gate = ApprovalGate()
@@ -1743,8 +1666,7 @@ RECOVERED SESSION SAFETY (highest priority):
 """
 
     def create_gemini_stt_service() -> GeminiSTTService:
-        # The same Gemini transcription configuration serves native mode and
-        # the warm standby for Cartesia mode.
+        # Gemini is the single speech recognizer for every receptionist.
         return GeminiSTTService(
             api_key=gemini_key,
             settings=GeminiSTTService.Settings(
@@ -2809,10 +2731,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 code="voice_session_failed",
                 processor=type(exc).__name__,
             )
-            if voice_mode == "cartesia":
-                reason = "Cartesia speech services could not be started; verify the Cartesia key, voice ID, and account access"
-            else:
-                reason = "Voice session could not be started"
+            reason = "Gemini voice session could not be started"
             try:
                 await websocket.close(code=1011, reason=reason)
             except (RuntimeError, OSError):
