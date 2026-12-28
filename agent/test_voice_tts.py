@@ -80,6 +80,7 @@ class GeminiVoiceOutputTests(unittest.TestCase):
             await batcher.process_frame(LLMTextFrame("Hello there. "), FrameDirection.DOWNSTREAM)
             await asyncio.sleep(0.05)
             await batcher.process_frame(LLMTextFrame("I can help with that."), FrameDirection.DOWNSTREAM)
+            await asyncio.sleep(0.25)
             return output
 
         output = asyncio.run(run())
