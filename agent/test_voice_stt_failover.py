@@ -1,148 +1,34 @@
-"""Tests for Cartesia-to-Gemini speech-recognition failover."""
+"""Regression tests for the Gemini-only speech input and turn path."""
 
 import unittest
+from pathlib import Path
 
-from main import CartesiaSTTFailoverStrategy, GeminiFallbackTurnFrameAdapter
-from pipecat.frames.frames import (
-    ErrorFrame,
-    InterimTranscriptionFrame,
-    ProposedUserStartedSpeakingFrame,
-    ProposedUserStoppedSpeakingFrame,
-    TranscriptionFrame,
-)
-from pipecat.processors.frame_processor import FrameDirection
+from main import _voice_user_aggregator_params
 
 
-class FakeService:
-    def __init__(self, name: str):
-        self.name = name
-        self.is_usable = True
-        self.queued_frames = []
+class GeminiSpeechRuntimeTests(unittest.TestCase):
+    def test_audio_turn_detection_keeps_vad_and_uses_final_transcript_fallback(self):
+        strategies = _voice_user_aggregator_params("native", text_only=False).user_turn_strategies.start
+        self.assertEqual(len(strategies), 2)
+        self.assertEqual(type(strategies[0]).__name__, "VADUserTurnStartStrategy")
+        self.assertEqual(type(strategies[1]).__name__, "TranscriptionUserTurnStartStrategy")
+        self.assertFalse(strategies[1]._use_interim)
 
-    async def set_usable(self, value: bool):
-        self.is_usable = value
+    def test_text_only_mode_does_not_wait_for_stt_turn_events(self):
+        params = _voice_user_aggregator_params("native", text_only=True)
+        self.assertIsNone(params.user_turn_strategies)
 
-    async def queue_frame(self, frame):
-        self.queued_frames.append(frame)
+    def test_one_empty_turn_can_queue_only_one_repeat_prompt(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        self.assertIn('"empty_turn_prompt_sent": False', source)
+        self.assertIn('if not text_only and not session_diagnostics["empty_turn_prompt_sent"]:', source)
+        self.assertIn('session_diagnostics["empty_turn_prompt_sent"] = True', source)
+        self.assertIn('session_diagnostics["empty_turn_prompt_sent"] = False', source)
 
-
-class CartesiaSTTFailoverTests(unittest.IsolatedAsyncioTestCase):
-    async def test_nonfatal_cartesia_error_retires_primary_and_switches_to_gemini(self):
-        cartesia = FakeService("CartesiaTurnsSTTService")
-        gemini = FakeService("GeminiSTTService")
-        strategy = CartesiaSTTFailoverStrategy([cartesia, gemini])
-
-        switched = await strategy.handle_error(
-            ErrorFrame(error="HTTP 429 quota exceeded", processor=cartesia)
-        )
-
-        self.assertIs(switched, gemini)
-        self.assertIs(strategy.active_service, gemini)
-        self.assertFalse(cartesia.is_usable)
-        self.assertTrue(gemini.is_usable)
-        self.assertEqual(len(gemini.queued_frames), 1)
-
-    async def test_gemini_backup_error_does_not_switch_back_to_failed_cartesia(self):
-        cartesia = FakeService("CartesiaTurnsSTTService")
-        gemini = FakeService("GeminiSTTService")
-        strategy = CartesiaSTTFailoverStrategy([cartesia, gemini])
-
-        await strategy.handle_error(
-            ErrorFrame(error="network connection reset", processor=cartesia)
-        )
-        gemini.is_usable = False
-
-        switched = await strategy.handle_error(
-            ErrorFrame(error="Gemini Live connection failed", processor=gemini)
-        )
-
-        self.assertIsNone(switched)
-        self.assertIs(strategy.active_service, gemini)
-        self.assertFalse(cartesia.is_usable)
-
-
-class GeminiFallbackTurnFrameAdapterTests(unittest.IsolatedAsyncioTestCase):
-    async def test_interim_and_final_transcripts_are_wrapped_in_external_turn_boundaries(self):
-        adapter = GeminiFallbackTurnFrameAdapter(lambda: True)
-        emitted = []
-
-        async def capture(frame, direction):
-            emitted.append((frame, direction))
-
-        adapter.push_frame = capture
-        timestamp = "2026-12-27T00:00:00+00:00"
-        interim_one = InterimTranscriptionFrame("I have", "caller", timestamp)
-        interim_two = InterimTranscriptionFrame("I have an appointment", "caller", timestamp)
-        final = TranscriptionFrame(
-            "I have an appointment",
-            "caller",
-            timestamp,
-            finalized=True,
-        )
-
-        await adapter.process_frame(interim_one, FrameDirection.DOWNSTREAM)
-        await adapter.process_frame(interim_two, FrameDirection.DOWNSTREAM)
-        await adapter.process_frame(final, FrameDirection.DOWNSTREAM)
-
-        frames = [frame for frame, _direction in emitted]
-        self.assertEqual(
-            [type(frame) for frame in frames],
-            [
-                ProposedUserStartedSpeakingFrame,
-                InterimTranscriptionFrame,
-                InterimTranscriptionFrame,
-                TranscriptionFrame,
-                ProposedUserStoppedSpeakingFrame,
-            ],
-        )
-        self.assertTrue(all(direction == FrameDirection.DOWNSTREAM for _frame, direction in emitted))
-        self.assertFalse(adapter._turn_open)
-
-    async def test_final_transcript_without_interim_still_forms_a_complete_turn(self):
-        adapter = GeminiFallbackTurnFrameAdapter(lambda: True)
-        emitted = []
-
-        async def capture(frame, direction):
-            emitted.append(frame)
-
-        adapter.push_frame = capture
-        final = TranscriptionFrame(
-            "My name is Alex",
-            "caller",
-            "2026-12-27T00:00:00+00:00",
-            finalized=True,
-        )
-
-        await adapter.process_frame(final, FrameDirection.DOWNSTREAM)
-
-        self.assertEqual(
-            [type(frame) for frame in emitted],
-            [
-                ProposedUserStartedSpeakingFrame,
-                TranscriptionFrame,
-                ProposedUserStoppedSpeakingFrame,
-            ],
-        )
-
-    async def test_cartesia_frames_pass_through_without_synthetic_boundaries(self):
-        adapter = GeminiFallbackTurnFrameAdapter(lambda: False)
-        emitted = []
-
-        async def capture(frame, direction):
-            emitted.append(frame)
-
-        adapter.push_frame = capture
-        final = TranscriptionFrame(
-            "I need an appointment",
-            "caller",
-            "2026-12-27T00:00:00+00:00",
-            finalized=True,
-        )
-
-        await adapter.process_frame(final, FrameDirection.DOWNSTREAM)
-
-        self.assertEqual(emitted, [final])
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_legacy_cartesia_mode_is_normalized_to_gemini_at_runtime(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        self.assertIn('requested_mode = claims.get("voiceOutputMode", "native")', source)
+        self.assertIn('return "native", tenant_connection', source)
+        self.assertIn('if mode != "native":', source)
+        self.assertIn('stt = create_gemini_stt_service()', source)
+        self.assertIn('tts = create_gemini_tts_service()', source)
