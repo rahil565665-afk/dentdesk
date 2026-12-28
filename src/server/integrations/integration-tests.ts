@@ -366,7 +366,7 @@ async function runGeminiTtsCheck(
     const parts = Array.isArray(record(record(candidates[0]).content).parts)
       ? record(record(candidates[0]).content).parts as unknown[]
       : [];
-    const audioPart = parts.map((part) => record(part.inlineData)).find((part) => typeof part.data === 'string' && part.data.length > 0);
+    const audioPart = parts.map((part) => record(record(part).inlineData)).find((part) => typeof part.data === 'string' && part.data.length > 0);
     if (!audioPart || typeof audioPart.data !== 'string') {
       return { result: asTestResult('gemini_tts', 'Gemini speech output', 'failed',
         'Gemini accepted the speech request but returned no audio data.', elapsed(started)) };
