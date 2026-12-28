@@ -134,7 +134,14 @@ export function getVoiceErrorDetails(value: unknown): VoiceErrorDetails {
   const rawError = typeof data.error === 'string' ? data.error
     : typeof data.message === 'string' ? data.message
       : typeof message.message === 'string' ? message.message : '';
-  const normalized = rawError.toLowerCase();
+  // Pipecat includes the processor identity on some ErrorFrame payloads even
+  // when the user-safe error text has already been normalized to a generic line.
+  // Use that metadata to distinguish Gemini STT from TTS without exposing the
+  // provider's raw response to the caller or browser diagnostics.
+  const processorHint = [data.processor, data.processorName, data.source, message.processor]
+    .filter((item): item is string => typeof item === 'string')
+    .join(' ');
+  const normalized = `${rawError} ${processorHint}`.toLowerCase();
   const retryable = /websocket|transport|network|econnreset|econnaborted|socket hang up|connection (?:closed|lost|reset|failed)|failed to connect/.test(normalized);
   const speechDirection: VoiceErrorDetails['speechDirection'] = /gemini.*ttsservice|text.to.speech|synthesis/.test(normalized)
     ? 'output'
