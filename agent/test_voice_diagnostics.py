@@ -208,7 +208,7 @@ class VoiceDiagnosticsTests(unittest.TestCase):
 
     def test_audio_ingress_detects_zero_pcm_even_when_frames_are_nonempty(self):
         metrics = VoiceAudioIngressMetrics()
-        metrics.record(SimpleNamespace(audio=b"\\x00\\x00" * 320, sample_rate=16000, num_channels=1))
+        metrics.record(SimpleNamespace(audio=b"\x00\x00" * 320, sample_rate=16000, num_channels=1))
         snapshot = metrics.snapshot(now=1.0)
         self.assertEqual(snapshot["nonempty_audio_frame_count"], 1)
         self.assertEqual(snapshot["pcm_peak_sample"], 0)
