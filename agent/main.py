@@ -1442,13 +1442,6 @@ async def _run_session(
                     "dashboardSaved": logged,
                     "dashboardNote": None if logged else "The consultation already exists in Cal.com; no duplicate was created, but the dashboard record could not be verified.",
                 }
-                booking_attempts_key = hashlib.sha256(
-                    json.dumps({
-                        "email": email,
-                        "start": existing_booking.get("start"),
-                        "uid": booking_uid,
-                    }, sort_keys=True).encode("utf-8")
-                ).hexdigest()[:48]
                 await emit_booking_result(
                     calendar_booked=True,
                     dashboard_saved=logged,
@@ -1500,14 +1493,14 @@ async def _run_session(
                 if field.get("required") is not True:
                     continue
                 slug = str(field.get("slug", "")).casefold()
-                if slug in {"phone", "phonenumber", "attendeephonenumber"} and not phone:
-                    missing_fields.append(field)
-                elif slug not in standard_fields and field.get("slug") not in supplied_raw:
-                    missing_fields.append(field)
-                elif field.get("hidden") is True and field.get("slug") not in supplied_raw:
+                if field.get("hidden") is True and slug not in standard_fields and field.get("slug") not in supplied_raw:
                     # Do not ask callers to supply hidden booking fields. If
                     # Cal.com marks one required, staff must fix/prefill it.
                     missing_fields.append({**field, "hiddenRequired": True})
+                elif slug in {"phone", "phonenumber", "attendeephonenumber"} and not phone:
+                    missing_fields.append(field)
+                elif slug not in standard_fields and field.get("slug") not in supplied_raw:
+                    missing_fields.append(field)
             if missing_fields:
                 hidden_missing = any(field.get("hiddenRequired") is True for field in missing_fields)
                 await emit_booking_result(calendar_booked=False, error_code="calendar_required_fields_missing")
@@ -1561,6 +1554,15 @@ async def _run_session(
                 json.dumps(attempt_data, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
             ).hexdigest()[:48]
             existing_attempt = booking_attempts.get(fingerprint)
+            if (
+                existing_attempt is not None
+                and existing_attempt.get("status") in {"declined", "failed"}
+                and existing_attempt.get("turn", turn_diagnostics["turn"]) < turn_diagnostics["turn"]
+            ):
+                # A deliberate new caller turn can renew consent or correct a
+                # failed attempt. Duplicate tool calls in the same LLM turn remain blocked.
+                del booking_attempts[fingerprint]
+                existing_attempt = None
             if existing_attempt is not None:
                 if existing_attempt.get("status") == "completed":
                     await emit_booking_result(
@@ -1595,7 +1597,7 @@ async def _run_session(
 
             # Set the guard before the first await that can request approval.
             # A duplicated model tool call for identical details is now blocked.
-            booking_attempts[fingerprint] = {"status": "awaiting_approval"}
+            booking_attempts[fingerprint] = {"status": "awaiting_approval", "turn": turn_diagnostics["turn"]}
 
             approved = await gate.request(
                 worker.rtvi,
@@ -1614,7 +1616,7 @@ async def _run_session(
                 },
             )
             if not approved:
-                booking_attempts[fingerprint] = {"status": "declined"}
+                booking_attempts[fingerprint]["status"] = "declined"
                 await emit_booking_result(calendar_booked=False, error_code="booking_not_approved")
                 await params.result_callback({
                     "ok": False,
@@ -1687,7 +1689,7 @@ async def _run_session(
 
             latest_slot = await find_bookable_slot(start)
             if latest_slot != slot:
-                booking_attempts[fingerprint] = {"status": "failed"}
+                booking_attempts[fingerprint]["status"] = "failed"
                 await emit_booking_result(calendar_booked=False, error_code="calendar_slot_unavailable")
                 await params.result_callback({
                     "ok": False,
@@ -1738,7 +1740,7 @@ async def _run_session(
             booking_uid = result.get("uid")
             starts_at = result.get("start")
             if not isinstance(booking_uid, str) or not isinstance(starts_at, str):
-                booking_attempts[fingerprint] = {"status": "uncertain"}
+                booking_attempts[fingerprint]["status"] = "uncertain"
                 await emit_booking_result(calendar_booked=False, error_code="calendar_booking_result_incomplete")
                 await params.result_callback({
                     "ok": False,
@@ -1774,21 +1776,21 @@ async def _run_session(
                 "dashboardSaved": logged,
                 "dashboardNote": None if logged else "The calendar provider confirmed the consultation, but the dashboard could not save its firm record. Tell the caller the consultation booking exists but staff must verify the dashboard record; do not claim that both systems were updated.",
             }
-            booking_attempts[fingerprint] = {
+            booking_attempts[fingerprint].update({
                 "status": "completed",
                 "dashboardSaved": logged,
                 "result": success_result,
-            }
+            })
             await emit_booking_result(calendar_booked=True, dashboard_saved=logged)
             await params.result_callback(success_result)
         except (ValueError, CalComError) as exc:
             if fingerprint and fingerprint in booking_attempts:
-                booking_attempts[fingerprint] = {"status": "failed", "errorCode": getattr(exc, "code", "calendar_validation_error")}
+                booking_attempts[fingerprint].update({"status": "failed", "errorCode": getattr(exc, "code", "calendar_validation_error")})
             await emit_booking_result(calendar_booked=False, error_code=getattr(exc, "code", "calendar_validation_error"))
             await params.result_callback({"ok": False, "code": getattr(exc, "code", "calendar_validation_error"), "message": str(exc)})
         except Exception as exc:
             if fingerprint and fingerprint in booking_attempts:
-                booking_attempts[fingerprint] = {"status": "uncertain", "errorCode": "calendar_internal_error"}
+                booking_attempts[fingerprint].update({"status": "uncertain", "errorCode": "calendar_internal_error"})
             tool_logger.error(
                 "Calendar booking failed unexpectedly (session=%s exception_type=%s)",
                 session_id,
