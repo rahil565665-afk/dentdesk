@@ -2,7 +2,7 @@
 
 Run with: python agent/call_scenario_harness.py
 This is a scripted control-flow simulation. It uses production phone/prompt/retry
-policies with fake model, calendar and approval adapters; it never calls providers.
+policies with fake model and calendar adapters; it never calls providers.
 """
 
 from __future__ import annotations
@@ -161,7 +161,12 @@ class ScriptedLegalIntakeCall:
             return f"The simulated calendar has an opening on {self.pending_slot}. Would you like that time?"
 
         if self.state == "slot_confirmation":
-            if lowered in {"yes", "yes please", "yes please book that time", "book it", "confirm"}:
+            if lowered in {"that works", "that is fine", "sounds good"}:
+                return (
+                    f"I have {self.pending_slot} for you. Would you like me to book that time? "
+                    "Please say yes, please book that time, or no."
+                )
+            if lowered in {"yes, please book that time", "yes please book that time", "book it", "please book it", "confirm"}:
                 if not self.pending_slot or not self.calendar.recheck_slot(self.pending_slot):
                     self.pending_slot = self.calendar.next_opening()
                     return (
@@ -172,7 +177,17 @@ class ScriptedLegalIntakeCall:
                 self.state = "booked"
                 message = (
                     f"Your simulated consultation is confirmed for {self.pending_slot}. "
-                    "This offline rehearsal used a fake calendar; no real     def resume_after_interruption(self) -> str:
+                    "This offline rehearsal used a fake calendar; no real appointment was created."
+                )
+                return message
+            return "I have not booked anything. Would you like another available time, or would you like me to book the time I just offered?"
+
+        if self.state == "booked":
+            return "The simulated consultation is confirmed. Is there anything else I can help with?"
+
+        return "I'm sorry, I couldn't continue that test scenario."
+
+    def resume_after_interruption(self) -> str:
         """Restore the call by rechecking the slot and requiring fresh spoken consent."""
         if self.state != "slot_confirmation" or not self.pending_slot:
             raise RuntimeError("This rehearsal is not at a resumable consultation-time step.")
@@ -196,17 +211,6 @@ class ScriptedLegalIntakeCall:
             )
         self.transcript.append(TranscriptLine("assistant", response))
         return response
-
-ability"
-            return "The booking was not approved. No calendar change was made."
-        self.booking_result = self.calendar.create_booking(self.contact, self.pending_slot)
-        self.state = "booked"
-        message = (
-            "The simulated consultation is confirmed. This rehearsal used a fake calendar; "
-            "no real appointment, email or webhook was created."
-        )
-        self.transcript.append(TranscriptLine("assistant", message))
-        return message
 
     def report(self) -> dict[str, Any]:
         return {
@@ -249,10 +253,6 @@ def _retry_policy_scenarios() -> dict[str, bool]:
 
 
 def run_resume_recovery_scenario() -> dict[str, Any]:
-    """Rehearse a socket drop after time selection and before explicit approval."""
-    call = ScriptedLegalIntakeCall()
-    call.caller("I'd like to book an appointment.")
-    call.caller("Jordan Reed. My def run_resume_recovery_scenario() -> dict[str, Any]:
     """Rehearse a socket drop after time selection and before fresh spoken consent."""
     call = ScriptedLegalIntakeCall()
     call.caller("I'd like to book an appointment.")
@@ -270,19 +270,26 @@ def run_resume_recovery_scenario() -> dict[str, Any]:
     recovery_message = call.resume_after_interruption()
     no_write_before_reconfirmation = call.calendar.bookings == [] and call.booking_result is None
     fresh_availability_check = call.calendar.availability_reads == 2 and call.pending_slot == stale_slot
-    call.caller("Yes, please book that time.")
-    fresh_spoken_consent_accepted = call.state == "booked" and len(call.calendar.bookings) == 1
-    exactly_one_simulated_write = call.state == "booked" and len(call.calendar.bookings) == 1
+    vague_response_still_safe = call.caller("That works.") and call.calendar.bookings == []
+    fresh_confirmation = call.caller("Yes, please book that time.")
+    spoken_consent_accepted = call.state == "booked" and len(call.calendar.bookings) == 1
     return {
-        "passed": all((no_write_before_reconfirmation, fresh_availability_check, fresh_spoken_consent_accepted, exactly_one_simulated_write)),
+        "passed": all((no_write_before_reconfirmation, fresh_availability_check, vague_response_still_safe, spoken_consent_accepted)),
         "scenario": "resume_after_time_selection_before_spoken_confirmation",
         "providerCalls": 0,
         "realCalendarWrites": 0,
         "noWriteBeforeReconfirmation": no_write_before_reconfirmation,
         "freshAvailabilityCheck": fresh_availability_check,
-        "freshSpokenConsentAccepted": fresh_spoken_consent_accepted,
-        "exactlyOneSimulatedWrite": exactly_one_simulated_write,
-        "recoveryMessage": recoverdef run_full_call_scenario() -> dict[str, Any]:
+        "vagueResponseDidNotBook": vague_response_still_safe,
+        "freshSpokenConsentAccepted": spoken_consent_accepted,
+        "exactlyOneSimulatedWrite": spoken_consent_accepted,
+        "recoveryMessage": recovery_message,
+        "confirmationMessage": fresh_confirmation,
+        "call": call.report(),
+    }
+
+
+def run_full_call_scenario() -> dict[str, Any]:
     call = ScriptedLegalIntakeCall()
     call.caller("I'd like to book an appointment.")
     call.caller("Jordan Reed. My email is jordan@example.test.")
@@ -302,7 +309,7 @@ def run_resume_recovery_scenario() -> dict[str, Any]:
         "uses_live_firm_local_date": "Current firm-local date and time:" in prompt,
         "country_answer_is_not_reasked": ("Do not ask for the country or code" in prompt and "again after it has been answered" in prompt),
         "booking_intent_survives_conflict_screening": "Do not abandon or interrupt that booking flow" in prompt,
-        "demo_transfer_is_not_misrepresented": "Never say \\"please hold while I transfer you\\"" in prompt,
+        "demo_transfer_is_not_misrepresented": "Never say \"please hold while I transfer you\"" in prompt,
     }
     phone_contract = (
         call.contact.get("phone") == "+14155550100"
@@ -344,4 +351,11 @@ def run_resume_recovery_scenario() -> dict[str, Any]:
     }
 
 
-)
+def main() -> int:
+    report = run_full_call_scenario()
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return 0 if report["passed"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
