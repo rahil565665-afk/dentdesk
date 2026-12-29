@@ -49,8 +49,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         )
 
         initializations = [
-            index
-            for index, node in enumerate(run_session.body)
+            node
+            for node in ast.walk(run_session)
             if isinstance(node, ast.Assign)
             and any(isinstance(target, ast.Name) and target.id == "system_instruction" for target in node.targets)
             and isinstance(node.value, ast.Call)
@@ -58,8 +58,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
             and node.value.func.id == "_legal_intake_prompt_context"
         ]
         extensions = [
-            index
-            for index, node in enumerate(run_session.body)
+            node
+            for node in ast.walk(run_session)
             if isinstance(node, ast.AugAssign)
             and isinstance(node.target, ast.Name)
             and node.target.id == "system_instruction"
@@ -67,9 +67,9 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
 
         self.assertEqual(len(initializations), 1, "Every voice mode must initialize the firm-specific base prompt exactly once.")
         self.assertTrue(extensions, "Text-only and recovered sessions must be able to append their safety instructions.")
-        self.assertLess(initializations[0], min(extensions), "The base prompt must exist before any optional prompt extension.")
+        self.assertLess(initializations[0].lineno, min(node.lineno for node in extensions), "The base prompt must exist before any optional prompt extension.")
 
-        initialization = run_session.body[initializations[0]]
+        initialization = initializations[0]
         self.assertTrue(
             any(keyword.arg == "live_audio" and isinstance(keyword.value, ast.Name) and keyword.value.id == "use_live_voice"
                 for keyword in initialization.value.keywords),
