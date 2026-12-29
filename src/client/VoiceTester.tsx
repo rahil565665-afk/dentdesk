@@ -994,7 +994,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     let websocketConnectAttempted = false;
     runAbortRef.current = runController;
     try {
-      const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id, resumeSession, selectedTextOnly);
+      const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id, resumeSession, selectedTextOnly, prewarmSession);
       const startupStartedAt = performance.now();
       let clientForStartupMetrics: PipecatClient | null = null;
       const startupMetricQueue = createTransportReadyMessageQueue((metric: { stage: string; elapsedMs: number }) => {
@@ -1172,6 +1172,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             endCallTimerRef.current = null;
             clearTurnResponseTimer();
             if (prewarmSession && !prewarmActivated && !wasIntentionalEnd && !sessionFailed) {
+              runController.abort();
+              if (runAbortRef.current === runController) runAbortRef.current = null;
+              startingRef.current = false;
+              activatePrewarmedSessionRef.current = null;
               setPrewarming(false);
               setPrewarmReady(false);
               setError('The background voice session was interrupted. Start the voice test to reconnect.');
@@ -2314,8 +2318,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       clientForStartupMetrics = client;
       clientRef.current = client;
       setAudioClient(client);
-      voicePhaseRef.current = 'connecting';
-      setStatus('connecting');
+      voicePhaseRef.current = prewarmSession ? 'idle' : 'connecting';
+      setStatus(prewarmSession ? 'idle' : 'connecting');
       llmRetryInProgressRef.current = false;
 
       const startMicrophoneCapture = () => {
@@ -2331,7 +2335,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             prewarmActivated
             || runController.signal.aborted
             || clientRef.current !== client
-            || !serverReadyRef.current
           ) return;
           prewarmActivated = true;
           setPrewarmReady(false);
@@ -2343,7 +2346,16 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             // Start both browser audio operations directly from the user's click.
             // The prebuffer now captures only after activation; the socket and Gemini
             // session are already warm, so no startup audio is lost during networking.
-            const prebuffer = new VoiceAudioPrebuffer({ maxBufferSeconds: 8 });
+            const prebuffer = new VoiceAudioPrebuffer({
+              maxBufferSeconds: 8,
+              onOverflow: (droppedSeconds) => {
+                console.warn('[CounselDesk voice startup]', {
+                  event: 'microphone-prebuffer-overflow',
+                  droppedSeconds: Math.round(droppedSeconds * 100) / 100,
+                  at: new Date().toISOString(),
+                });
+              },
+            });
             voicePrebufferRef.current = prebuffer;
             prebufferStartPromise = prebuffer.start(runController.signal);
             startupPrebufferFlushed = false;
