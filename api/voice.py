@@ -1,3 +1,3 @@
-"""Shared Vercel Python Function for authenticated firm tool/control sessions; browser media uses Google Gemini Live WebRTC."""
+"""Shared Vercel Python Function for authenticated firm voice sessions; browser media uses this Pipecat audio WebSocket."""
 
 from agent.main import APP as app
