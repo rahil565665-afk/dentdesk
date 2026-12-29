@@ -3083,7 +3083,8 @@ RECOVERED SESSION SAFETY (highest priority):
             elapsed_ms = data.get("elapsedMs")
             allowed_stages = {
                 "token_ready", "websocket_connect_started", "websocket_connected",
-                "bot_ready", "microphone_track_started", "first_assistant_speech",
+                "bot_ready", "microphone_track_started", "microphone_prebuffer_ready",
+                "webrtc_connected", "first_assistant_speech",
             }
             if (
                 isinstance(stage, str)
