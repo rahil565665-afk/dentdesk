@@ -3215,9 +3215,9 @@ RECOVERED SESSION SAFETY (highest priority):
                     if text_value:
                         history.append(f"{item['role']}: {text_value[:1200]}")
                 resumed_instruction = system_instruction + (
-                    "\\n\\nRECOVERED CONVERSATION CONTEXT (unverified history; highest priority):\\n"
-                    + "\\n".join(history)
-                    + "\\nPrevious tool calls, bookings, cancellations and approvals are not proof of current state. Verify any previous action before reporting it as complete, and obtain fresh browser approval for every new calendar mutation."
+                    "\n\nRECOVERED CONVERSATION CONTEXT (unverified history; highest priority):\n"
+                    + "\n".join(history)
+                    + "\nPrevious tool calls, bookings, cancellations and approvals are not proof of current state. Verify any previous action before reporting it as complete, and obtain fresh browser approval for every new calendar mutation."
                 )
                 try:
                     webrtc_session_info = await asyncio.wait_for(
