@@ -29,6 +29,17 @@ import {
   shouldRecoverFromFatalVoiceError,
 } from './voice-session.js';
 
+test('voice tester warms the real Python route and preconnects an idle browser session', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.match(source, /fetch\('\/api\/voice'/);
+  assert.doesNotMatch(source, /fetch\('\/api\/voice\/health'/);
+  assert.match(source, /makeWebSocketUrl\(agentUrl: string, tenantId: string, resume = false, textOnly = false, prewarm = false\)/);
+  assert.match(source, /start\(\{ prewarm: true \}\)/);
+  assert.match(source, /repair\.session\.prewarm\.ready/);
+  assert.match(source, /repair\.session\.start/);
+  assert.match(source, /activatePrewarmedSessionRef\.current/);
+});
+
 test('voice heartbeat checks run every five seconds and use a thirty-second acknowledgement threshold', () => {
   assert.equal(VOICE_HEARTBEAT_INTERVAL_MS, 5_000);
   assert.equal(VOICE_HEARTBEAT_TIMEOUT_MS, 30_000);
