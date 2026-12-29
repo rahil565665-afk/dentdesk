@@ -325,3 +325,25 @@ test('voice startup skips the health request and uses the dedicated microphone m
   assert.match(source, /await browserMediaManager\.updateMic\(deviceId\)/);
   assert.doesNotMatch(source, /setTimeout\(resolve, 450\)/);
 });
+
+
+test('WebSocket startup audio buffer is bounded and drains frames in order once Pipecat is ready', () => {
+  const source = readFileSync(new URL('./bounded-websocket-transport.ts', import.meta.url), 'utf8');
+  assert.match(source, /MAX_PRE_READY_BUFFER_SECONDS = 8/);
+  assert.match(source, /MAX_PRE_READY_BUFFER_BYTES/);
+  assert.match(source, /handleUserAudioStream\(data: ArrayBuffer\)/);
+  assert.match(source, /this\.state !== 'ready' \|\| this\.flushingPendingAudio/);
+  assert.match(source, /pendingAudio\.shift\(\)/);
+  assert.match(source, /await this\._sendAudioInput\(frame\)/);
+  assert.match(source, /override sendReadyMessage\(\)/);
+});
+
+test('browser starts the WebSocket microphone before the control connection is ready', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  const start = source.split('async function start(')[1]?.split('\n  function stop()')[0] ?? '';
+  assert.match(source, /new BoundedWebSocketTransport/);
+  assert.match(source, /new WavMediaManager\(512, 16_000\)/);
+  assert.match(source, /if \(!browserAudioReady\) return/);
+  assert.match(source, /browserMediaManager\.enableMic\(true\)/);
+  assert.doesNotMatch(source, /GeminiLiveWebRTCClient|VoiceAudioPrebuffer/);
+});
