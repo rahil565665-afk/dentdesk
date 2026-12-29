@@ -1270,40 +1270,6 @@ async def _run_session(
             and _caller_explicitly_confirmed_booking(context.get_messages())
         )
 
-g() -> bool:
-        """Require the latest caller turn to affirm the assistant's explicit booking confirmation."""
-        messages = context.get_messages()
-        if not isinstance(messages, list):
-            return False
-        user_index = next(
-            (
-                index for index in range(len(messages) - 1, -1, -1)
-                if isinstance(messages[index], dict) and messages[index].get("role") == "user"
-            ),
-            None,
-        )
-        if user_index is None:
-            return False
-        caller_text = _message_text(messages[user_index].get("content")).casefold().strip()
-        if not caller_text or latest_caller_withdrew_booking():
-            return False
-        affirmative = re.match(
-            r"^(?:yes|yeah|yep|correct|that's right|that is right|sounds good|"
-            r"book it|please book|go ahead|proceed|confirm(?:ed)?|i confirm)\b",
-            caller_text,
-        )
-        if not affirmative:
-            return False
-        for item in reversed(messages[:user_index]):
-            if not isinstance(item, dict) or item.get("role") != "assistant":
-                continue
-            assistant_text = _message_text(item.get("content")).casefold()
-            return bool(re.search(
-                r"\b(confirm|correct|right|book|schedule|appointment|consultation|time|slot)\b",
-                assistant_text,
-            ))
-        return False
-
     async def find_bookable_slot(
         target_start: datetime,
         *,
@@ -1812,7 +1778,7 @@ g() -> bool:
                 await params.result_callback({
                     "ok": False,
                     "code": "booking_consent_withdrawn",
-                    "message": "The caller withdrew consent. Nothing was booked. Do not submit or request approval again unless the caller makes a new request.",
+                    "message": "The caller's latest turn no longer confirms this exact appointment. Nothing was booked. Ask whether they still want this time before trying again.",
                 })
                 return
 
