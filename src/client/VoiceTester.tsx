@@ -947,6 +947,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       )
       : [];
     const resumeSession = options.resume === true && resumeMessages.length > 0;
+    const greetingGateRequired = !selectedTextOnly && !resumeSession;
     const repeatInterruptedAssistantSpeech = resumeSession
       && interruptedAssistantSpeechRef.current
       && !selectedTextOnly;
@@ -1074,7 +1075,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       // Capture the caller as soon as Start is clicked. The short speech-focused
       // PCM buffer is sent through the authenticated Vercel socket after connect,
       // then the regular Pipecat microphone stream takes over.
-      if (!selectedTextOnly && !prewarmSession) {
+      if (!selectedTextOnly && !prewarmSession && !greetingGateRequired) {
         const prebuffer = new VoiceAudioPrebuffer({
           maxBufferSeconds: 8,
           onOverflow: (droppedSeconds) => {
@@ -1798,7 +1799,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             lastVoiceActivityRef.current = Date.now();
             botSpeakingRef.current = false;
             interruptedAssistantSpeechRef.current = false;
-            if (prewarmSession && prewarmActivated && !prewarmGreetingMicReleased) {
+            if (greetingGateRequired && !prewarmGreetingMicReleased) {
               prewarmGreetingPlaybackStopped = true;
               maybeStartMicrophoneAfterGreeting?.();
             }
@@ -2245,7 +2246,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               setStatus('connecting');
             }
             if (message.type === 'repair.session.greeting.dispatched') {
-              if (prewarmSession && prewarmActivated && !prewarmGreetingMicReleased) {
+              if (greetingGateRequired && !prewarmGreetingMicReleased) {
                 prewarmGreetingDispatched = true;
                 maybeStartMicrophoneAfterGreeting?.();
               }
@@ -2390,6 +2391,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
 
       const startMicrophoneCapture = () => {
         if (!browserAudioReady || !voiceTransportConnected || !startupPrebufferFlushed) return;
+        if (greetingGateRequired && !prewarmGreetingMicReleased) return;
         if (microphoneStartRequestedRef.current || runController.signal.aborted || clientRef.current !== client) return;
         microphoneStartRequestedRef.current = true;
         requestMicrophoneStart?.();
@@ -2526,8 +2528,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
 
       maybeStartMicrophoneAfterGreeting = () => {
         if (
-          !prewarmSession
-          || !prewarmActivated
+          !greetingGateRequired
           || !shouldReleaseMicrophoneAfterGreeting(
             prewarmGreetingDispatched,
             prewarmGreetingPlaybackStopped,
@@ -2538,6 +2539,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         ) return;
         prewarmGreetingMicReleased = true;
         if (prewarmGreetingGuardTimer !== null) window.clearTimeout(prewarmGreetingGuardTimer);
+        startupPrebufferFlushed = false;
+        startupPrebufferFinished = false;
         prewarmGreetingGuardTimer = null;
         const prebuffer = new VoiceAudioPrebuffer({
           maxBufferSeconds: 8,
@@ -2760,6 +2763,21 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       };
       if (!selectedTextOnly) rolloverTimerRef.current = window.setTimeout(maybeRollover, VOICE_CONNECTION_ROLLOVER_MS);
       lastHeartbeatAckRef.current = Date.now();
+      if (greetingGateRequired && !prewarmSession) {
+        prewarmGreetingGuardTimer = window.setTimeout(() => {
+          prewarmGreetingGuardTimer = null;
+          if (
+            runController.signal.aborted
+            || clientRef.current !== client
+            || prewarmGreetingMicReleased
+          ) return;
+          sessionFailed = true;
+          setError('The opening greeting did not finish playing. Your microphone has not been activated. End this test call and start a new one.');
+          voicePhaseRef.current = 'error';
+          setStatus('error');
+          void client.disconnect().catch(() => {});
+        }, 30_000);
+      }
       await client.connect({ wsUrl: websocketUrl, token: tokenData.token });
       if (!runController.signal.aborted && clientRef.current === client && !sessionFailed) {
         // Pipecat only permits sendClientMessage after connect() has resolved.
