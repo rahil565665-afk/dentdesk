@@ -2231,11 +2231,10 @@ async def _run_session(
             handler=track_tool(finish_call, mutating=True),
         ),
     ]
-    if text_only:
+    if text_only and not tool_bridge_only:
         # This authenticated smoke mode is read-only by construction. Even if
         # the model ignores the prompt, no booking, cancellation, handoff or
         # call-ending function is registered with it.
-        if text_only and not tool_bridge_only:
         schemas = schemas[:1]
     webrtc_tool_handlers = {
         schema.name: schema.handler for schema in schemas if schema.handler is not None
@@ -2244,7 +2243,7 @@ async def _run_session(
     tools = ToolsSchema(standard_tools=schemas)
     system_instruction = _legal_intake_prompt_context(clinic, live_audio=tool_bridge_only or use_live_voice)
     webrtc_session_info: dict[str, str] | None = None
-    if tool_bridge_only:
+    if tool_bridge_only and not resume_requested:
         try:
             webrtc_session_info = await asyncio.wait_for(
                 asyncio.to_thread(
@@ -3396,7 +3395,7 @@ RECOVERED SESSION SAFETY (highest priority):
             "calendarConfigurationError": cal_error_code,
             "registeredTools": (
                 ["open_consultation_slots"]
-                if text_only
+                if text_only and not tool_bridge_only
                 else [
                     "open_consultation_slots",
                     "book_initial_consultation",
