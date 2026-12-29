@@ -129,7 +129,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
             "The tools schema must be initialized before it is passed to either consumer.",
         )
 
-    def test_receptionist_prompt_keeps_direct_booking_intent_and_never_claims_a_real_transfer(self):    def test_receptionist_prompt_keeps_direct_booking_intent_and_never_claims_a_real_transfer(self):
+    def test_receptionist_prompt_keeps_direct_booking_intent_and_never_claims_a_real_transfer(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
         prompt = _legal_intake_prompt_context({
             "tenant_id": TENANT_A,
