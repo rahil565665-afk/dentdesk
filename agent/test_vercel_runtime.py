@@ -1190,10 +1190,26 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
             {"role": "assistant", "content": "Please confirm if this is correct."},
             {"role": "user", "content": "Yes, it is correct."},
         ]))
+        self.assertTrue(_caller_explicitly_confirmed_booking([
+            {"role": "assistant", "content": "Please confirm if this is correct so I can finalize the booking."},
+            {"role": "user", "content": "It's correct."},
+        ]))
+        self.assertTrue(_caller_explicitly_confirmed_booking([
+            {"role": "assistant", "content": "Do you confirm this booking request?"},
+            {"role": "user", "content": "I do."},
+        ]))
+        self.assertTrue(_caller_explicitly_confirmed_booking([
+            {"role": "assistant", "content": "Please confirm your consultation booking."},
+            {"role": "user", "content": "I agree."},
+        ]))
         self.assertFalse(_caller_explicitly_confirmed_booking([
             {"role": "assistant", "content": "I have your callback number as +1 333 444 5555."},
             {"role": "assistant", "content": "Is that correct?"},
             {"role": "user", "content": "Yes, that's correct."},
+        ]))
+        self.assertFalse(_caller_explicitly_confirmed_booking([
+            {"role": "assistant", "content": "Is your phone number correct?"},
+            {"role": "user", "content": "I do."},
         ]))
         self.assertTrue(_caller_explicitly_confirmed_booking([
             {"role": "assistant", "content": "Would you like me to book this time?"},
@@ -1211,6 +1227,31 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
             {"role": "assistant", "content": "Please confirm this appointment."},
             {"role": "user", "content": "No, do not book it."},
         ]))
+
+    def test_prewarms_keep_microphone_closed_until_greeting_response_has_finished(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        session = source.split("async def _run_session(", 1)[1].split(
+            "\n\n@APP.websocket", 1
+        )[0]
+        self.assertIn('"greeting_dispatched": False', source)
+        self.assertIn('@assistant_aggregator.event_handler("on_assistant_turn_stopped")', session)
+        self.assertIn('"repair.session.greeting.dispatched"', session)
+        self.assertIn('session_diagnostics.get("call_started")', session)
+        self.assertIn('not session_diagnostics.get("greeting_dispatched")', session)
+
+    def test_agent_checks_specific_requested_times_and_logs_preflight_vs_provider_writes(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        self.assertIn("If the caller proposes a specific date/time", source)
+        self.assertIn('"booking_preflight_rejected"', source)
+        self.assertIn('"booking_provider_create_started"', source)
+        self.assertIn('"booking_provider_create_confirmed"', source)
+        self.assertIn('"booking_provider_create_rejected"', source)
+        booking = source.split("async def create_booking(params: FunctionCallParams)", 1)[1].split(
+            "async def reschedule_booking", 1
+        )[0]
+        self.assertIn('code="booking_caller_confirmation_required"', booking)
+        self.assertIn('provider="agent"', booking)
+        self.assertIn('provider="calcom"', booking)
 
     def test_voice_runtime_supports_idle_prewarm_and_delays_greeting_until_user_starts(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
