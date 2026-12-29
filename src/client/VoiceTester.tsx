@@ -55,6 +55,7 @@ const transcriptCache = new Map<string, Transcript[]>();
 
 const TURN_RESPONSE_TIMEOUT_MS = VOICE_RESPONSE_WARNING_MS;
 const VOICE_CONNECTION_ROLLOVER_MS = 240_000;
+const INTERNAL_WEBRTC_START_SIGNAL = '__COUNSELDESK_START_CALL__';
 
 function BotAudioOutput({
   client,
@@ -1123,7 +1124,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           googleTranscriptBuffersRef.current.set(transcriptId, { role: source, text: nextText });
 
           if (source === 'user') {
-            if (nextText) handleUserTranscript({ text: nextText, final: eventType === 'output.transcript.stop' }, clientRef.current);
+            if (nextText && nextText !== INTERNAL_WEBRTC_START_SIGNAL) {
+              handleUserTranscript({ text: nextText, final: eventType === 'output.transcript.stop' }, clientRef.current);
+            }
             if (eventType === 'output.transcript.stop') googleTranscriptBuffersRef.current.delete(transcriptId);
           } else {
             if (eventType !== 'output.transcript.stop') {
@@ -1199,6 +1202,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         interactionId?: unknown;
         authToken?: unknown;
         model?: unknown;
+        resumed?: unknown;
       }) => {
         if (googleConnectStarted || selectedTextOnly || runController.signal.aborted) return;
         const interactionId = typeof interaction.interactionId === 'string' ? interaction.interactionId : '';
@@ -1220,11 +1224,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           onState: (state) => {
             console.info('[CounselDesk Gemini WebRTC]', { event: 'connection-state', state, at: new Date().toISOString() });
             if (state === 'connected') {
-              try {
-                voicePrebufferRef.current?.startStreaming();
-              } catch (cause) {
-                setError(cause instanceof Error ? cause.message : 'The microphone buffer could not start streaming.');
-              }
               microphoneReadyRef.current = true;
               microphoneStartRequestedRef.current = true;
               microphoneRecoveryAttempts = 0;
@@ -1258,6 +1257,20 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           await liveClient.close();
           return;
         }
+
+        // This internal text turn makes Gemini speak the firm's configured
+        // opening greeting. It is hidden from the caller transcript; any caller
+        // audio captured during setup is replayed immediately afterwards.
+        if (interaction.resumed !== true) {
+          liveClient.sendText(INTERNAL_WEBRTC_START_SIGNAL);
+        }
+        try {
+          voicePrebufferRef.current?.startStreaming();
+        } catch (cause) {
+          setError(cause instanceof Error ? cause.message : 'The microphone buffer could not start streaming.');
+        }
+        microphoneReadyRef.current = true;
+        microphoneStartRequestedRef.current = true;
         flushPendingGoogleToolResults();
         console.info('[CounselDesk Gemini WebRTC]', {
           event: 'connected',
