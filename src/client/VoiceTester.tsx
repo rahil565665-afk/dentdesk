@@ -1305,6 +1305,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             audioTracks: stream.getAudioTracks().length,
             at: new Date().toISOString(),
           });
+          recordStartupMetric('microphone_prebuffer_ready');
         }).catch((cause: unknown) => {
           if (runController.signal.aborted) return;
           const name = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
@@ -2066,6 +2067,11 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               rejected_range_count?: unknown;
               rejected_working_hours_count?: unknown;
               enabled_working_days?: unknown;
+              interactionId?: unknown;
+              authToken?: unknown;
+              model?: unknown;
+              isError?: unknown;
+              result?: unknown;
             };
 
             if (message.type === 'repair.webrtc.session.ready') {
