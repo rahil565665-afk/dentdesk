@@ -2241,6 +2241,7 @@ async def _run_session(
     }
     external_tool_execution_lock = asyncio.Lock()
     webrtc_tool_tasks: set[asyncio.Task[Any]] = set()
+    webrtc_tool_call_ids: set[str] = set()
     tools = ToolsSchema(standard_tools=schemas)
     system_instruction = _legal_intake_prompt_context(clinic, live_audio=tool_bridge_only or use_live_voice)
     webrtc_session_info: dict[str, str] | None = None
@@ -3374,24 +3375,27 @@ RECOVERED SESSION SAFETY (highest priority):
                     "result": {"error": "The receptionist tool request was too large or invalid."},
                 })
                 return
-            if any(
-                getattr(task, "tool_call_id", None) == tool_call_id
-                for task in webrtc_tool_tasks
-            ):
+            if tool_call_id in webrtc_tool_call_ids:
                 return
             await worker.rtvi.send_server_message({
                 "type": "repair.webrtc.tool.started",
                 "toolCallId": tool_call_id,
                 "toolName": tool_name,
             })
+            webrtc_tool_call_ids.add(tool_call_id)
             task = asyncio.create_task(
                 execute_webrtc_tool_call(tool_call_id, tool_name, arguments)
             )
-            # A task-local attribute is only for duplicate suppression within
-            # this one session; the actual task registry remains in memory.
-            setattr(task, "tool_call_id", tool_call_id)
             webrtc_tool_tasks.add(task)
-            task.add_done_callback(webrtc_tool_tasks.discard)
+
+            def on_webrtc_tool_task_done(
+                finished: asyncio.Task[Any],
+                call_id: str = tool_call_id,
+            ) -> None:
+                webrtc_tool_tasks.discard(finished)
+                webrtc_tool_call_ids.discard(call_id)
+
+            task.add_done_callback(on_webrtc_tool_task_done)
             return
         if message.type != "repair.approval.response" or not isinstance(message.data, dict):
             return
@@ -3607,6 +3611,7 @@ RECOVERED SESSION SAFETY (highest priority):
         if pending_webrtc_tasks:
             await asyncio.gather(*pending_webrtc_tasks, return_exceptions=True)
         webrtc_tool_tasks.clear()
+        webrtc_tool_call_ids.clear()
         audio_ingress_watchdog_task.cancel()
         try:
             await audio_ingress_watchdog_task
