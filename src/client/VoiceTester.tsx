@@ -2338,6 +2338,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                   || bookingErrorCode === 'booking_consent_withdrawn'
                   || bookingErrorCode === 'booking_consent_changed'
                   ? 'The final spoken booking confirmation was not recognized or was changed. Nothing was sent to Cal.com. Please ask the caller to confirm the exact appointment again.'
+                  : bookingErrorCode === 'calendar_required_hidden_field'
+                  ? 'Cal.com has a required hidden field that the caller cannot provide. Nothing was submitted. The firm must correct the event-type configuration; this test does not notify staff or schedule a callback.'
                   : bookingErrorCode === 'calendar_required_fields_missing'
                     || bookingErrorCode === 'calendar_booking_fields_invalid'
                       ? 'The calendar requires additional booking details. Nothing was submitted; collect the missing information before trying again.'
