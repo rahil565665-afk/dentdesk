@@ -75,6 +75,7 @@ test('all initial voice starts, including direct non-prewarmed fallback, wait fo
 
 test('booking failures explain whether the agent stopped before Cal.com or Cal.com rejected the POST', () => {
   const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.match(source, /calendar_required_hidden_field/);
   assert.match(source, /bookingErrorCode === 'booking_caller_confirmation_required'/);
   assert.match(source, /Nothing was sent to Cal\.com/);
   assert.match(source, /Cal\.com rejected the booking details/);
