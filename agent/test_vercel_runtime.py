@@ -497,7 +497,11 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         )[0]
         self.assertIn("Browser voice heartbeat %d received", handler)
         self.assertIn('session_diagnostics["heartbeats"] % 3', handler)
-        self.assertNotIn("_message_text", handler)
+        heartbeat = handler.split('if message.type == "repair.active.heartbeat":', 1)[1].split(
+            'if message.type == "repair.session.resume":', 1
+        )[0]
+        self.assertNotIn("_message_text", heartbeat)
+        self.assertNotIn("text_value", heartbeat)
 
     def test_text_smoke_steps_and_calendar_diagnostics_are_correlated_to_one_session(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
@@ -992,7 +996,9 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("authToken", helper)
         self.assertIn("GEMINI_WEBRTC_MODEL", helper)
         self.assertIn("GEMINI_WEBRTC_VOICE", helper)
-        self.assertIn("paid-tier Gemini API key", source)
+        self.assertIn("paid-tier", source)
+        self.assertIn("Gemini API key", source)
+        self.assertIn("Live Interactions access", source)
         self.assertNotIn("speechSynthesis", source)
         self.assertNotIn("SpeechSynthesisUtterance", source)
 
@@ -1036,7 +1042,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         )[0]
         self.assertIn("greeting = _opening_greeting(clinic)", setup)
         self.assertIn("webrtc_system_instruction", setup)
-        self.assertIn("speak this exact opening greeting once", setup)
+        self.assertIn("speak this exact", setup)
+        self.assertIn("opening greeting once, with no preamble", setup)
         self.assertIn("The internal start-call signal is not caller speech", setup)
 
 
