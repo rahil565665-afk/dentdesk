@@ -2563,7 +2563,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             errorName,
             at: new Date().toISOString(),
           });
-          setMicrophoneIssue(cause instanceof Error ? cause.message : 'The microphone could not be started after the opening greeting.');
+          sessionFailed = true;
+          setError(cause instanceof Error ? cause.message : 'The microphone could not be started after the opening greeting.');
+          setMicrophoneIssue('The microphone could not be started after the opening greeting. Restart the test call after checking browser microphone permission.');
+          voicePhaseRef.current = 'error';
+          setStatus('error');
+          void client.disconnect().catch(() => {});
         });
       };
 
