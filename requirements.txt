@@ -1,7 +1,7 @@
 # Python 3.11+
 pipecat-ai[google,cartesia,websocket]==1.16.0
 # Pipecat 1.16's Google integration requires Google GenAI SDK 3.x.
-google-genai>=3.2.0,<4.0
+google-genai>=3.7.0,<4.0
 fastapi==0.115.12
 uvicorn==0.34.0
 httpx==0.28.1

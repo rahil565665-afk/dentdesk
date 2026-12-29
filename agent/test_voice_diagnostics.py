@@ -231,6 +231,14 @@ class VoiceDiagnosticsTests(unittest.TestCase):
         self.assertEqual(watchdog.update(1_000, now_ms=25_000), "restored")
         self.assertIsNone(watchdog.update(0, now_ms=26_000))
 
+    def test_default_audio_ingress_watchdog_detects_and_retries_stalls_quickly(self):
+        watchdog = AudioIngressWatchdog()
+        self.assertIsNone(watchdog.update(5_999, now_ms=1_000))
+        self.assertEqual(watchdog.update(6_000, now_ms=2_000), "stalled")
+        self.assertIsNone(watchdog.update(6_000, now_ms=7_999))
+        self.assertEqual(watchdog.update(6_000, now_ms=8_000), "stalled")
+        self.assertEqual(watchdog.update(1_000, now_ms=8_500), "restored")
+
     def test_audio_ingress_watchdog_flags_a_track_that_never_delivers_its_first_frame(self):
         watchdog = AudioIngressWatchdog(stalled_after_ms=12_000)
         self.assertEqual(watchdog.update(None, now_ms=1_000), "stalled")

@@ -12,12 +12,14 @@ import re
 import secrets
 import traceback
 from functools import wraps
+from types import SimpleNamespace
 from datetime import datetime, time, timedelta, timezone
 from email.utils import parseaddr
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import jwt
+from google import genai
 from google.genai.types import HttpOptions, HttpRetryOptions
 from loguru import logger as pipecat_logger
 from fastapi import FastAPI, WebSocket
@@ -260,6 +262,50 @@ class VoicePipelineDiagnosticsObserver(BaseObserver):
                 "LLM dispatch observer failed (exception_type=%s)",
                 type(exc).__name__,
             )
+
+
+def _create_live_interaction_credentials(
+    api_key: str,
+    system_instruction: str,
+    schemas: list[FunctionSchema],
+) -> dict[str, str]:
+    """Create a private Gemini Live Interaction and mint its short-lived browser token."""
+    api = genai.Client(api_key=api_key, http_options=HttpOptions(api_version="v1beta"))
+    tools = [
+        {
+            "type": "function",
+            "name": schema.name,
+            "description": schema.description,
+            "parameters": {
+                "type": "object",
+                "properties": schema.properties,
+                "required": schema.required,
+            },
+        }
+        for schema in schemas
+        if schema.handler is not None
+    ]
+    model = os.getenv("GEMINI_WEBRTC_MODEL", "gemini-live-1").strip() or "gemini-live-1"
+    voice = os.getenv("GEMINI_WEBRTC_VOICE", "Fola").strip() or "Fola"
+    interaction = api.interactions.create(
+        model=model,
+        store=False,
+        system_instruction=system_instruction,
+        tools=tools,
+        generation_config={
+            "thinking_level": os.getenv("GEMINI_WEBRTC_THINKING_LEVEL", "minimal").strip() or "minimal",
+            "speech_config": [{"voice": voice, "language": "en-US"}],
+        },
+        api_version="v1beta",
+    )
+    interaction_id = getattr(interaction, "id", None)
+    if not isinstance(interaction_id, str) or not interaction_id:
+        raise RuntimeError("Gemini did not return a Live Interaction identifier.")
+    token = api.interactions.auth_tokens.create(interaction_id, api_version="v1beta")
+    auth_token = getattr(token, "auth_token", None)
+    if not isinstance(auth_token, str) or not auth_token:
+        raise RuntimeError("Gemini did not return an ephemeral Live Interaction token.")
+    return {"interactionId": interaction_id, "authToken": auth_token, "model": model}
 
 
 def _opening_greeting(config: dict[str, Any]) -> str:
@@ -1069,6 +1115,7 @@ async def _run_session(
     clinic: dict[str, Any],
     resume_requested: bool = False,
     text_only: bool = False,
+    tool_bridge_only: bool = False,
 ) -> bool:
     """Run one tenant-scoped Pipecat pipeline with preloaded firm configuration."""
     session_started_at = asyncio.get_running_loop().time()
@@ -2184,14 +2231,52 @@ async def _run_session(
             handler=track_tool(finish_call, mutating=True),
         ),
     ]
-    if text_only:
+    if text_only and not tool_bridge_only:
         # This authenticated smoke mode is read-only by construction. Even if
         # the model ignores the prompt, no booking, cancellation, handoff or
         # call-ending function is registered with it.
         schemas = schemas[:1]
+    webrtc_tool_handlers = {
+        schema.name: schema.handler for schema in schemas if schema.handler is not None
+    }
+    external_tool_execution_lock = asyncio.Lock()
+    webrtc_tool_tasks: set[asyncio.Task[Any]] = set()
+    webrtc_tool_call_ids: set[str] = set()
+    webrtc_transcript_ids: set[str] = set()
     tools = ToolsSchema(standard_tools=schemas)
-    system_instruction = _legal_intake_prompt_context(clinic, live_audio=use_live_voice)
-    if text_only:
+    system_instruction = _legal_intake_prompt_context(clinic, live_audio=tool_bridge_only or use_live_voice)
+    webrtc_session_info: dict[str, str] | None = None
+    webrtc_setup_error: str | None = None
+    if tool_bridge_only and not resume_requested:
+        greeting = _opening_greeting(clinic)
+        webrtc_system_instruction = system_instruction + (
+            "\n\nOPENING GREETING (highest priority for the first response): "
+            "When the browser sends its internal start-call signal, immediately speak this exact "
+            "opening greeting once, with no preamble, then listen to the caller: " + greeting
+            + "\nThe internal start-call signal is not caller speech. Never mention or repeat it."
+        )
+        try:
+            webrtc_session_info = await asyncio.wait_for(
+                asyncio.to_thread(
+                    _create_live_interaction_credentials,
+                    gemini_key,
+                    webrtc_system_instruction,
+                    schemas,
+                ),
+                timeout=35.0,
+            )
+        except Exception as exc:
+            webrtc_setup_error = (
+                "Gemini Live WebRTC could not be configured. This transport requires a paid-tier "
+                "Gemini API key with Live Interactions access. Check the firm's saved Gemini key "
+                "and billing tier."
+            )
+            session_logger.error(
+                "Gemini WebRTC interaction bootstrap failed (session=%s exception_type=%s)",
+                session_id,
+                type(exc).__name__,
+            )
+    if text_only and not tool_bridge_only:
         system_instruction += """
 
 AUTHENTICATED TEXT-ONLY TEST MODE (highest priority):
@@ -2931,13 +3016,73 @@ RECOVERED SESSION SAFETY (highest priority):
             turn_diagnostics["turn"],
         )
 
+    async def execute_webrtc_tool_call(
+        tool_call_id: str,
+        tool_name: str,
+        arguments: dict[str, Any],
+    ) -> None:
+        result_future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+
+        async def return_tool_result(result: Any) -> None:
+            if not result_future.done():
+                result_future.set_result(result)
+
+        tool_params = SimpleNamespace(
+            arguments=arguments,
+            tool_call_id=tool_call_id,
+            result_callback=return_tool_result,
+        )
+        is_error = False
+        result: Any
+        try:
+            handler = webrtc_tool_handlers[tool_name]
+            if handler is None:
+                raise RuntimeError("Tool handler is unavailable.")
+            # Run separately from the RTVI receive loop. Booking/reschedule/
+            # cancellation may wait for browser approval, and that approval
+            # must still be received on the same control connection.
+            async with external_tool_execution_lock:
+                await asyncio.wait_for(handler(tool_params), timeout=70.0)
+            if result_future.done():
+                result = result_future.result()
+            else:
+                result = {"ok": False, "message": "The receptionist did not return a tool result."}
+                is_error = True
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            is_error = True
+            result = {
+                "error": "The receptionist could not complete that operation. Please check the calendar and try again."
+            }
+            session_logger.warning(
+                "Gemini WebRTC tool execution failed (session=%s tool=%s exception_type=%s)",
+                session_id,
+                tool_name,
+                type(exc).__name__,
+            )
+        try:
+            await worker.rtvi.send_server_message({
+                "type": "repair.webrtc.tool.result",
+                "toolCallId": tool_call_id,
+                "toolName": tool_name,
+                "isError": is_error,
+                "result": result,
+            })
+        except (RuntimeError, OSError):
+            session_logger.warning(
+                "Gemini WebRTC tool result could not be delivered (session=%s tool=%s)",
+                session_id,
+                tool_name,
+            )
+
     @rtvi.event_handler("on_client_message")
     async def on_client_message(processor: Any, message: Any) -> None:
         nonlocal call_log_id, last_successful_availability_window
         data = message.data if isinstance(message.data, dict) else {}
 
         if message.type == "repair.text.input":
-            if not text_only:
+            if not text_only or tool_bridge_only:
                 return
             raw_input_id = data.get("inputId")
             input_id = raw_input_id if isinstance(raw_input_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{8,64}", raw_input_id) else ""
@@ -2985,7 +3130,7 @@ RECOVERED SESSION SAFETY (highest priority):
             })
             return
         if message.type == "repair.text.smoke.step.started":
-            if text_only:
+            if text_only and not tool_bridge_only:
                 step = data.get("step")
                 label = data.get("label")
                 if isinstance(step, int) and not isinstance(step, bool) and 1 <= step <= 3:
@@ -3009,7 +3154,8 @@ RECOVERED SESSION SAFETY (highest priority):
             elapsed_ms = data.get("elapsedMs")
             allowed_stages = {
                 "token_ready", "websocket_connect_started", "websocket_connected",
-                "bot_ready", "microphone_track_started", "first_assistant_speech",
+                "bot_ready", "microphone_track_started", "microphone_prebuffer_ready",
+                "webrtc_connected", "first_assistant_speech",
             }
             if (
                 isinstance(stage, str)
@@ -3063,7 +3209,7 @@ RECOVERED SESSION SAFETY (highest priority):
             # correlation with the active worker and its lifecycle.
             return
         if message.type == "repair.tool.diagnostic.ack":
-            if text_only:
+            if text_only and not tool_bridge_only:
                 raw_tool_call_id = data.get("toolCallId")
                 tool_call_id = (
                     raw_tool_call_id
@@ -3130,6 +3276,46 @@ RECOVERED SESSION SAFETY (highest priority):
                 "type": "repair.session.resumed" if restored else "repair.session.resume.failed",
                 "messageCount": restored,
             })
+            if tool_bridge_only and restored:
+                # Recreate the Live Interaction with bounded conversation context; prior
+                # tool executions and approvals are never assumed to have survived a drop.
+                history = []
+                for item in context.get_messages()[-20:]:
+                    if not isinstance(item, dict) or item.get("role") not in {"user", "assistant"}:
+                        continue
+                    text_value = _message_text(item.get("content")).strip()
+                    if text_value:
+                        history.append(f"{item['role']}: {text_value[:1200]}")
+                resumed_instruction = system_instruction + (
+                    "\n\nRECOVERED CONVERSATION CONTEXT (unverified history; highest priority):\n"
+                    + "\n".join(history)
+                    + "\nPrevious tool calls, bookings, cancellations and approvals are not proof of current state. Verify any previous action before reporting it as complete, and obtain fresh browser approval for every new calendar mutation."
+                )
+                try:
+                    webrtc_session_info = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            _create_live_interaction_credentials,
+                            gemini_key,
+                            resumed_instruction,
+                            schemas,
+                        ),
+                        timeout=35.0,
+                    )
+                    await worker.rtvi.send_server_message({
+                        "type": "repair.webrtc.session.ready",
+                        **webrtc_session_info,
+                        "resumed": True,
+                    })
+                except Exception as exc:
+                    session_logger.error(
+                        "Gemini WebRTC resume bootstrap failed (session=%s exception_type=%s)",
+                        session_id,
+                        type(exc).__name__,
+                    )
+                    await worker.rtvi.send_server_message({
+                        "type": "repair.webrtc.session.failed",
+                        "message": "The Gemini WebRTC session could not be restored. Start a new voice test.",
+                    })
             replay_question = (
                 _safe_interrupted_assistant_question(data.get("messages"))
                 if restored and not text_only and data.get("repeatInterruptedAssistantSpeech") is True
@@ -3156,6 +3342,93 @@ RECOVERED SESSION SAFETY (highest priority):
                 session_diagnostics["resume_messages"],
                 round((asyncio.get_running_loop().time() - session_started_at) * 1000),
             )
+            return
+        if message.type == "repair.webrtc.transcript" and tool_bridge_only and isinstance(message.data, dict):
+            # Gemini Live is the media/model session; mirror only completed,
+            # bounded transcript turns into this tenant-scoped context so the
+            # existing finish-call safety checks and recovery logic can inspect
+            # what the caller and assistant actually said. Never log transcript
+            # contents or use them as diagnostic metadata.
+            raw_transcript_id = message.data.get("transcriptId")
+            transcript_id = (
+                raw_transcript_id
+                if isinstance(raw_transcript_id, str)
+                and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", raw_transcript_id)
+                else ""
+            )
+            role = message.data.get("role")
+            raw_text = message.data.get("text")
+            transcript_text = raw_text.strip() if isinstance(raw_text, str) else ""
+            is_final = message.data.get("final") is True
+            if (
+                not transcript_id
+                or transcript_id in webrtc_transcript_ids
+                or role not in {"user", "assistant"}
+                or not is_final
+                or not transcript_text
+                or len(transcript_text) > 4_000
+                or len(webrtc_transcript_ids) >= 1_000
+            ):
+                return
+            context.add_message({"role": role, "content": transcript_text})
+            webrtc_transcript_ids.add(transcript_id)
+            if role == "user":
+                turn_diagnostics["turn"] += 1
+            return
+        if message.type == "repair.webrtc.tool.call" and tool_bridge_only and isinstance(message.data, dict):
+            data = message.data
+            raw_tool_call_id = data.get("toolCallId")
+            raw_tool_name = data.get("toolName")
+            arguments = data.get("arguments")
+            tool_call_id = (
+                raw_tool_call_id
+                if isinstance(raw_tool_call_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,96}", raw_tool_call_id)
+                else ""
+            )
+            tool_name = raw_tool_name if isinstance(raw_tool_name, str) else ""
+            if not tool_call_id or tool_name not in webrtc_tool_handlers or not isinstance(arguments, dict):
+                await worker.rtvi.send_server_message({
+                    "type": "repair.webrtc.tool.result",
+                    "toolCallId": tool_call_id or "invalid",
+                    "toolName": tool_name[:80] if tool_name else "unknown",
+                    "isError": True,
+                    "result": {"error": "The requested receptionist operation is not available."},
+                })
+                return
+            try:
+                encoded_arguments = json.dumps(arguments, separators=(",", ":"), ensure_ascii=False)
+            except (TypeError, ValueError):
+                encoded_arguments = ""
+            if not encoded_arguments or len(encoded_arguments) > 16_000:
+                await worker.rtvi.send_server_message({
+                    "type": "repair.webrtc.tool.result",
+                    "toolCallId": tool_call_id,
+                    "toolName": tool_name,
+                    "isError": True,
+                    "result": {"error": "The receptionist tool request was too large or invalid."},
+                })
+                return
+            if tool_call_id in webrtc_tool_call_ids:
+                return
+            await worker.rtvi.send_server_message({
+                "type": "repair.webrtc.tool.started",
+                "toolCallId": tool_call_id,
+                "toolName": tool_name,
+            })
+            webrtc_tool_call_ids.add(tool_call_id)
+            task = asyncio.create_task(
+                execute_webrtc_tool_call(tool_call_id, tool_name, arguments)
+            )
+            webrtc_tool_tasks.add(task)
+
+            def on_webrtc_tool_task_done(
+                finished: asyncio.Task[Any],
+                call_id: str = tool_call_id,
+            ) -> None:
+                webrtc_tool_tasks.discard(finished)
+                webrtc_tool_call_ids.discard(call_id)
+
+            task.add_done_callback(on_webrtc_tool_task_done)
             return
         if message.type != "repair.approval.response" or not isinstance(message.data, dict):
             return
@@ -3194,7 +3467,7 @@ RECOVERED SESSION SAFETY (highest priority):
             "calendarConfigurationError": cal_error_code,
             "registeredTools": (
                 ["open_consultation_slots"]
-                if text_only
+                if text_only and not tool_bridge_only
                 else [
                     "open_consultation_slots",
                     "book_initial_consultation",
@@ -3206,6 +3479,29 @@ RECOVERED SESSION SAFETY (highest priority):
             ),
         })
         await publish_stt_status()
+        if tool_bridge_only and not resume_requested:
+            if webrtc_setup_error:
+                await rtvi.send_server_message({
+                    "type": "repair.webrtc.session.failed",
+                    "message": webrtc_setup_error,
+                })
+                return
+            if not webrtc_session_info:
+                await rtvi.send_server_message({
+                    "type": "repair.webrtc.session.failed",
+                    "message": "Gemini WebRTC session setup did not return connection credentials.",
+                })
+                return
+            await rtvi.send_server_message({
+                "type": "repair.webrtc.session.ready",
+                **webrtc_session_info,
+            })
+            logging.getLogger("voice.session").info(
+                "Gemini WebRTC session credentials delivered to browser (session=%s model=%s)",
+                session_id,
+                webrtc_session_info.get("model", "unknown"),
+            )
+            return
         if resume_requested:
             logging.getLogger("voice.session").info(
                 "RTVI client-ready received for resumed conversation; skipping opening greeting"
@@ -3278,7 +3574,7 @@ RECOVERED SESSION SAFETY (highest priority):
         watchdog = AudioIngressWatchdog()
         loop = asyncio.get_running_loop()
         while not llm_recovery_state["closing"]:
-            await asyncio.sleep(3)
+            await asyncio.sleep(1)
             if text_only or not session_diagnostics.get("client_ready"):
                 continue
             microphone_started_at = session_diagnostics.get("microphone_track_started_at")
@@ -3342,6 +3638,14 @@ RECOVERED SESSION SAFETY (highest priority):
         return True
     finally:
         llm_recovery_state["closing"] = True
+        pending_webrtc_tasks = tuple(webrtc_tool_tasks)
+        for pending_task in pending_webrtc_tasks:
+            pending_task.cancel()
+        if pending_webrtc_tasks:
+            await asyncio.gather(*pending_webrtc_tasks, return_exceptions=True)
+        webrtc_tool_tasks.clear()
+        webrtc_tool_call_ids.clear()
+        webrtc_transcript_ids.clear()
         audio_ingress_watchdog_task.cancel()
         try:
             await audio_ingress_watchdog_task
@@ -3430,7 +3734,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     _active_voice_sessions += 1
     voice_mode, encrypted_connection = voice_claims
     resume_requested = websocket.query_params.get("resume") == "1"
-    text_only = websocket.query_params.get("text_only") == "1"
+    tool_bridge_only = websocket.query_params.get("tool_bridge") == "1"
+    text_only = websocket.query_params.get("text_only") == "1" or tool_bridge_only
     tenant_cookie = f"counseldesk_tenant_{tenant_id}={encrypted_connection}"
     context_token = set_bridge_context(tenant_id, signing_secret, dashboard_origin, tenant_cookie)
     try:
@@ -3501,6 +3806,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 clinic_result,
                 resume_requested=resume_requested,
                 text_only=text_only,
+                tool_bridge_only=tool_bridge_only,
             )
         except Exception as exc:
             # Record enough to correlate a failed session without logging provider

@@ -7,7 +7,9 @@
 CounselDesk is intended to run in one Vercel project and one Production deployment. The same deployment contains:
 - the Vite dashboard;
 - the Node/Express API;
-- one shared Python/FastAPI/Pipecat WebSocket function at `/api/voice`.
+- one shared Python/FastAPI/Pipecat tool-control WebSocket function at `/api/voice`.
+
+Browser voice media does not pass through the Vercel function. The browser connects directly to Google's Gemini Live Interactions WebRTC endpoint using a short-lived token minted by the Vercel Python runtime.
 
 Creating a clinic does not create a hosting service, Vercel project, deployment, hostname, or background build. It creates that clinic's workspace record in the Supabase project that the administrator supplies for that clinic.
 
@@ -54,21 +56,25 @@ The directory and connection cookies are browser-local. A different browser, dev
 
 The current dashboard uses a single protected passcode operator. There is no platform-wide user or membership database. The signed-in operator can manage clinics that they have connected in that browser. Do not claim that per-clinic user memberships or multi-user identity provisioning are implemented.
 
-The browser connects to the same-origin `/api/voice?tenant_id=<uuid>` endpoint. The dashboard issues a short-lived HS256 voice token bound to the clinic ID and purpose. Node and Python derive matching tenant signing keys from `PLATFORM_JWT_SIGNING_SECRET` with HKDF-SHA256. The name is retained for token-signing compatibility; it is **not** a database or platform registry setting.
+The browser connects to the same-origin `/api/voice?tenant_id=<uuid>&text_only=1&tool_bridge=1` endpoint for the authenticated tool/control channel. The dashboard issues a short-lived HS256 voice token bound to the clinic ID and purpose. Node and Python derive matching tenant signing keys from `PLATFORM_JWT_SIGNING_SECRET` with HKDF-SHA256. The name is retained for token-signing compatibility; it is **not** a database or platform registry setting.
 
 ## Conversation and media reliability
 
-The shared runtime uses committed Cartesia Ink-2 turns rather than speculative eager responses. Turn-end is configured at 2.8 seconds, the dangling-turn watchdog at 3.5 seconds, and the user-aggregator safety timeout at 5 seconds. This is intended to preserve multi-part answers such as dictated contact details across natural pauses. The booking-intent prompt skips the general new/existing screening question once the caller has clearly requested a consultation and advances through one missing field at a time.
+Gemini Live Interactions handles live speech recognition, conversational reasoning, interruption handling, and generated speech over WebRTC. The browser creates a native RTCPeerConnection directly to Google's v1beta/interactions/{id}:webrtc endpoint. Its microphone RTP stream and remote assistant audio do not traverse Vercel. The authenticated Vercel WebSocket is control-only: it carries tool requests, approval cards/responses, status, diagnostics, and bounded conversation context for recovery.
 
-The browser initializes microphone and speaker playback before asynchronous token/network work, then opens the WebSocket directly. This avoids a separate health request that did not guarantee the same Vercel function instance and gives the browser an opportunity to unlock its AudioContext during the Start gesture. Playback-level monitoring distinguishes generated transcript text from audio actually detected by the browser. The server refuses a finish-call tool request unless conversation history contains a closure question, a clear caller confirmation, and an assistant goodbye; new caller speech cancels a pending browser close.
+The browser starts microphone capture from the Start gesture, before awaiting its tenant token or opening either network connection. A bounded in-memory PCM buffer retains detected speech, a short pre-roll, and short trailing silence for up to eight seconds. When the Google WebRTC data channel is ready, the browser sends an internal start-call text signal, replays the buffered caller audio in order, and then switches to live microphone frames. The internal signal is excluded from the visible caller transcript. This avoids silently losing the caller's first words during token, Vercel control, or WebRTC negotiation.
 
-The voice runtime stores the active clinic ID, signing key, origin, and opaque clinic connection cookie in a task-local Python `ContextVar`. Concurrent voice sessions do not share tenant connection context. The Node API checks the signed bridge token and uses the forwarded encrypted clinic cookie for all clinic database operations.
+The initial Gemini Live Interaction is created with store=false, the firm's legal-intake system instruction, the configured opening greeting, and the six server-defined tool declarations. The server mints an interaction-scoped ephemeral auth token; only that token and the interaction ID are sent to the browser. The Gemini key saved for each firm must be a paid-tier key with Live Interactions access. Free-tier Gemini keys cannot start this WebRTC voice path.
+
+The Vercel tool bridge continues to execute the existing availability, booking, rescheduling, cancellation, handoff, and call-ending handlers. Tool functions execute in background tasks so the control WebSocket remains able to receive approval or decline responses while a calendar mutation is waiting. Calendar changes are never executed directly in browser code. If the control connection drops, pending approvals are denied and the browser establishes a new authenticated bridge; the new Live Interaction receives bounded, unverified conversation context, and prior calendar operations or approvals are not treated as completed facts.
+
+The server refuses a finish-call tool request unless conversation history contains a closure question, a clear caller confirmation, and an assistant goodbye; new caller speech cancels a pending browser close. The voice runtime stores the active clinic ID, signing key, origin, and opaque clinic connection cookie in a task-local Python ContextVar. Concurrent voice sessions do not share tenant connection context. The Node API checks the signed bridge token and uses the forwarded encrypted clinic cookie for all clinic database operations.
 
 ## Vercel runtime and duration
 
 The Python ASGI app in `api/voice.py` imports the Pipecat FastAPI application from `agent/main.py`. The root `requirements.txt` supplies dependencies for Vercel's Python runtime. Keep the Vite framework and the current explicit API routing.
 
-The connected Vercel Hobby project has a maximum function duration of 300 seconds. A voice WebSocket may close after about five minutes. The UI warns before that limit. This is a hosting cap, not a setting the application can override.
+The connected Vercel Hobby project has a maximum function duration of 300 seconds. The authenticated Vercel tool-control WebSocket may close after about five minutes. The UI warns before that limit and restores the conversation through a new authenticated bridge and a new Gemini interaction. This is a hosting cap, not a setting the application can override. The Google-hosted WebRTC media leg is separate from the Vercel function.
 
 The current product is a browser voice-test and intake workflow, not PSTN/phone transport or a production call-center guarantee. Provider-backed tests, concurrency/load tests, privacy review, and legal review are still required before real client-facing use.
 
