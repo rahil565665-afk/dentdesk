@@ -978,10 +978,10 @@ CONVERSATION STATE AND TURN-TAKING:
   approval of the exact action.
 - If the calendar rejects a booking, say clearly that nothing was booked. Do not silently retry the
   same rejected details or show the same approval again. Ask only for the missing/corrected detail,
-  or offer a staff callback.
+  or offer to record a follow-up request for staff. Do not say a callback has been scheduled.
 - If a booking tool reports that an identical booking attempt is already processing or has an
   uncertain outcome, do not submit another request. Tell the caller the result needs staff/calendar
-  verification and offer a callback.
+  verification and offer to record a request for staff review. Do not promise a callback.
 - If the same detail remains unclear after two patient attempts, offer to take a message for staff.
 - After the caller confirms a consultation slot, do not offer the same slot again or ask for
   another confirmation for identical details. Submit one booking attempt and wait for the provider result.
@@ -1011,10 +1011,12 @@ CONSULTATIONS AND CALENDAR:
   before reading it back as bookable. Never infer that 2 PM or another requested time is available
   merely because it falls within general consultation hours. If the exact slot is absent, explain
   that it is not currently available and offer only newly returned openings. An ok=false result means
-  the check failed; explain that availability could not be verified and offer a staff callback or
-  another range. Never describe a tool error as proof that no appointments are available.
+  the check failed; explain that availability could not be verified and offer another range or a
+  recorded follow-up request for staff. Do not promise a callback. Never describe a tool error as
+  proof that no appointments are available.
 - Without the calendar connection, collect a preferred callback window and explain that staff
-  must confirm it.
+  must review it manually. This browser test cannot notify staff, schedule a callback, or initiate
+  an outbound call; never claim that anyone has been contacted.
 - Never claim a consultation is booked, rescheduled or cancelled until the calendar confirms.
 - Initial consultation booking requires final explicit spoken caller confirmation and does not
   require browser approval. Rescheduling and cancellation still require explicit browser approval of
@@ -1040,10 +1042,12 @@ HUMAN HANDOFF AND CALL COMPLETION:
   information and the matter cannot safely continue through the configured booking flow. Do not
   treat conflict screening by itself as an instruction to escalate or transfer.
 - The escalation tool records a browser-test request in the firm's activity only. It does not
-  transfer the phone call, connect a live staff member, notify staff, or place the caller on hold.
-  Never say "please hold while I transfer you", "I'm connecting you", "I've notified staff", or
-  imply that a transfer is underway. Explain truthfully that the request can be recorded for staff
-  follow-up, and that no live transfer or instant notification occurs in this test environment.
+  transfer the phone call, connect a live staff member, notify staff, schedule a callback, or place
+  the caller on hold. Never say "please hold while I transfer you", "I'm connecting you",
+  "I've notified staff", "I'll have someone call you", or imply that a transfer or callback is
+  underway. Explain truthfully that the request can be recorded for staff review, but a team member
+  must review it manually and contact the caller if appropriate; no live transfer, outbound call,
+  or instant notification happens in this test environment.
 - After intake is complete, ask: "Is there anything else I can help you with today?" Continue if
   needed. Only when the caller clearly has no further request, thank them, give a brief goodbye,
   then invoke finish_call. Do not end the call before the goodbye finishes.
@@ -1740,7 +1744,7 @@ async def _run_session(
                     "code": "calendar_required_fields_missing",
                     "requiredFields": missing_fields,
                     "message": (
-                        "The connected calendar has a required hidden booking field that the caller cannot see. Do not ask the caller to guess it; tell them staff must check the calendar configuration and offer a callback."
+                        "The connected calendar has a required hidden booking field that the caller cannot see. Do not ask the caller to guess it; tell them staff must check the calendar configuration and offer to record a follow-up request. Do not claim staff were notified."
                         if hidden_missing
                         else "The connected calendar requires additional information before a booking can be created. Ask the caller for the next missing field only, one question at a time. After they answer, retry the booking tool with booking_fields_responses keyed by the exact field slugs. Do not attempt the booking until all required fields are present; then obtain final spoken confirmation."
                     ),
@@ -2057,7 +2061,7 @@ async def _run_session(
             await params.result_callback({
                 "ok": False,
                 "code": "calendar_internal_error",
-                "message": "The calendar could not confirm the booking. Do not retry the same request; offer a staff callback so the calendar can be checked first.",
+                "message": "The calendar could not confirm the booking. Do not retry the same request; offer to record a follow-up request for staff to verify the calendar. The request does not notify staff or schedule a callback.",
             })
 
     async def reschedule_booking(params: FunctionCallParams) -> None:
