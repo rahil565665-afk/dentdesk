@@ -1371,6 +1371,16 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
             resumeAckTimerRef.current = null;
             clientRef.current = null;
+            const detachedGoogleClient = googleLiveClientRef.current;
+            googleLiveClientRef.current = null;
+            if (detachedGoogleClient) void detachedGoogleClient.close();
+            const stoppedPrebuffer = voicePrebufferRef.current;
+            voicePrebufferRef.current = null;
+            if (stoppedPrebuffer) void stoppedPrebuffer.stop();
+            pendingGoogleToolResultsRef.current.clear();
+            googleTranscriptBuffersRef.current.clear();
+            googleConnectStarted = false;
+            microphoneReadyRef.current = false;
             serverReadyRef.current = false;
             setAudioClient(null);
             const wasIntentionalEnd = intentionalEnd;
@@ -2049,6 +2059,45 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               enabled_working_days?: unknown;
             };
 
+            if (message.type === 'repair.webrtc.session.ready') {
+              void connectGoogleLiveSession(message).catch((cause: unknown) => {
+                if (runController.signal.aborted || clientRef.current !== client) return;
+                sessionFailed = true;
+                const errorMessage = cause instanceof Error
+                  ? cause.message
+                  : 'The Gemini WebRTC session could not be started.';
+                setError(errorMessage);
+                recordClientDiagnostic('gemini_webrtc_start_failed', 'error', { fatal: true, provider: 'gemini' });
+                voicePhaseRef.current = 'error';
+                setStatus('error');
+                void googleLiveClientRef.current?.close();
+                googleLiveClientRef.current = null;
+                void voicePrebufferRef.current?.stop();
+                voicePrebufferRef.current = null;
+                void client.disconnect().catch(() => {});
+              });
+            }
+            if (message.type === 'repair.webrtc.session.failed') {
+              sessionFailed = true;
+              setError(typeof message.message === 'string'
+                ? message.message
+                : 'The Gemini WebRTC session could not be restored. Start a new voice test.');
+              voicePhaseRef.current = 'error';
+              setStatus('error');
+              void googleLiveClientRef.current?.close();
+              googleLiveClientRef.current = null;
+              void voicePrebufferRef.current?.stop();
+              voicePrebufferRef.current = null;
+              void client.disconnect().catch(() => {});
+            }
+            if (message.type === 'repair.webrtc.tool.result') {
+              const callId = typeof message.toolCallId === 'string' ? message.toolCallId : '';
+              const toolName = typeof message.toolName === 'string' ? message.toolName : '';
+              if (callId && toolName) {
+                sendGoogleToolResult(callId, toolName, message.isError === true, message.result ?? {});
+              }
+            }
+
             if (message.type === 'repair.llm.recovery') {
               const recoveryMessage = typeof message.message === 'string' ? message.message : '';
               if (message.action === 'retry') {
@@ -2481,12 +2530,15 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (message.type === 'repair.call.end') {
               intentionalEnd = true;
               if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
-              // Safety fallback; normally onBotStoppedSpeaking closes after the goodbye audio.
+              // The Gemini model has already produced its goodbye before calling
+              // finish_call. Give the remote audio a short drain window, then end
+              // the interaction and its Vercel control session.
               endCallTimerRef.current = window.setTimeout(() => {
                 if (!intentionalEnd) return;
                 endCallTimerRef.current = null;
-                stop();
-              }, 30_000);
+                void googleLiveClientRef.current?.complete();
+                window.setTimeout(stop, 700);
+              }, 1_800);
             }
             if (message.type === 'repair.escalation.requested') {
               setStatus('transfer_requested');
