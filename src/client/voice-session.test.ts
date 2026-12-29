@@ -64,6 +64,14 @@ test('prewarmed microphone capture starts only after opening greeting is dispatc
   assert.doesNotMatch(activation, /flushStartupPrebuffer\(\)/);
 });
 
+test('booking failures explain whether the agent stopped before Cal.com or Cal.com rejected the POST', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.match(source, /bookingErrorCode === 'booking_caller_confirmation_required'/);
+  assert.match(source, /Nothing was sent to Cal\.com/);
+  assert.match(source, /Cal\.com rejected the booking details/);
+  assert.match(source, /booking result is not confirmed/i);
+});
+
 test('voice heartbeat checks run every five seconds and use a thirty-second acknowledgement threshold', () => {
   assert.equal(VOICE_HEARTBEAT_INTERVAL_MS, 5_000);
   assert.equal(VOICE_HEARTBEAT_TIMEOUT_MS, 30_000);
