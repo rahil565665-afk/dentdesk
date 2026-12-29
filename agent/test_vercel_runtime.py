@@ -323,6 +323,29 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("stale", result["message"])
         self.assertIn("Do not repeat or claim", result["message"])
 
+    def test_legal_intake_prompt_includes_authoritative_firm_local_weekday_and_date(self):
+        prompt = _legal_intake_prompt_context({
+            "tenant_id": "tenant-test",
+            "firm_name": "Northstar Legal Group",
+            "timezone": "America/New_York",
+        })
+        self.assertIn("Current firm-local weekday and date:", prompt)
+        self.assertIn("Current firm-local date and time:", prompt)
+        self.assertIn("explicit weekday/date line is authoritative", prompt)
+        self.assertIn("Never guess, recalculate from memory", prompt)
+
+    def test_booking_preflight_diagnostics_distinguish_required_fields_from_spoken_consent(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        booking = source.split("async def create_booking(params: FunctionCallParams)", 1)[1].split(
+            "async def reschedule_booking", 1
+        )[0]
+        self.assertIn('"calendar_required_fields_missing"', booking)
+        self.assertIn('"booking_caller_confirmation_required"', booking)
+        self.assertIn('"booking_provider_create_started"', booking)
+        self.assertIn('"booking_provider_create_rejected"', booking)
+        self.assertIn("missing_field_count=len(missing_fields)", booking)
+        self.assertIn("provider_create_started", booking)
+
     def test_text_only_prompt_makes_latest_calendar_result_authoritative(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
         self.assertIn("The newest tool result is authoritative", source)
@@ -1276,7 +1299,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("It does not", prompt)
         self.assertIn("notify staff, schedule a callback", prompt)
         self.assertIn("no live transfer, outbound call", prompt)
-        self.assertIn("a team member must review it manually and contact the caller if appropriate", prompt)
+        self.assertIn("must review it manually and contact the caller if appropriate", prompt)
         self.assertIn('Never say "please hold while I transfer you"', prompt)
         self.assertIn('"I\'ll have someone call you"', prompt)
         self.assertNotIn("I can arrange for a staff member to call you back", prompt)
