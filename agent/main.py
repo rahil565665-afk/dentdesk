@@ -2190,6 +2190,10 @@ async def _run_session(
         # the model ignores the prompt, no booking, cancellation, handoff or
         # call-ending function is registered with it.
         schemas = schemas[:1]
+    # Pipecat expects a ToolsSchema wrapper, not the raw FunctionSchema list.
+    # Keep this assignment after the text-only restriction so that restricted
+    # sessions cannot register mutating tools.
+    tools = ToolsSchema(standard_tools=schemas)
     system_instruction = _legal_intake_prompt_context(clinic, live_audio=use_live_voice)
     if text_only:
         system_instruction += """
