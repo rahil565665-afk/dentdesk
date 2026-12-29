@@ -993,6 +993,270 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           at: new Date().toISOString(),
         });
       };
+      const flushPendingGoogleToolResults = () => {
+        const live = googleLiveClientRef.current;
+        if (!live) return;
+        for (const [callId, item] of pendingGoogleToolResultsRef.current.entries()) {
+          try {
+            live.send({
+              event_type: 'function_result',
+              call_id: item.callId,
+              name: item.name,
+              is_error: item.isError,
+              result: item.result,
+            });
+            pendingGoogleToolResultsRef.current.delete(callId);
+            pendingFunctionCallIdsRef.current.delete(callId);
+          } catch {
+            // Keep the tool result queued while the WebRTC data channel reconnects.
+            break;
+          }
+        }
+      };
+
+      const sendGoogleToolResult = (
+        callId: string,
+        name: string,
+        isError: boolean,
+        result: unknown,
+      ) => {
+        pendingGoogleToolResultsRef.current.set(callId, { callId, name, isError, result });
+        flushPendingGoogleToolResults();
+      };
+
+      const appendGoogleTranscript = (role: 'assistant' | 'user', text: string, id: string) => {
+        if (role === 'user') {
+          handleUserTranscript({ text, final: false }, clientRef.current);
+          return;
+        }
+        setTranscript((rows) => {
+          const index = rows.findIndex((row) => row.id === id);
+          if (index < 0) return [...rows, { role, text, id }];
+          return rows.map((row, rowIndex) => rowIndex === index ? { ...row, text } : row);
+        });
+      };
+
+      const handleGoogleLiveEvent = (event: GeminiLiveEvent) => {
+        const eventType = typeof event.event_type === 'string' ? event.event_type : '';
+        if (!eventType) return;
+        lastVoiceActivityRef.current = Date.now();
+
+        if (eventType === 'function_call') {
+          const callId = typeof event.call_id === 'string' ? event.call_id : '';
+          const name = typeof event.name === 'string' ? event.name : '';
+          const rawArguments = event.arguments ?? event.args;
+          let args: Record<string, unknown> | null = null;
+          if (rawArguments && typeof rawArguments === 'object' && !Array.isArray(rawArguments)) {
+            args = rawArguments as Record<string, unknown>;
+          } else if (typeof rawArguments === 'string') {
+            try {
+              const parsed = JSON.parse(rawArguments) as unknown;
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                args = parsed as Record<string, unknown>;
+              }
+            } catch {
+              args = null;
+            }
+          }
+          if (!callId || !name || !args || !clientRef.current || !transportConnectedRef.current) {
+            if (callId && name) {
+              sendGoogleToolResult(callId, name, true, { error: 'The authenticated receptionist tool bridge is not ready.' });
+            }
+            return;
+          }
+          if (pendingFunctionCallIdsRef.current.has(callId)) return;
+          if (pendingFunctionCallIdsRef.current.size >= 24) {
+            sendGoogleToolResult(callId, name, true, { error: 'Too many receptionist actions are already in progress.' });
+            return;
+          }
+          pendingFunctionCallIdsRef.current.add(callId);
+          try {
+            clientRef.current.sendClientMessage('repair.webrtc.tool.call', {
+              toolCallId: callId,
+              toolName: name,
+              arguments: args,
+            });
+            console.info('[CounselDesk WebRTC tools]', {
+              event: 'tool-call-forwarded',
+              toolName: name,
+              pendingCount: pendingFunctionCallIdsRef.current.size,
+              at: new Date().toISOString(),
+            });
+          } catch {
+            pendingFunctionCallIdsRef.current.delete(callId);
+            sendGoogleToolResult(callId, name, true, { error: 'The tool request could not be sent to the authenticated receptionist runtime.' });
+          }
+          return;
+        }
+
+        if (
+          eventType === 'output.transcript.start'
+          || eventType === 'output.transcript.delta'
+          || eventType === 'output.transcript.stop'
+        ) {
+          const transcriptId = typeof event.transcript_id === 'string' && event.transcript_id
+            ? event.transcript_id
+            : `model-${Date.now()}`;
+          const rawDelta = typeof event.text === 'string'
+            ? event.text
+            : event.delta && typeof event.delta === 'object' && typeof (event.delta as { text?: unknown }).text === 'string'
+              ? (event.delta as { text: string }).text
+              : '';
+          const previous = googleTranscriptBuffersRef.current.get(transcriptId);
+          const source = event.source === 'user' ? 'user' : 'assistant';
+          let nextText = previous?.text ?? '';
+          if (eventType === 'output.transcript.start') {
+            nextText = rawDelta || nextText;
+          } else if (rawDelta) {
+            const needsSpace = nextText && !/\s$/.test(nextText) && !/^\s/.test(rawDelta) && !/^[,.;:!?'"\])]/.test(rawDelta);
+            nextText += (needsSpace ? ' ' : '') + rawDelta;
+          }
+          googleTranscriptBuffersRef.current.set(transcriptId, { role: source, text: nextText });
+
+          if (source === 'user') {
+            if (nextText) handleUserTranscript({ text: nextText, final: eventType === 'output.transcript.stop' }, clientRef.current);
+            if (eventType === 'output.transcript.stop') googleTranscriptBuffersRef.current.delete(transcriptId);
+          } else {
+            if (eventType !== 'output.transcript.stop') {
+              botSpeakingRef.current = true;
+              if (!callerInterruptingRef.current) {
+                voicePhaseRef.current = 'speaking';
+                setStatus('speaking');
+              }
+              if (nextText) {
+                appendGoogleTranscript('assistant', nextText, transcriptId);
+                if (!firstAssistantTextLogged) {
+                  firstAssistantTextLogged = true;
+                  logStartup('first-assistant-transcript');
+                  recordStartupMetric('first_assistant_speech');
+                }
+              }
+            } else {
+              if (nextText) appendGoogleTranscript('assistant', nextText, transcriptId);
+              googleTranscriptBuffersRef.current.delete(transcriptId);
+              botSpeakingRef.current = false;
+              callerInterruptingRef.current = false;
+              if (intentionalEnd) {
+                if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
+                endCallTimerRef.current = window.setTimeout(() => {
+                  endCallTimerRef.current = null;
+                  googleLiveClientRef.current?.complete();
+                  stop();
+                }, 900);
+              } else if (serverReadyRef.current && pendingFunctionCallIdsRef.current.size === 0) {
+                voicePhaseRef.current = 'listening';
+                setStatus('listening');
+              }
+            }
+          }
+          return;
+        }
+
+        if (eventType === 'output.interrupted') {
+          botSpeakingRef.current = false;
+          callerInterruptingRef.current = true;
+          interruptedAssistantSpeechRef.current = true;
+          intentionalEnd = false;
+          if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
+          endCallTimerRef.current = null;
+          voicePhaseRef.current = 'processing';
+          setStatus('processing');
+          return;
+        }
+
+        if (eventType === 'interaction.status_update' && typeof event.status === 'string') {
+          console.info('[CounselDesk Gemini Live]', { event: 'interaction-status', status: event.status });
+          return;
+        }
+        if (eventType === 'interaction.completed') {
+          if (!intentionalEnd) {
+            setError('The Gemini voice interaction ended unexpectedly. Your transcript is still visible; start a new call to continue.');
+          }
+          window.setTimeout(() => stop(), 0);
+        }
+        if (eventType === 'error') {
+          const errorInfo = event.error && typeof event.error === 'object'
+            ? event.error as { message?: unknown; code?: unknown }
+            : null;
+          const message = typeof errorInfo?.message === 'string'
+            ? errorInfo.message
+            : 'Gemini reported a voice-session error.';
+          setError(message.slice(0, 300));
+          recordClientDiagnostic('gemini_webrtc_error', 'error', { provider: 'gemini' });
+        }
+      };
+
+      const connectGoogleLiveSession = async (interaction: {
+        interactionId?: unknown;
+        authToken?: unknown;
+        model?: unknown;
+      }) => {
+        if (googleConnectStarted || selectedTextOnly || runController.signal.aborted) return;
+        const interactionId = typeof interaction.interactionId === 'string' ? interaction.interactionId : '';
+        const authToken = typeof interaction.authToken === 'string' ? interaction.authToken : '';
+        if (!interactionId || !authToken) throw new Error('The Vercel runtime returned incomplete Gemini WebRTC session credentials.');
+        if (!prebufferStartPromise) throw new Error('The microphone prebuffer was not started with the Start button.');
+        googleConnectStarted = true;
+        const mediaStream = await prebufferStartPromise;
+        if (runController.signal.aborted || clientRef.current === null) return;
+        const audioElement = googleAudioElementRef.current;
+        if (!audioElement) throw new Error('The browser audio output is not ready. Restart the voice test.');
+
+        const liveClient = new GeminiLiveWebRTCClient({
+          interactionId,
+          authToken,
+          mediaStream,
+          audioElement,
+          onEvent: handleGoogleLiveEvent,
+          onState: (state) => {
+            console.info('[CounselDesk Gemini WebRTC]', { event: 'connection-state', state, at: new Date().toISOString() });
+            if (state === 'connected') {
+              try {
+                voicePrebufferRef.current?.startStreaming();
+              } catch (cause) {
+                setError(cause instanceof Error ? cause.message : 'The microphone buffer could not start streaming.');
+              }
+              microphoneReadyRef.current = true;
+              microphoneStartRequestedRef.current = true;
+              microphoneRecoveryAttempts = 0;
+              ingressMicRestartAttempts = 0;
+              setMicrophoneIssue('');
+              logStartup('webrtc-connected');
+              recordStartupMetric('webrtc_connected');
+              flushPendingGoogleToolResults();
+              if (serverReadyRef.current && !botSpeakingRef.current) {
+                voicePhaseRef.current = 'listening';
+                setStatus('listening');
+              }
+            } else if (state === 'connecting' || state === 'reconnecting') {
+              voicePhaseRef.current = 'connecting';
+              setStatus('connecting');
+            } else if (state === 'disconnected' && !intentionalEnd && !runController.signal.aborted) {
+              microphoneReadyRef.current = false;
+              setMicrophoneIssue('The Gemini WebRTC media connection ended. The conversation control channel is still open.');
+            }
+          },
+          onError: (cause) => {
+            const message = cause.message || 'Gemini WebRTC media connection failed.';
+            console.warn('[CounselDesk Gemini WebRTC]', { event: 'connection-error', message: message.slice(0, 240) });
+            setError(message.slice(0, 300));
+            recordClientDiagnostic('gemini_webrtc_error', 'error', { provider: 'gemini' });
+          },
+        });
+        googleLiveClientRef.current = liveClient;
+        await liveClient.connect();
+        if (runController.signal.aborted || clientRef.current === null) {
+          await liveClient.close();
+          return;
+        }
+        flushPendingGoogleToolResults();
+        console.info('[CounselDesk Gemini WebRTC]', {
+          event: 'connected',
+          model: typeof interaction.model === 'string' ? interaction.model : 'gemini-live-1',
+          at: new Date().toISOString(),
+        });
+      };
+
       let firstAssistantOutputLogged = false;
       let firstAssistantTextLogged = false;
       let firstAssistantSpeechLogged = false;
