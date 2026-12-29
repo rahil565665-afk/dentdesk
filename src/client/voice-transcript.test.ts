@@ -35,7 +35,7 @@ test('voice startup skips the health wait and gates microphone capture on player
   assert.match(source, /browserAudioReady = true/);
   assert.match(source, /voiceTransportConnected = true/);
   assert.match(source, /if \(!browserAudioReady \|\| !voiceTransportConnected\) return/);
-  assert.match(source, /fetch\('\api\/voice\/health'/);
+  assert.match(source, /fetch\('\/api\/voice\/health'/);
   const start = source.split('async function start(')[1]?.split('\n  function stop()')[0] ?? '';
   assert.match(start, /const tokenData = await getVoiceToken\(runController\.signal\)/);
   assert.doesNotMatch(start, /voiceWarmupPromiseRef/);
