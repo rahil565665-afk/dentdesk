@@ -749,7 +749,7 @@ def _caller_explicitly_confirmed_booking(messages: Any) -> bool:
         return bool(re.search(
             r"\b(confirm|is that correct|is this correct|is that right|"
             r"shall i book|would you like me to book|should i book|"
-            r"would you like this (?:time|appointment)|does this (?:time|appointment) work)\b",
+            r"would you like (?:this|that) (?:time|appointment)|does (?:this|that) (?:time|appointment) work)\b",
             assistant_text,
         ))
     return False
@@ -1601,15 +1601,6 @@ async def _run_session(
             if start <= datetime.now(timezone.utc):
                 raise ValueError("Consultation start must be in the future")
             booking_client = require_cal()
-            if not latest_caller_confirmed_booking():
-                await emit_booking_result(calendar_booked=False, error_code="booking_caller_confirmation_required")
-                await params.result_callback({
-                    "ok": False,
-                    "code": "booking_caller_confirmation_required",
-                    "message": "The caller has not explicitly confirmed the exact consultation request in their latest turn. Do not submit a booking. Read back the selected date, time and time zone, then ask one clear yes-or-no confirmation question.",
-                })
-                return
-
             # A prior Cal.com POST may have succeeded even if its response was
             # lost when the browser socket dropped. Check the exact attendee,
             # event type and start time before interpreting "slot unavailable"
@@ -1742,6 +1733,18 @@ async def _run_session(
                     if any(str(item) not in allowed_values for item in values):
                         raise ValueError(f"Choose one of the listed options for {field.get('label', slug)}")
                 booking_fields_responses[slug] = normalized_value
+
+            # Confirm only after all event-type-required questions have been
+            # collected. A yes to a phone/custom-field question is not consent
+            # to create the appointment.
+            if not latest_caller_confirmed_booking():
+                await emit_booking_result(calendar_booked=False, error_code="booking_caller_confirmation_required")
+                await params.result_callback({
+                    "ok": False,
+                    "code": "booking_caller_confirmation_required",
+                    "message": "All required calendar details are ready, but the caller has not confirmed the exact appointment in their latest turn. Read back the date, time, time zone and required details, then ask one clear yes-or-no question about booking.",
+                })
+                return
 
             duration_seconds = int((slot[1] - slot[0]).total_seconds())
             if duration_seconds <= 0 or duration_seconds % 60:
