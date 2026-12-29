@@ -3387,6 +3387,23 @@ RECOVERED SESSION SAFETY (highest priority):
             logging.getLogger("voice.session").info(
                 "Prewarmed voice session ready; microphone and opening greeting remain inactive"
             )
+
+            async def expire_unused_prewarm() -> None:
+                # Do not let a browser tab left open reserve a Vercel voice
+                # session indefinitely. A real call remains unaffected.
+                await asyncio.sleep(90)
+                if session_diagnostics.get("call_started"):
+                    return
+                logging.getLogger("voice.session").info(
+                    "Unused prewarmed voice session expired (session=%s)",
+                    session_id,
+                )
+                try:
+                    await websocket.close(code=1000, reason="Idle voice prewarm expired")
+                except (RuntimeError, OSError):
+                    pass
+
+            asyncio.create_task(expire_unused_prewarm())
             return
         greeting = _opening_greeting(clinic)
         if text_only:
