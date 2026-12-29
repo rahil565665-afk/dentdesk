@@ -263,6 +263,42 @@ class VoicePipelineDiagnosticsObserver(BaseObserver):
             )
 
 
+def _caller_explicitly_confirmed_booking(messages: Any) -> bool:
+    """Require an affirmative caller turn immediately after a booking-confirmation prompt."""
+    if not isinstance(messages, list):
+        return False
+    user_index = next(
+        (
+            index for index in range(len(messages) - 1, -1, -1)
+            if isinstance(messages[index], dict) and messages[index].get("role") == "user"
+        ),
+        None,
+    )
+    if user_index is None:
+        return False
+    caller_text = _message_text(messages[user_index].get("content")).casefold().strip()
+    if not caller_text:
+        return False
+    affirmative = re.match(
+        r"^(?:yes|yeah|yep|correct|that's right|that is right|sounds good|okay|ok|"
+        r"book it|please book|go ahead|proceed|confirm(?:ed)?|i confirm)\b",
+        caller_text,
+    )
+    if not affirmative:
+        return False
+    for item in reversed(messages[:user_index]):
+        if not isinstance(item, dict) or item.get("role") != "assistant":
+            continue
+        assistant_text = _message_text(item.get("content")).casefold()
+        return bool(re.search(
+            r"\b(confirm|is that correct|is this correct|is that right|"
+            r"shall i book|would you like me to book|should i book|"
+            r"would you like this (?:time|appointment)|does this (?:time|appointment) work)\b",
+            assistant_text,
+        ))
+    return False
+
+
 def _opening_greeting(config: dict[str, Any]) -> str:
     """Build one concise opening utterance; speak it once through TTS."""
     firm = config.get("firm_name") or config.get("business_name") or "the law firm"
@@ -1228,40 +1264,13 @@ async def _run_session(
 
     async def emit_booking_result(
         *,
-        calendar_booked: bool,
-        dashboard_saved: bool = False,
-        error_code: str | None = None,
-        existing_booking: bool = False,
-    ) -> None:
-        message: dict[str, Any] = {
-            "type": "repair.booking.result",
-            "operation": "book",
-            "calendarBooked": calendar_booked,
-            "dashboardSaved": dashboard_saved,
-            "existingBooking": existing_booking,
-        }
-        if error_code:
-            message["errorCode"] = error_code
-        try:
-            await worker.rtvi.send_server_message(message)
-        except (RuntimeError, OSError):
-            # A caller may have disconnected after the provider result; the
-            # approval must still remain consumed in the server-side state.
-            pass
+        calendar_booked: bool,    def latest_caller_confirmed_booking() -> bool:
+        return (
+            not latest_caller_withdrew_booking()
+            and _caller_explicitly_confirmed_booking(context.get_messages())
+        )
 
-    def latest_caller_withdrew_booking() -> bool:
-        messages = context.get_messages()
-        for item in reversed(messages if isinstance(messages, list) else []):
-            if not isinstance(item, dict) or item.get("role") != "user":
-                continue
-            text = _message_text(item.get("content")).casefold()
-            return bool(re.search(
-                r"\b(no|no thanks|no thank you|revoke|cancel|stop|don't book|do not book|no booking|forget it|withdraw|changed my mind|change my mind|never mind|nevermind|not anymore|not now|hold off|leave it|don't proceed|do not proceed)\b",
-                text,
-            ))
-        return False
-
-    def latest_caller_confirmed_booking() -> bool:
+g() -> bool:
         """Require the latest caller turn to affirm the assistant's explicit booking confirmation."""
         messages = context.get_messages()
         if not isinstance(messages, list):
@@ -2984,7 +2993,7 @@ RECOVERED SESSION SAFETY (highest priority):
                 await worker.queue_frames([LLMRunFrame()])
             else:
                 await worker.queue_frames([TTSSpeakFrame(greeting)])
-            await worker.rtvi.send_server_message({
+            await rtvi.send_server_message({
                 "type": "repair.session.started",
                 "sessionId": session_id,
             })
@@ -2994,7 +3003,7 @@ RECOVERED SESSION SAFETY (highest priority):
                     created_id = await insert_browser_call_log(tenant_id)
                     if isinstance(created_id, str) and created_id:
                         call_log_id = created_id
-                        await worker.rtvi.send_server_message({
+                        await rtvi.send_server_message({
                             "type": "repair.call.log",
                             "callLogId": created_id,
                         })
