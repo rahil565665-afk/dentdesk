@@ -1182,8 +1182,16 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (prewarmSession && !prewarmActivated && !wasIntentionalEnd && !sessionFailed) {
               runController.abort();
               if (runAbortRef.current === runController) runAbortRef.current = null;
+              if (clientRef.current === client) clientRef.current = null;
               startingRef.current = false;
               activatePrewarmedSessionRef.current = null;
+              setAudioClient(null);
+              serverReadyRef.current = false;
+              transportConnectedRef.current = false;
+              if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
+              heartbeatRef.current = null;
+              if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
+              rolloverTimerRef.current = null;
               setPrewarming(false);
               setPrewarmReady(false);
               setError('The background voice session was interrupted. Start the voice test to reconnect.');
