@@ -1232,6 +1232,15 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
             {"role": "user", "content": "Yes, that's correct."},
         ]))
         self.assertFalse(_caller_explicitly_confirmed_booking([
+            {"role": "assistant", "content": "Your initial consultation is Wednesday at 1 PM."},
+            {"role": "assistant", "content": "Please confirm your phone number."},
+            {"role": "user", "content": "I do."},
+        ]))
+        self.assertFalse(_caller_explicitly_confirmed_booking([
+            {"role": "assistant", "content": "I can book your appointment for Wednesday at 1 PM. Please confirm your callback number."},
+            {"role": "user", "content": "I do."},
+        ]))
+        self.assertFalse(_caller_explicitly_confirmed_booking([
             {"role": "assistant", "content": "Is your phone number correct?"},
             {"role": "user", "content": "I do."},
         ]))
