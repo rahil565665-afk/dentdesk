@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { PipecatClient, RTVIEvent } from '@pipecat-ai/client-js';
-import { ProtobufFrameSerializer, WebSocketTransport, WavMediaManager } from '@pipecat-ai/websocket-transport';
+import { ProtobufFrameSerializer, WebSocketTransport } from '@pipecat-ai/websocket-transport';
 import { createTextOnlyMediaManager } from './text-only-media-manager.js';
 import { api } from './api.js';
 import { parseTextTestScript } from './voice-debug.js';
@@ -28,9 +28,11 @@ import {
   shouldRetryVoiceTokenRefresh,
 } from './voice-session.js';
 import { getAudioPlaybackFailure } from './voice-audio.js';
+import { GeminiLiveWebRTCClient, type GeminiLiveEvent } from './gemini-live-webrtc.js';
+import { VoiceAudioPrebuffer } from './voice-audio-prebuffer.js';
 import { shouldRenderAssistantOutput } from './voice-transcript.js';
 
-interface Transcript { role: 'assistant' | 'user' | 'system'; text: string; }
+interface Transcript { role: 'assistant' | 'user' | 'system'; text: string; id?: string; }
 interface Pending { approvalId: string; summary: string; }
 interface VoiceTokenResponse { token: string; expiresInSeconds: number; }
 
@@ -56,9 +58,11 @@ const VOICE_CONNECTION_ROLLOVER_MS = 240_000;
 
 function BotAudioOutput({
   client,
+  audioElementRef,
   onPlaybackBlocked,
 }: {
   client: PipecatClient | null;
+  audioElementRef?: { current: HTMLAudioElement | null };
   onPlaybackBlocked: (cause: unknown) => void;
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -224,10 +228,13 @@ function BotAudioOutput({
     };
   }, [client]);
 
-  return <audio ref={audioRef} autoPlay playsInline aria-hidden="true" />;
+  return <audio ref={(element) => {
+    audioRef.current = element;
+    if (audioElementRef) audioElementRef.current = element;
+  }} autoPlay playsInline aria-hidden="true" />;
 }
 
-function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false, textOnly = false): string {
+function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false, textOnly = false, toolBridge = false): string {
   const url = new URL(agentUrl, window.location.origin);
   if (url.origin !== window.location.origin || url.pathname !== '/api/voice') {
     throw new Error('The voice runtime must use this application’s Vercel deployment.');
@@ -238,8 +245,10 @@ function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false, te
   if (url.searchParams.get('tenant_id') !== tenantId) url.searchParams.set('tenant_id', tenantId);
   if (resume) url.searchParams.set('resume', '1');
   else url.searchParams.delete('resume');
-  if (textOnly) url.searchParams.set('text_only', '1');
+  if (textOnly || toolBridge) url.searchParams.set('text_only', '1');
   else url.searchParams.delete('text_only');
+  if (toolBridge) url.searchParams.set('tool_bridge', '1');
+  else url.searchParams.delete('tool_bridge');
   return url.toString();
 }
 export function VoiceTester({ tenant }: { tenant: Company }) {
@@ -268,6 +277,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const [elapsed, setElapsed] = useState(0);
   const [audioClient, setAudioClient] = useState<PipecatClient | null>(null);
   const clientRef = useRef<PipecatClient | null>(null);
+  const googleLiveClientRef = useRef<GeminiLiveWebRTCClient | null>(null);
+  const voicePrebufferRef = useRef<VoiceAudioPrebuffer | null>(null);
+  const googleAudioElementRef = useRef<HTMLAudioElement | null>(null);
+  const googleTranscriptBuffersRef = useRef<Map<string, { role: 'assistant' | 'user'; text: string }>>(new Map());
   const heartbeatRef = useRef<number | null>(null);
   const recoveryTimerRef = useRef<number | null>(null);
   const rolloverTimerRef = useRef<number | null>(null);
