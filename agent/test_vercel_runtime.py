@@ -1035,6 +1035,23 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('"type": "repair.webrtc.session.ready"', source)
         self.assertIn('"type": "repair.webrtc.session.failed"', source)
 
+    def test_webrtc_transcript_bridge_populates_safety_context_without_logging_caller_text(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        handler = source.split('@rtvi.event_handler("on_client_message")', 1)[1].split(
+            'if message.type == "repair.webrtc.tool.call"', 1
+        )[0]
+        self.assertIn('message.type == "repair.webrtc.transcript"', handler)
+        self.assertIn('role not in {"user", "assistant"}', handler)
+        self.assertIn('message.data.get("final") is True', handler)
+        self.assertIn('len(transcript_text) > 4_000', handler)
+        self.assertIn('transcript_id in webrtc_transcript_ids', handler)
+        self.assertIn('context.add_message({"role": role, "content": transcript_text})', handler)
+        self.assertIn('if role == "user":', handler)
+        self.assertIn('turn_diagnostics["turn"] += 1', handler)
+        self.assertNotIn("logger.info", handler.split('if message.type == "repair.webrtc.transcript"', 1)[1].split(
+            'if message.type == "repair.webrtc.tool.call"', 1
+        )[0])
+
     def test_webrtc_opening_greeting_is_bound_to_firm_configuration(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
         setup = source.split("if tool_bridge_only and not resume_requested:", 1)[1].split(
