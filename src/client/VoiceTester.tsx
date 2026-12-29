@@ -2263,6 +2263,16 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         const chunks = prebuffer.drainPcm16Chunks(16_000, 100);
         for (const chunk of chunks) {
           if (runController.signal.aborted || clientRef.current !== client) return 0;
+          // The server accepts at most 100 ordered startup chunks (10 seconds
+          // at 100 ms/chunk), including both the initial flush and handoff tail.
+          if (startupPrebufferNextSequence >= 100) {
+            console.warn('[CounselDesk voice startup]', {
+              stage: 'microphone-prebuffer-frame-limit',
+              bufferedSeconds,
+              at: new Date().toISOString(),
+            });
+            break;
+          }
           client.sendClientMessage('repair.audio.prebuffer.chunk', {
             sequence: startupPrebufferNextSequence,
             pcm16Base64: bytesToBase64(chunk),
