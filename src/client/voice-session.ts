@@ -189,7 +189,10 @@ export function getVoiceErrorDetails(
   } else if (kind === 'transport') {
     description = 'A voice service reported a temporary network issue. The active browser call is being kept open; it will reconnect automatically if the WebSocket actually drops.';
   }
-  const fatal = data.fatal === true;
+  // A transport ErrorFrame can be marked fatal even while the browser socket
+  // remains usable. Only the socket close callback or heartbeat watchdog can
+  // prove transport loss; do not tear down a healthy media session on this hint.
+  const fatal = data.fatal === true && kind !== 'transport';
   const hasGeminiProvider = /gemini|google.*(model|llm|generation)/.test(normalized) || knownSpeechDirection !== undefined;
   const code = /llm completion timeout/.test(normalized) ? 'llm_completion_timeout'
     : /unauthorized|forbidden|authentication|api key|credential/.test(normalized) ? 'provider_auth_error'
