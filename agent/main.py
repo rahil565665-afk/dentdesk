@@ -760,17 +760,35 @@ def _caller_explicitly_confirmed_booking(messages: Any) -> bool:
             continue
         break
     assistant_text = " ".join(reversed(assistant_parts)).casefold()
+    assistant_sentences = [
+        item.strip()
+        for item in re.split(r"(?<=[.!?])\s+", assistant_text)
+        if item.strip()
+    ]
+    last_sentence = assistant_sentences[-1] if assistant_sentences else assistant_text
+    previous_sentence = assistant_sentences[-2] if len(assistant_sentences) > 1 else ""
+    appointment_terms = r"\b(appointment|consultation|booking|book|slot|time)\b"
+    contact_terms = r"\b(phone|number|email|contact|country|address|callback)\b"
+
+    # A yes to a phone/email/callback read-back is not appointment consent,
+    # even if the same assistant turn mentioned scheduling earlier.
+    if re.search(contact_terms, last_sentence) and not re.search(appointment_terms, last_sentence):
+        return False
+
+    confirmation_context = last_sentence
+    if not re.search(appointment_terms, last_sentence):
+        if re.search(contact_terms, previous_sentence) or not re.search(appointment_terms, previous_sentence):
+            return False
+        confirmation_context = previous_sentence + " " + last_sentence
+
     asks_to_book = bool(re.search(
         r"\b(confirm|is that correct|is this correct|is that right|"
         r"shall i book|would you like (?:me to )?book|should i book|"
         r"would you like (?:this|that) (?:time|appointment)|"
         r"does (?:this|that) (?:time|appointment) work)\b",
-        assistant_text,
+        confirmation_context,
     ))
-    refers_to_appointment = bool(re.search(
-        r"\b(appointment|consultation|booking|book|slot|time)\b",
-        assistant_text,
-    ))
+    refers_to_appointment = bool(re.search(appointment_terms, confirmation_context))
     return asks_to_book and refers_to_appointment
 
 def _finish_call_is_authorized(messages: list[Any]) -> bool:
