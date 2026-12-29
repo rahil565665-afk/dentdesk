@@ -1124,8 +1124,27 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           googleTranscriptBuffersRef.current.set(transcriptId, { role: source, text: nextText });
 
           if (source === 'user') {
-            if (nextText && nextText !== INTERNAL_WEBRTC_START_SIGNAL) {
-              handleUserTranscript({ text: nextText, final: eventType === 'output.transcript.stop' }, clientRef.current);
+            // The first model input is an internal text signal to trigger the
+            // firm's opening greeting. If Gemini combines it with speech, strip
+            // only the marker prefix so genuine caller words are preserved.
+            const visibleText = nextText.startsWith(INTERNAL_WEBRTC_START_SIGNAL)
+              ? nextText.slice(INTERNAL_WEBRTC_START_SIGNAL.length).trimStart()
+              : nextText;
+            if (visibleText) {
+              const final = eventType === 'output.transcript.stop';
+              handleUserTranscript({ text: visibleText, final }, clientRef.current);
+              if (final && transportConnectedRef.current && clientRef.current) {
+                try {
+                  clientRef.current.sendClientMessage('repair.webrtc.transcript', {
+                    transcriptId,
+                    role: 'user',
+                    text: visibleText,
+                    final: true,
+                  });
+                } catch {
+                  console.warn('[CounselDesk WebRTC transcript]', { event: 'caller-transcript-bridge-send-failed' });
+                }
+              }
             }
             if (eventType === 'output.transcript.stop') googleTranscriptBuffersRef.current.delete(transcriptId);
           } else {
@@ -1144,7 +1163,21 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 }
               }
             } else {
-              if (nextText) appendGoogleTranscript('assistant', nextText, transcriptId);
+              if (nextText) {
+                appendGoogleTranscript('assistant', nextText, transcriptId);
+                if (transportConnectedRef.current && clientRef.current) {
+                  try {
+                    clientRef.current.sendClientMessage('repair.webrtc.transcript', {
+                      transcriptId,
+                      role: 'assistant',
+                      text: nextText,
+                      final: true,
+                    });
+                  } catch {
+                    console.warn('[CounselDesk WebRTC transcript]', { event: 'assistant-transcript-bridge-send-failed' });
+                  }
+                }
+              }
               googleTranscriptBuffersRef.current.delete(transcriptId);
               botSpeakingRef.current = false;
               callerInterruptingRef.current = false;
