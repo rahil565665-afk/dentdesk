@@ -2330,6 +2330,25 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
             if (message.type === 'repair.booking.result') {
               approvalInFlightRef.current = false;
+              const bookingErrorCode = typeof message.errorCode === 'string' ? message.errorCode : '';
+              const bookingFailureMessage = bookingErrorCode === 'calendar_slot_unavailable'
+                ? 'Cal.com did not return that exact time as a current opening. Nothing was sent to create a booking. Choose one of the newly returned times.'
+                : bookingErrorCode === 'booking_caller_confirmation_required'
+                  || bookingErrorCode === 'booking_consent_withdrawn'
+                  || bookingErrorCode === 'booking_consent_changed'
+                  ? 'The final spoken booking confirmation was not recognized or was changed. Nothing was sent to Cal.com. Please ask the caller to confirm the exact appointment again.'
+                  : bookingErrorCode === 'calendar_required_fields_missing'
+                    || bookingErrorCode === 'calendar_booking_fields_invalid'
+                      ? 'The calendar requires additional booking details. Nothing was submitted; collect the missing information before trying again.'
+                      : bookingErrorCode === 'calendar_validation_error'
+                        || bookingErrorCode === 'calendar_attendee_phone_invalid'
+                        ? 'Cal.com rejected the booking details. Nothing was booked; correct the indicated details before retrying.'
+                        : bookingErrorCode === 'calendar_internal_error'
+                          || bookingErrorCode === 'calendar_booking_result_incomplete'
+                          || bookingErrorCode === 'booking_attempt_already_processed'
+                          || bookingErrorCode === 'booking_action_already_in_progress'
+                          ? 'The booking result is not confirmed. Do not retry the same request; a staff member must verify the Cal.com calendar first.'
+                          : 'The booking was not confirmed. No appointment is marked as booked; check the reported error and the live calendar before retrying.';
               appendTranscript({
                 role: 'system',
                 text: message.calendarBooked === true && message.existingBooking === true
@@ -2338,7 +2357,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                     ? "Consultation confirmed by the calendar provider and saved in the firm's dashboard."
                     : message.calendarBooked === true
                       ? 'Consultation calendar booking confirmed, but saving its dashboard record failed. Firm staff must verify it.'
-                      : 'The calendar provider did not confirm the consultation.',
+                      : bookingFailureMessage,
               });
             }
             if (message.type === 'repair.call.end') {
