@@ -1229,6 +1229,22 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
             {"role": "user", "content": "No, do not book it."},
         ]))
 
+    def test_direct_initial_voice_start_also_emits_greeting_completion_signal(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        session = source.split("async def _run_session(", 1)[1].split(
+            "\n\n@APP.websocket", 1
+        )[0]
+        ready = session.split('@rtvi.event_handler("on_client_ready")', 1)[1].split(
+            '@transport.event_handler("on_client_connected")', 1
+        )[0]
+        stopped = session.split('@assistant_aggregator.event_handler("on_assistant_turn_stopped")', 1)[1].split(
+            '@rtvi.event_handler("on_client_message")', 1
+        )[0]
+        self.assertIn('session_diagnostics["call_started"] = True', ready)
+        self.assertIn("not resume_requested", stopped)
+        self.assertIn("not text_only", stopped)
+        self.assertIn('"repair.session.greeting.dispatched"', stopped)
+
     def test_prewarms_keep_microphone_closed_until_greeting_response_has_finished(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
         session = source.split("async def _run_session(", 1)[1].split(
