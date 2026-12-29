@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import hmac
 import json
@@ -2325,7 +2326,10 @@ RECOVERED SESSION SAFETY (highest priority):
         logging.getLogger("voice.stt").info("Gemini cascade speech recognition selected")
 
     if use_live_voice:
-        llm_model = os.getenv("GEMINI_LIVE_MODEL", "models/gemini-3.8-live").strip()
+        # gemini-4-live uses the legacy BidiGenerateContent Live API that
+        # is available on eligible Free-tier Gemini API projects. Leave thinking
+        # unset so the model uses its minimal/default reasoning mode.
+        llm_model = "models/gemini-4-live"
         live_settings = GeminiLiveLLMService.Settings(
             model=llm_model,
             system_instruction=system_instruction,
@@ -3081,6 +3085,41 @@ RECOVERED SESSION SAFETY (highest priority):
         nonlocal call_log_id, last_successful_availability_window
         data = message.data if isinstance(message.data, dict) else {}
 
+        if message.type == "repair.audio.prebuffer.chunk":
+            if text_only or session_diagnostics.get("startup_prebuffer_finished") is True:
+                return
+            sequence = data.get("sequence")
+            encoded_audio = data.get("pcm16Base64")
+            expected_sequence = session_diagnostics.get("startup_prebuffer_next_sequence", 0)
+            if (
+                isinstance(sequence, bool)
+                or not isinstance(sequence, int)
+                or sequence != expected_sequence
+                or sequence >= 100
+                or not isinstance(encoded_audio, str)
+                or not encoded_audio
+                or len(encoded_audio) > 6_000
+            ):
+                return
+            try:
+                audio_bytes = base64.b64decode(encoded_audio, validate=True)
+            except (ValueError, TypeError):
+                return
+            if not audio_bytes or len(audio_bytes) > 4_800 or len(audio_bytes) % 2:
+                return
+            await worker.queue_frames([
+                InputAudioRawFrame(audio=audio_bytes, sample_rate=16_000, num_channels=1)
+            ])
+            session_diagnostics["startup_prebuffer_next_sequence"] = expected_sequence + 1
+            return
+        if message.type == "repair.audio.prebuffer.finished":
+            if not text_only:
+                session_diagnostics["startup_prebuffer_finished"] = True
+                session_logger.info(
+                    "Startup microphone prebuffer delivered (frames=%d)",
+                    session_diagnostics.get("startup_prebuffer_next_sequence", 0),
+                )
+            return
         if message.type == "repair.text.input":
             if not text_only or tool_bridge_only:
                 return
@@ -3155,7 +3194,7 @@ RECOVERED SESSION SAFETY (highest priority):
             allowed_stages = {
                 "token_ready", "websocket_connect_started", "websocket_connected",
                 "bot_ready", "microphone_track_started", "microphone_prebuffer_ready",
-                "webrtc_connected", "first_assistant_speech",
+                "microphone_prebuffer_flushed", "first_assistant_speech",
             }
             if (
                 isinstance(stage, str)
