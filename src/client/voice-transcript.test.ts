@@ -159,7 +159,7 @@ test('text-only receptionist mode authenticates the same session but requests no
   assert.match(source, /const browserMediaManager = createTextOnlyMediaManager\(\)/);
   assert.doesNotMatch(source, /new WavMediaManager/);
   assert.match(source, /mediaManager:\s*browserMediaManager as never/);
-  assert.match(source, /if \(selectedTextOnly\) \{\s*console\.info\(\['\]CounselDesk voice devices['\]/);
+  assert.match(source, /microphone-not-requested-text-mode/);
   assert.match(source, /serverReadyRef\.current = true/);
   assert.match(source, /!serverReadyRef\.current \|\| pendingFunctionCallIdsRef\.current\.size > 0 \|\| !content \|\| sendingText \|\| textSmokeRef\.current\.running \|\| textScriptRef\.current\.running/);
   assert.match(source, /!serverReadyRef\.current \|\| !clientRef\.current\s*\|\| textSmokeRef\.current\.running/);
