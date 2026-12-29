@@ -2242,6 +2242,7 @@ async def _run_session(
     external_tool_execution_lock = asyncio.Lock()
     webrtc_tool_tasks: set[asyncio.Task[Any]] = set()
     webrtc_tool_call_ids: set[str] = set()
+    webrtc_transcript_ids: set[str] = set()
     tools = ToolsSchema(standard_tools=schemas)
     system_instruction = _legal_intake_prompt_context(clinic, live_audio=tool_bridge_only or use_live_voice)
     webrtc_session_info: dict[str, str] | None = None
@@ -3342,6 +3343,38 @@ RECOVERED SESSION SAFETY (highest priority):
                 round((asyncio.get_running_loop().time() - session_started_at) * 1000),
             )
             return
+        if message.type == "repair.webrtc.transcript" and tool_bridge_only and isinstance(message.data, dict):
+            # Gemini Live is the media/model session; mirror only completed,
+            # bounded transcript turns into this tenant-scoped context so the
+            # existing finish-call safety checks and recovery logic can inspect
+            # what the caller and assistant actually said. Never log transcript
+            # contents or use them as diagnostic metadata.
+            raw_transcript_id = message.data.get("transcriptId")
+            transcript_id = (
+                raw_transcript_id
+                if isinstance(raw_transcript_id, str)
+                and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", raw_transcript_id)
+                else ""
+            )
+            role = message.data.get("role")
+            raw_text = message.data.get("text")
+            transcript_text = raw_text.strip() if isinstance(raw_text, str) else ""
+            is_final = message.data.get("final") is True
+            if (
+                not transcript_id
+                or transcript_id in webrtc_transcript_ids
+                or role not in {"user", "assistant"}
+                or not is_final
+                or not transcript_text
+                or len(transcript_text) > 4_000
+                or len(webrtc_transcript_ids) >= 1_000
+            ):
+                return
+            context.add_message({"role": role, "content": transcript_text})
+            webrtc_transcript_ids.add(transcript_id)
+            if role == "user":
+                turn_diagnostics["turn"] += 1
+            return
         if message.type == "repair.webrtc.tool.call" and tool_bridge_only and isinstance(message.data, dict):
             data = message.data
             raw_tool_call_id = data.get("toolCallId")
@@ -3612,6 +3645,7 @@ RECOVERED SESSION SAFETY (highest priority):
             await asyncio.gather(*pending_webrtc_tasks, return_exceptions=True)
         webrtc_tool_tasks.clear()
         webrtc_tool_call_ids.clear()
+        webrtc_transcript_ids.clear()
         audio_ingress_watchdog_task.cancel()
         try:
             await audio_ingress_watchdog_task
