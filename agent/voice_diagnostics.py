@@ -482,9 +482,9 @@ class AudioIngressWatchdog:
     def __init__(
         self,
         *,
-        stalled_after_ms: int = 12_000,
+        stalled_after_ms: int = 6_000,
         recovered_below_ms: int = 2_000,
-        repeat_after_ms: int = 20_000,
+        repeat_after_ms: int = 6_000,
     ) -> None:
         self.stalled_after_ms = max(1_000, int(stalled_after_ms))
         self.recovered_below_ms = max(0, min(int(recovered_below_ms), self.stalled_after_ms - 1))
