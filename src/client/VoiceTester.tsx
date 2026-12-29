@@ -597,6 +597,15 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
     const client = clientRef.current;
     clientRef.current = null;
+    const live = googleLiveClientRef.current;
+    googleLiveClientRef.current = null;
+    if (live) {
+      void live.complete();
+      window.setTimeout(() => { void live.close(); }, 700);
+    }
+    const prebuffer = voicePrebufferRef.current;
+    voicePrebufferRef.current = null;
+    if (prebuffer) void prebuffer.stop();
     if (client) void client.disconnect().catch(() => {});
   }, []);
 
@@ -2844,7 +2853,18 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     reconnectRequestedRef.current = false;
     const client = clientRef.current;
     clientRef.current = null;
+    const live = googleLiveClientRef.current;
+    googleLiveClientRef.current = null;
+    if (live) {
+      void live.complete();
+      window.setTimeout(() => { void live.close(); }, 700);
+    }
+    const prebuffer = voicePrebufferRef.current;
+    voicePrebufferRef.current = null;
+    if (prebuffer) void prebuffer.stop();
     pendingFunctionCallIdsRef.current.clear();
+    pendingGoogleToolResultsRef.current.clear();
+    googleTranscriptBuffersRef.current.clear();
     setAudioClient(null);
     if (client) void client.disconnect().catch(() => {});
     textOnlyRef.current = false;
@@ -2885,6 +2905,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   return <>
     <BotAudioOutput
       client={textOnly ? null : audioClient}
+      audioElementRef={googleAudioElementRef}
       onPlaybackBlocked={(cause) => {
         const failure = getAudioPlaybackFailure(cause);
         if (failure) setError(failure.message);
