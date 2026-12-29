@@ -81,8 +81,10 @@ test('voice token refresh is scheduled thirty seconds before expiry with a minim
 });
 
 test('voice-token refresh stops on expired or forbidden dashboard sessions', () => {
+  assert.equal(shouldRetryVoiceTokenRefresh(400), false);
   assert.equal(shouldRetryVoiceTokenRefresh(401), false);
   assert.equal(shouldRetryVoiceTokenRefresh(403), false);
+  assert.equal(shouldRetryVoiceTokenRefresh(409), false);
   assert.equal(shouldRetryVoiceTokenRefresh(408), true);
   assert.equal(shouldRetryVoiceTokenRefresh(429), true);
   assert.equal(shouldRetryVoiceTokenRefresh(503), true);
