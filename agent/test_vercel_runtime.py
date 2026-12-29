@@ -141,7 +141,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("await worker.queue_frames([LLMContextFrame(context), LLMRunFrame()])", resume)
         self.assertIn("time against the live firm calendar before offering it again", resume)
         self.assertIn("fresh explicit caller consent", resume)
-        self.assertIn("Do not claim that an appointment was booked", resume)
+        self.assertIn("Do not claim that ", resume)
+        self.assertIn("an appointment was booked.", resume)
 
         # Recovery must not be nested exclusively under the interrupted-speech
         # branch: a completed assistant turn still needs a fresh model context.
@@ -371,7 +372,9 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("await worker.queue_frames([LLMRunFrame()])", ready)
         self.assertIn("await worker.queue_frames([TTSSpeakFrame(greeting)])", ready)
         self.assertIn("Say this brief recovery prompt to the caller exactly once", source)
-        self.assertIn("Say this connection-recovery message exactly once", source)
+        self.assertIn("CONNECTION RECOVERY (highest priority for this turn)", source)
+        self.assertIn("replay_interrupted_question", source)
+        self.assertIn("fresh explicit caller consent", source)
 
     def test_client_ready_speaks_one_tts_greeting_without_a_persistent_prompt_message(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
