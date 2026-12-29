@@ -987,7 +987,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       let reacquireMicrophoneInput: ((reason: string, attempt: number) => Promise<void>) | null = null;
       let restartMicrophoneForIngressStall: (() => void) | null = null;
       let browserAudioReady = false;
-      let voiceTransportConnected = false;
       // WebSocketTransport's default manager is Daily-backed even though the
       // transport itself is plain WebSocket. Use the SDK's local microphone-only
       // recorder/player for browser capture and WebSocket audio frames.
@@ -1019,7 +1018,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onConnected: () => {
             transportConnectedRef.current = true;
-            voiceTransportConnected = true;
             logStartup('websocket-connected');
             // The socket is open, but Pipecat may still be completing its ready handshake.
             // Keep diagnostics queued until await client.connect() has resolved.
