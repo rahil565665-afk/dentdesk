@@ -3069,7 +3069,7 @@ RECOVERED SESSION SAFETY (highest priority):
             # correlation with the active worker and its lifecycle.
             return
         if message.type == "repair.tool.diagnostic.ack":
-            if text_only and not tool_bridge_only:
+            if text_only:
                 raw_tool_call_id = data.get("toolCallId")
                 tool_call_id = (
                     raw_tool_call_id
