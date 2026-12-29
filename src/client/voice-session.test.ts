@@ -340,6 +340,15 @@ test('pre-connection microphone buffer is bounded and preserves speech with a sh
   assert.match(source, /createMediaStreamDestination/);
 });
 
+test('Gemini WebRTC recovery serializes reconnect attempts and uses a bounded backoff', () => {
+  const source = readFileSync(new URL('./gemini-live-webrtc.ts', import.meta.url), 'utf8');
+  assert.match(source, /private reconnectPromise: Promise<void> \| null/);
+  assert.match(source, /if \(this\.reconnectPromise\) return this\.reconnectPromise/);
+  assert.match(source, /this\.reconnectCount < MAX_RECONNECTIONS/);
+  assert.match(source, /Math\.min\(250 \* \(2 \*\* \(this\.reconnectCount - 1\)\), 2_000\)/);
+  assert.match(source, /this\.hasConnected/);
+});
+
 test('final caller and assistant transcripts are mirrored to Vercel safety context', () => {
   const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
   assert.match(source, /sendClientMessage\('repair\.webrtc\.transcript'/);
