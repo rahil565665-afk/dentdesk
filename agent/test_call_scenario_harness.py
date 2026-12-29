@@ -7,7 +7,7 @@ from main import _clean_phone, should_retry_voice_llm_error
 
 
 class CallScenarioHarnessTests(unittest.TestCase):
-    def test_full_offline_call_rehearsal_reaches_one_approved_booking(self):
+    def test_full_offline_call_rehearsal_reaches_one_spoken_consent_booking(self):
         report = run_full_call_scenario()
         self.assertTrue(report["passed"], report)
         self.assertEqual(report["providerCalls"], 0)
@@ -17,7 +17,8 @@ class CallScenarioHarnessTests(unittest.TestCase):
         self.assertTrue(report["phoneContract"])
         self.assertTrue(report["bookingContract"])
         self.assertEqual(report["call"]["bookingCount"], 1)
-        self.assertEqual(report["call"]["availabilityReads"], 1)
+        self.assertFalse(report["browserApprovalRequested"])
+        self.assertEqual(report["call"]["availabilityReads"], 2)
 
     def test_interrupted_booking_rechecks_availability_and_requires_fresh_spoken_consent(self):
         report = run_resume_recovery_scenario()
