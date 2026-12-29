@@ -85,6 +85,7 @@ class CallScenarioHarnessTests(unittest.TestCase):
         self.assertEqual(call.state, "booked")
         self.assertEqual(len(call.calendar.bookings), 1)
         self.assertFalse(call.report()["browserApprovalRequested"])
+
     def test_llm_retry_guard_is_one_shot_and_never_replays_approval_or_writes(self):
         base = {
             "provider": "gemini",
