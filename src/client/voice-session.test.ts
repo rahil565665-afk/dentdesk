@@ -340,8 +340,9 @@ test('pre-connection microphone buffer is bounded and preserves speech with a sh
   assert.match(source, /createMediaStreamDestination/);
 });
 
-test('Gemini WebRTC transport uses a short-lived token for SDP signaling and a data channel for tools', () => {
+test('Gemini WebRTC transport uses a short-lived token for SDP signaling and the control bridge returns tool results', () => {
   const source = readFileSync(new URL('./gemini-live-webrtc.ts', import.meta.url), 'utf8');
+  const voiceTester = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
   assert.match(source, /createDataChannel\(DATA_CHANNEL_LABEL\)/);
   assert.match(source, /\/interactions\/\$\{encodeURIComponent\(this\.options\.interactionId\)\}:webrtc/);
   assert.match(source, /'x-goog-api-key': this\.options\.authToken/);
@@ -349,5 +350,6 @@ test('Gemini WebRTC transport uses a short-lived token for SDP signaling and a d
   assert.match(source, /answer\.answer_sdp/);
   assert.match(source, /event_type: 'interaction\.complete'/);
   assert.match(source, /event_type: 'input'/);
-  assert.match(source, /function_result/);
+  assert.match(voiceTester, /event_type: 'function_result'/);
+  assert.match(voiceTester, /repair\.webrtc\.tool\.call/);
 });
