@@ -251,11 +251,12 @@ test('treats network-like provider errors as non-fatal diagnostics, not a reason
   assert.match(result.message, /active browser call is being kept open/i);
 });
 
-test('only an explicit fatal flag marks a Pipecat callback error fatal', () => {
+test('a fatal-flagged transport ErrorFrame does not tear down a live browser call', () => {
   const result = getVoiceErrorDetails({ data: { error: 'provider connection closed', fatal: true } });
-  assert.equal(result.fatal, true);
+  assert.equal(result.fatal, false);
   assert.equal(result.retryable, true);
-  assert.match(result.message, /fatal session error/i);
+  assert.equal(result.kind, 'transport');
+  assert.match(result.message, /active browser call is being kept open/i);
 });
 
 test('classifies speech provider network failures separately from browser transport failures', () => {
