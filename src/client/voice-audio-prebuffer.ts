@@ -25,6 +25,9 @@ export class VoiceAudioPrebuffer {
   private playbackActive = false;
   private stopped = false;
   private overflowSamples = 0;
+  private speechActive = false;
+  private trailingSilenceSamples = 0;
+  private preRoll: Float32Array[] = [];
   private readonly maxBufferSeconds: number;
   private readonly onOverflow?: (droppedSeconds: number) => void;
 
@@ -109,18 +112,53 @@ export class VoiceAudioPrebuffer {
     const output = event.outputBuffer.getChannelData(0);
     output.fill(0);
 
-    if (!this.streaming) {
-      this.enqueue(input);
-      return;
-    }
     if (this.liveMode) {
       output.set(input.subarray(0, output.length));
       return;
     }
 
-    // While pre-connection audio is replaying, queue new microphone blocks
-    // behind it. Once the queue has caught up, forward live audio directly.
-    this.enqueue(input);
+    // Do not fill the prebuffer with seconds of silence while the caller waits
+    // for the connection. Keep a short pre-roll and trailing-silence window
+    // around detected speech, preserving phrase boundaries without replaying
+    // long stretches of empty microphone audio.
+    this.captureSpeech(input);
+  }
+
+  private captureSpeech(samples: Float32Array): void {
+    let energy = 0;
+    let peak = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const value = samples[i] ?? 0;
+      energy += value * value;
+      peak = Math.max(peak, Math.abs(value));
+    }
+    const rms = Math.sqrt(energy / Math.max(1, samples.length));
+    const hasSpeechEnergy = rms >= 0.0045 || peak >= 0.018;
+
+    if (hasSpeechEnergy) {
+      if (!this.speechActive) {
+        for (const block of this.preRoll) this.enqueue(block);
+        this.preRoll = [];
+        this.speechActive = true;
+      }
+      this.trailingSilenceSamples = 0;
+      this.enqueue(samples);
+      return;
+    }
+
+    if (this.speechActive) {
+      this.enqueue(samples);
+      this.trailingSilenceSamples += samples.length;
+      if (this.trailingSilenceSamples >= Math.floor(this.sampleRate * 0.55)) {
+        this.speechActive = false;
+        this.trailingSilenceSamples = 0;
+        this.preRoll = [];
+      }
+      return;
+    }
+
+    this.preRoll.push(new Float32Array(samples));
+    while (this.preRoll.length > 4) this.preRoll.shift();
   }
 
   private enqueue(samples: Float32Array): void {
@@ -177,6 +215,7 @@ export class VoiceAudioPrebuffer {
     this.destination?.stream.getTracks().forEach((track) => track.stop());
     this.destination = null;
     this.queue = [];
+    this.preRoll = [];
     this.queuedSamples = 0;
     const context = this.context;
     this.context = null;
