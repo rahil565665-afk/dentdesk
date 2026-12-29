@@ -2,7 +2,7 @@
 
 > **Architecture decision:** Each firm owns its own Supabase project. A central Supabase directory stores encrypted connection records and minimal encrypted display snapshots for cross-device discovery. Firm settings and operational records remain in the firm's own database.
 
-CounselDesk is a passcode-protected dashboard for configuring and testing AI legal-intake assistants. The dashboard, Node API, and Python/Pipecat tool-control runtime run in **one Vercel project and one Production deployment**. Browser microphone and assistant audio use a direct Google Gemini Live WebRTC connection; Vercel continues to own tenant authentication, tool execution, calendar approvals, diagnostics, and firm data access. Creating a clinic creates a workspace record in that clinic's own Supabase project; it does not create another hosting service, Vercel project, deployment, or hostname.
+CounselDesk is a passcode-protected dashboard for configuring and testing AI legal-intake assistants. The dashboard, Node API, and Python/Pipecat voice runtime run in **one Vercel project and one Production deployment**. Browser microphone and assistant audio travel through the authenticated Vercel/Pipecat WebSocket to Google's Gemini Live API. Creating a clinic creates a workspace record in that clinic's own Supabase project; it does not create another hosting service, Vercel project, deployment, or hostname.
 
 ## Supabase and clinic isolation
 
@@ -36,14 +36,14 @@ Provider credentials (Gemini, Cartesia, Cal.com, and retained Twilio fields) rem
 
 ## Runtime architecture
 
-- **Vercel:** one project hosts the Vite dashboard, Node/Express API, and shared FastAPI/Pipecat control WebSocket at `/api/voice`. The WebSocket carries authenticated tool calls, booking approvals, diagnostics, and session recovery only; it does not carry microphone or speaker audio.
-- **Google Gemini Live:** the browser establishes the WebRTC peer connection directly with Google's Live Interactions API. Vercel mints an interaction-scoped ephemeral token from the selected firm's saved Gemini key; the long-lived key is never sent to browser code.
-- **Microphone startup:** capture begins from the Start click. A bounded, in-memory speech prebuffer retains speech and short silence while Vercel and Google establish their connections, then replays it in order before switching to live audio.
-- **Vercel tool bridge:** Pipecat keeps the legal-intake system prompt and all six tool handlers on the server. Cal.com availability, booking, reschedule, cancellation, handoff events, and the explicit browser approval gate remain server-enforced.
+- **Vercel:** one project hosts the Vite dashboard, Node/Express API, and shared FastAPI/Pipecat audio WebSocket at `/api/voice`. It carries microphone audio, Gemini-generated audio, authenticated tool calls, booking approvals, diagnostics, and session recovery.
+- **Google Gemini Live:** the server-side Pipecat `GeminiLiveLLMService` uses the legacy `BidiGenerateContent` Live API with `models/gemini-4-live`. Google documents this model as available to eligible Free-tier Gemini API projects. The firm's saved Gemini key stays on the server and is never sent to browser code.
+- **Microphone startup:** capture begins from the Start click. A bounded, in-memory speech prebuffer retains detected speech, short pre-roll and trailing silence for up to eight seconds; Vercel receives ordered 16 kHz PCM16 chunks before the regular Pipecat microphone stream starts.
+- **Legal-intake tools:** all six tools remain registered and executed on the server. Cal.com availability, booking, rescheduling, cancellation, handoff events, and the explicit browser approval gate remain server-enforced.
 - **Node API:** reads and writes the selected firm's own Supabase project using its encrypted connection retrieved from the shared registry.
 - **Clinic database:** each clinic's own Supabase project holds that clinic's workspace settings, encrypted provider keys, call records, consultation records, and related operational metadata.
 - **Shared registry:** Central Supabase stores firm IDs, encrypted Supabase connections, and encrypted profile snapshots for cross-device access. The per-firm Supabase project remains the source of truth for live firm configuration, provider keys, calls, and appointments.
-- **Voice provider requirement:** Gemini Live Interactions WebRTC requires a paid-tier Gemini API key. Each firm's saved Gemini key must have access to Live Interactions; an ordinary/free-tier key will be rejected explicitly. Browser-native speech synthesis is never used.
+- **Voice provider requirement:** voice uses the legacy Gemini Live `BidiGenerateContent` WebSocket API with `models/gemini-4-live`, which is available on eligible Free-tier Gemini API projects. Free-tier quotas and rate limits still apply; this does not use the paid-only Live Interactions/WebRTC endpoint. Browser-native speech synthesis is never used.
 
 The app does not use a Cloudflare Worker, D1 registry, Render service provisioning, or per-clinic voice hosting in this target architecture.
 

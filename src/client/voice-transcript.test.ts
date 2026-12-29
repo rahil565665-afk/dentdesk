@@ -26,18 +26,18 @@ test('ignores empty assistant output', () => {
   assert.equal(shouldRenderAssistantOutput(new Set<string>(), '  '), false);
 });
 
-test('voice startup captures audio on the Start gesture and connects browser media over Gemini WebRTC', () => {
+test('voice startup captures caller speech early and uses the Pipecat audio transport', () => {
   const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
   assert.match(source, /enableMic:\s*false/);
   assert.match(source, /onConnected:\s*\(\)\s*=>\s*\{/);
   assert.match(source, /const prebuffer = new VoiceAudioPrebuffer/);
   assert.match(source, /const tokenData = await getVoiceToken\(runController\.signal\)/);
   assert.match(source, /await client\.connect\(/);
-  assert.match(source, /await liveClient\.connect\(/);
-  assert.match(source, /voicePrebufferRef\.current\?\.startStreaming\(\)/);
-  assert.match(source, /INTERNAL_WEBRTC_START_SIGNAL/);
-  assert.doesNotMatch(source, /new WavMediaManager/);
-  assert.doesNotMatch(source, /await client\.initDevices\(/);
+  assert.match(source, /await flushStartupPrebuffer\(\)/);
+  assert.match(source, /repair\.audio\.prebuffer\.chunk/);
+  assert.match(source, /new WavMediaManager\(512, 16_000\)/);
+  assert.match(source, /client\.initDevices\(\)/);
+  assert.doesNotMatch(source, /GeminiLiveWebRTCClient|interactions\/|tool_bridge/);
   assert.doesNotMatch(source, /speechSynthesis|SpeechSynthesisUtterance/);
 });
 
@@ -156,8 +156,7 @@ test('text-only receptionist mode authenticates the same session but requests no
   assert.match(source, /const inputId = crypto\.randomUUID\(\)/);
   assert.match(source, /repair\.text\.input\.accepted/);
   assert.doesNotMatch(source, /client\.sendText\(/);
-  assert.match(source, /const browserMediaManager = createTextOnlyMediaManager\(\)/);
-  assert.doesNotMatch(source, /new WavMediaManager/);
+  assert.match(source, /const browserMediaManager = selectedTextOnly\s*\?\s*createTextOnlyMediaManager\(\)\s*:\s*new WavMediaManager\(512, 16_000\)/);
   assert.match(source, /mediaManager:\s*browserMediaManager as never/);
   assert.match(source, /microphone-not-requested-text-mode/);
   assert.match(source, /serverReadyRef\.current = true/);
