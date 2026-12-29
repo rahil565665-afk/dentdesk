@@ -1253,6 +1253,14 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('provider="agent"', booking)
         self.assertIn('provider="calcom"', booking)
 
+    def test_browser_handoff_only_records_staff_followup_and_never_promises_a_callback(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        prompt = source.split("HUMAN HANDOFF AND CALL COMPLETION:", 1)[1]
+        self.assertIn("does not notify staff, schedule a callback, or initiate", prompt)
+        self.assertIn("a team member must review it manually and contact the caller if appropriate", prompt)
+        self.assertNotIn("I'll have someone call you", prompt)
+        self.assertNotIn("I can arrange for a staff member to call you back", prompt)
+
     def test_voice_runtime_supports_idle_prewarm_and_delays_greeting_until_user_starts(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
         endpoint = source.split("async def websocket_endpoint(", 1)[1].split(
