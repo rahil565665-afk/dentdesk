@@ -1613,7 +1613,7 @@ async def _run_session(
             # A prior Cal.com POST may have succeeded even if its response was
             # lost when the browser socket dropped. Check the exact attendee,
             # event type and start time before interpreting "slot unavailable"
-            # as a failure or asking for another approval.
+            # as a failure or attempting another write.
             existing_booking = await booking_client.find_existing_booking(
                 attendee_email=email,
                 start=start,
@@ -1683,7 +1683,7 @@ async def _run_session(
                 await params.result_callback({
                     "ok": False,
                     "code": "calendar_booking_fields_invalid",
-                    "message": "The calendar returned a different set of required booking questions. Do not submit another approval yet; collect the listed required fields again from the caller.",
+                    "message": "The calendar returned a different set of required booking questions. Do not attempt the booking yet; collect the listed required fields again from the caller.",
                     "requiredFields": [fields_by_slug[key] for key in fields_by_slug if fields_by_slug[key].get("required")],
                 })
                 return
@@ -1716,7 +1716,7 @@ async def _run_session(
                     "message": (
                         "The connected calendar has a required hidden booking field that the caller cannot see. Do not ask the caller to guess it; tell them staff must check the calendar configuration and offer a callback."
                         if hidden_missing
-                        else "The connected calendar requires additional information before a booking can be created. Ask the caller for the next missing field only, one question at a time. After they answer, retry the booking tool with booking_fields_responses keyed by the exact field slugs. Do not request browser approval until all required fields are present."
+                        else "The connected calendar requires additional information before a booking can be created. Ask the caller for the next missing field only, one question at a time. After they answer, retry the booking tool with booking_fields_responses keyed by the exact field slugs. Do not attempt the booking until all required fields are present; then obtain final spoken confirmation."
                     ),
                 })
                 return
@@ -1796,7 +1796,7 @@ async def _run_session(
                 await params.result_callback({
                     "ok": False,
                     "code": "booking_action_already_in_progress",
-                    "message": "Another consultation booking is already awaiting approval or calendar processing. Do not open another approval. Finish or verify that request before starting a different booking.",
+                    "message": "Another consultation booking is already being processed or has an uncertain result. Do not submit another booking. Finish or verify that request before starting a different booking.",
                 })
                 return
 
@@ -2178,7 +2178,7 @@ async def _run_session(
         ),
         FunctionSchema(
             name="book_initial_consultation",
-            description="Book an initial legal consultation through the connected Cal.com integration only after confirming the time fits the firm consultation hours and the browser user approves. A booking is not acceptance of representation.",
+            description="Book an initial legal consultation through the connected Cal.com integration only after the caller explicitly confirms the exact date, time and time zone. No browser/dashboard approval is required; a booking is not acceptance of representation.",
             properties={
                 "prospective_client_name": {"type": "string"},
                 "prospective_client_email": {"type": "string"},
@@ -2245,7 +2245,7 @@ RECOVERED SESSION SAFETY (highest priority):
 - Previous tool calls, calendar-provider responses, pending browser approvals, and in-flight actions were NOT restored.
 - Never treat the transcript alone as proof that a booking, reschedule, cancellation, or human handoff succeeded.
 - Before reporting an external action as complete, verify its current state with the connected provider or firm records.
-- If an earlier action may have been interrupted, explain that its outcome needs verification and obtain fresh browser approval before retrying any calendar change.
+- If an initial consultation booking may have been interrupted, verify its provider state, recheck live availability, and obtain fresh spoken caller consent before retrying it. Reschedules and cancellations still need fresh browser approval.
 - Do not claim that a pending approval remains active; every approval must be requested again in the new browser session.
 """
 
