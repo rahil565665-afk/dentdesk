@@ -244,6 +244,15 @@ function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false, te
   url.searchParams.delete('tool_bridge');
   return url.toString();
 }
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    const slice = bytes.subarray(offset, Math.min(bytes.length, offset + 0x8000));
+    for (let i = 0; i < slice.length; i++) binary += String.fromCharCode(slice[i] ?? 0);
+  }
+  return btoa(binary);
+}
+
 export function VoiceTester({ tenant }: { tenant: Company }) {
   const [status, setStatus] = useState<VoiceStatus>('idle');
   const [transcript, setTranscriptState] = useState<Transcript[]>(() => transcriptCache.get(tenant.id) ?? []);
@@ -309,12 +318,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const serverReadyRef = useRef(false);
   const transportConnectedRef = useRef(false);
   const pendingFunctionCallIdsRef = useRef<Set<string>>(new Set());
-  const pendingGoogleToolResultsRef = useRef<Map<string, {
-    callId: string;
-    name: string;
-    isError: boolean;
-    result: unknown;
-  }>>(new Map());
   const textScriptRef = useRef<{
     running: boolean;
     messages: string[];
@@ -2244,10 +2247,51 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       llmRetryInProgressRef.current = false;
 
       const startMicrophoneCapture = () => {
-        if (!browserAudioReady || !voiceTransportConnected) return;
+        if (!browserAudioReady || !voiceTransportConnected || !startupPrebufferFlushed) return;
         if (microphoneStartRequestedRef.current || runController.signal.aborted || clientRef.current !== client) return;
         microphoneStartRequestedRef.current = true;
         requestMicrophoneStart?.();
+      };
+
+      const flushStartupPrebuffer = async () => {
+        if (startupPrebufferFlushed || selectedTextOnly) return;
+        const prebuffer = voicePrebufferRef.current;
+        try {
+          if (prebuffer && prebufferStartPromise) {
+            await prebufferStartPromise;
+            if (runController.signal.aborted || clientRef.current !== client) return;
+            const chunks = prebuffer.drainPcm16Chunks(16_000, 100);
+            for (let sequence = 0; sequence < chunks.length; sequence++) {
+              if (runController.signal.aborted || clientRef.current !== client) return;
+              client.sendClientMessage('repair.audio.prebuffer.chunk', {
+                sequence,
+                pcm16Base64: bytesToBase64(chunks[sequence]!),
+              });
+            }
+            if (!runController.signal.aborted && clientRef.current === client) {
+              client.sendClientMessage('repair.audio.prebuffer.finished', {
+                frameCount: chunks.length,
+                sampleRate: 16_000,
+              });
+            }
+            console.info('[CounselDesk voice startup]', {
+              stage: 'microphone-prebuffer-flushed',
+              frames: chunks.length,
+              bufferedSeconds: prebuffer.bufferedSeconds,
+              at: new Date().toISOString(),
+            });
+            recordStartupMetric('microphone_prebuffer_flushed');
+          }
+        } catch (cause) {
+          const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
+          console.warn('[CounselDesk voice startup]', { stage: 'microphone-prebuffer-flush-failed', errorName });
+        } finally {
+          const ownedPrebuffer = voicePrebufferRef.current;
+          voicePrebufferRef.current = null;
+          if (ownedPrebuffer) await ownedPrebuffer.stop();
+          startupPrebufferFlushed = true;
+        }
+        startMicrophoneCapture();
       };
 
       requestMicrophoneStart = () => {
@@ -2422,6 +2466,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         // Pipecat only permits sendClientMessage after connect() has resolved.
         startupMetricQueue.markReady();
       }
+      await flushStartupPrebuffer();
       logStartup('assistant-connection-ready');
       if (runController.signal.aborted || clientRef.current !== client || sessionFailed) {
         if (clientRef.current === client) clientRef.current = null;
