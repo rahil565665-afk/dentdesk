@@ -1182,7 +1182,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
 
     def test_initial_consultation_confirmation_requires_an_affirmative_after_a_booking_question(self):
         self.assertTrue(_caller_explicitly_confirmed_booking([
-            {"role": "assistant", "content": "Please confirm that Wednesday at 1 PM Eastern is correct."},
+            {"role": "assistant", "content": "Please confirm that your appointment is Wednesday at 1 PM Eastern."},
             {"role": "user", "content": "Yes, it is correct."},
         ]))
         self.assertTrue(_caller_explicitly_confirmed_booking([
@@ -1231,6 +1231,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('"repair.session.prewarm.ready"', session)
         self.assertIn("if prewarm_requested:", session)
         self.assertIn("await worker.queue_frames([LLMRunFrame()])", start_handler)
+        self.assertIn("await asyncio.sleep(90)", session)
+        self.assertIn('websocket.close(code=1000, reason="Idle voice prewarm expired")', session)
         self.assertIn("no browser/dashboard confirmation is required", source)
 
 
