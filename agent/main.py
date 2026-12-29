@@ -3082,7 +3082,7 @@ RECOVERED SESSION SAFETY (highest priority):
         data = message.data if isinstance(message.data, dict) else {}
 
         if message.type == "repair.text.input":
-            if not text_only:
+            if not text_only or tool_bridge_only:
                 return
             raw_input_id = data.get("inputId")
             input_id = raw_input_id if isinstance(raw_input_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{8,64}", raw_input_id) else ""
@@ -3130,7 +3130,7 @@ RECOVERED SESSION SAFETY (highest priority):
             })
             return
         if message.type == "repair.text.smoke.step.started":
-            if text_only:
+            if text_only and not tool_bridge_only:
                 step = data.get("step")
                 label = data.get("label")
                 if isinstance(step, int) and not isinstance(step, bool) and 1 <= step <= 3:
@@ -3209,7 +3209,7 @@ RECOVERED SESSION SAFETY (highest priority):
             # correlation with the active worker and its lifecycle.
             return
         if message.type == "repair.tool.diagnostic.ack":
-            if text_only:
+            if text_only and not tool_bridge_only:
                 raw_tool_call_id = data.get("toolCallId")
                 tool_call_id = (
                     raw_tool_call_id
