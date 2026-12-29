@@ -4,10 +4,10 @@ export interface VoiceAudioPrebufferOptions {
 }
 
 /**
- * Captures microphone audio immediately when Start is clicked, before either
- * Vercel's control socket or Google's WebRTC leg is ready. The output MediaStream
- * replays the bounded pre-connection PCM queue in order, then switches to live
- * microphone audio. No audio is persisted outside memory.
+ * Captures microphone audio immediately when Start is clicked, before the
+ * Vercel/Pipecat WebSocket is ready. The bounded PCM queue is drained and sent
+ * to the authenticated Vercel runtime before the normal microphone stream starts.
+ * No audio is persisted outside memory.
  */
 export class VoiceAudioPrebuffer {
   private context: AudioContext | null = null;
@@ -86,6 +86,54 @@ export class VoiceAudioPrebuffer {
       await this.stop();
       throw error;
     }
+  }
+
+  /**
+   * Drain captured caller speech into little-endian mono PCM16 chunks.
+   * The caller sends these chunks over the authenticated Vercel control
+   * socket before enabling the normal Pipecat microphone stream.
+   */
+  drainPcm16Chunks(targetSampleRate = 16_000, chunkDurationMs = 100): Uint8Array[] {
+    if (!this.started || this.stopped || this.sampleRate <= 0) return [];
+    const blocks = [...this.queue];
+    const totalSamples = blocks.reduce((sum, block) => sum + block.length, 0);
+    this.queue = [];
+    this.queuedSamples = 0;
+    this.preRoll = [];
+    this.speechActive = false;
+    this.trailingSilenceSamples = 0;
+    if (totalSamples === 0) return [];
+
+    const source = new Float32Array(totalSamples);
+    let writeOffset = 0;
+    for (const block of blocks) {
+      source.set(block, writeOffset);
+      writeOffset += block.length;
+    }
+
+    const outputLength = Math.max(1, Math.floor(totalSamples * targetSampleRate / this.sampleRate));
+    const pcm16 = new Uint8Array(outputLength * 2);
+    const view = new DataView(pcm16.buffer);
+    const scale = this.sampleRate / targetSampleRate;
+    for (let i = 0; i < outputLength; i++) {
+      const sourcePosition = i * scale;
+      const leftIndex = Math.min(totalSamples - 1, Math.floor(sourcePosition));
+      const rightIndex = Math.min(totalSamples - 1, leftIndex + 1);
+      const fraction = sourcePosition - leftIndex;
+      const left = source[leftIndex] ?? 0;
+      const right = source[rightIndex] ?? left;
+      const sample = Math.max(-1, Math.min(1, left + (right - left) * fraction));
+      const pcmValue = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+      view.setInt16(i * 2, Math.round(pcmValue), true);
+    }
+
+    const samplesPerChunk = Math.max(160, Math.floor(targetSampleRate * chunkDurationMs / 1_000));
+    const chunks: Uint8Array[] = [];
+    for (let offset = 0; offset < outputLength; offset += samplesPerChunk) {
+      const end = Math.min(outputLength, offset + samplesPerChunk);
+      chunks.push(pcm16.slice(offset * 2, end * 2));
+    }
+    return chunks;
   }
 
   /** Start replaying buffered PCM into the WebRTC audio track. */
