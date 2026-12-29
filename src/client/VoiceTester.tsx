@@ -499,7 +499,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     // Warm the Python worker while this screen is open; authorization is also
     // refreshed before expiry so Start never waits on a stale three-minute token.
     const healthStartedAt = performance.now();
-    const warmup = fetch('/api/voice/health',
+    void fetch('/api/voice/health', {
       method: 'GET',
       credentials: 'same-origin',
       headers: { Accept: 'application/json' },
