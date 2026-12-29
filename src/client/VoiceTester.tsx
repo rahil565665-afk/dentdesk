@@ -2259,6 +2259,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           if (prebuffer && prebufferStartPromise) {
             await prebufferStartPromise;
             if (runController.signal.aborted || clientRef.current !== client) return;
+            const bufferedSeconds = prebuffer.bufferedSeconds;
             const chunks = prebuffer.drainPcm16Chunks(16_000, 100);
             for (let sequence = 0; sequence < chunks.length; sequence++) {
               if (runController.signal.aborted || clientRef.current !== client) return;
@@ -2276,7 +2277,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             console.info('[CounselDesk voice startup]', {
               stage: 'microphone-prebuffer-flushed',
               frames: chunks.length,
-              bufferedSeconds: prebuffer.bufferedSeconds,
+              bufferedSeconds,
               at: new Date().toISOString(),
             });
             recordStartupMetric('microphone_prebuffer_flushed');
