@@ -26,6 +26,7 @@ import {
   shouldReportUnexpectedDisconnect,
   shouldRecoverFromHeartbeatTimeout,
   shouldRecoverFromFatalVoiceError,
+  shouldRetryVoiceTokenRefresh,
 } from './voice-session.js';
 import { getAudioPlaybackFailure } from './voice-audio.js';
 import { shouldRenderAssistantOutput } from './voice-transcript.js';
@@ -33,6 +34,13 @@ import { shouldRenderAssistantOutput } from './voice-transcript.js';
 interface Transcript { role: 'assistant' | 'user' | 'system'; text: string; }
 interface Pending { approvalId: string; summary: string; }
 interface VoiceTokenResponse { token: string; expiresInSeconds: number; }
+
+class VoiceTokenHttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+    this.name = 'VoiceTokenHttpError';
+  }
+}
 interface VoiceDiagnosticRow {
   id: string;
   event_type: string;
@@ -334,6 +342,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const voiceTokenRef = useRef<{ token: string; expiresAt: number } | null>(null);
   const voiceTokenPromiseRef = useRef<Promise<VoiceTokenResponse> | null>(null);
   const voiceWarmupPromiseRef = useRef<Promise<void> | null>(null);
+  const browserEnglishVoiceRef = useRef<SpeechSynthesisVoice | null>(null);
   const llmRetryInProgressRef = useRef(false);
 
   useEffect(() => {
@@ -444,7 +453,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         elapsedMs: Math.round(performance.now() - startedAt),
         at: new Date().toISOString(),
       });
-      if (!response.ok) throw new Error(getVoiceAuthorizationError(response.status, payload));
+      if (!response.ok) throw new VoiceTokenHttpError(response.status, getVoiceAuthorizationError(response.status, payload));
       if (!payload || typeof payload.token !== 'string' || !payload.token || !Number.isFinite(payload.expiresInSeconds)) {
         throw new Error('The voice authorization response was invalid. Reload the dashboard and try again.');
       }
@@ -482,6 +491,22 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     }
     return voiceTokenPromiseRef.current;
   }
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.speechSynthesis) return;
+    const synthesis = window.speechSynthesis;
+    const refreshEnglishVoice = () => {
+      const voices = synthesis.getVoices();
+      browserEnglishVoiceRef.current = voices.find((voice) => voice.localService && /^en[-_]/i.test(voice.lang))
+        ?? voices.find((voice) => /^en[-_]/i.test(voice.lang))
+        ?? null;
+    };
+    // Prime the browser voice list while the test screen is open, not on the
+    // latency-sensitive Start click. Chrome can populate this list asynchronously.
+    refreshEnglishVoice();
+    synthesis.addEventListener('voiceschanged', refreshEnglishVoice);
+    return () => synthesis.removeEventListener('voiceschanged', refreshEnglishVoice);
+  }, []);
 
   useEffect(() => { transcriptRef.current?.scrollTo({ top: transcriptRef.current.scrollHeight, behavior: 'smooth' }); }, [transcript]);
   // Warm the shared Python function as soon as the voice screen is opened.
@@ -521,7 +546,18 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             const expiresAt = voiceTokenRef.current?.expiresAt ?? Date.now() + 60_000;
             scheduleRefresh(getVoiceTokenRefreshDelayMs(expiresAt));
           })
-          .catch(() => scheduleRefresh(VOICE_TOKEN_REFRESH_RETRY_MS));
+          .catch((cause: unknown) => {
+            if (cause instanceof VoiceTokenHttpError && !shouldRetryVoiceTokenRefresh(cause.status)) {
+              console.warn('[CounselDesk voice authorization]', {
+                event: 'dashboard-session-expired',
+                status: cause.status,
+                at: new Date().toISOString(),
+              });
+              setError(cause.message);
+              return;
+            }
+            scheduleRefresh(VOICE_TOKEN_REFRESH_RETRY_MS);
+          });
       }, Math.max(1_000, delayMs));
     };
 
@@ -530,7 +566,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     void getVoiceToken(tokenController.signal).then(() => {
       const expiresAt = voiceTokenRef.current?.expiresAt ?? Date.now() + 60_000;
       scheduleRefresh(getVoiceTokenRefreshDelayMs(expiresAt));
-    }).catch(() => scheduleRefresh(VOICE_TOKEN_REFRESH_RETRY_MS));
+    }).catch((cause: unknown) => {
+      if (cause instanceof VoiceTokenHttpError && !shouldRetryVoiceTokenRefresh(cause.status)) {
+        setError(cause.message);
+        return;
+      }
+      scheduleRefresh(VOICE_TOKEN_REFRESH_RETRY_MS);
+    });
 
     return () => {
       cancelled = true;
@@ -1018,7 +1060,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       utterance.rate = 0.98;
       utterance.pitch = 1;
       const availableBrowserVoices = window.speechSynthesis.getVoices();
-      const englishBrowserVoice = availableBrowserVoices.find((voice) => voice.localService && /^en[-_]/i.test(voice.lang))
+      const englishBrowserVoice = browserEnglishVoiceRef.current
+        ?? availableBrowserVoices.find((voice) => voice.localService && /^en[-_]/i.test(voice.lang))
         ?? availableBrowserVoices.find((voice) => /^en[-_]/i.test(voice.lang));
       if (englishBrowserVoice) utterance.voice = englishBrowserVoice;
       utterance.onstart = () => console.info('[CounselDesk voice startup]', {
