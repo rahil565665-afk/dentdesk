@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from call_scenario_harness import ScriptedLegalIntakeCall, run_full_call_scenario
+from call_scenario_harness import ScriptedLegalIntakeCall, run_full_call_scenario, run_resume_recovery_scenario
 from main import _clean_phone, should_retry_voice_llm_error
 
 
@@ -18,6 +18,18 @@ class CallScenarioHarnessTests(unittest.TestCase):
         self.assertTrue(report["bookingContract"])
         self.assertEqual(report["call"]["bookingCount"], 1)
         self.assertEqual(report["call"]["availabilityReads"], 1)
+
+    def test_interrupted_booking_rechecks_availability_and_requires_fresh_approval(self):
+        report = run_resume_recovery_scenario()
+        self.assertTrue(report["passed"], report)
+        self.assertEqual(report["providerCalls"], 0)
+        self.assertEqual(report["realCalendarWrites"], 0)
+        self.assertTrue(report["noWriteBeforeReapproval"])
+        self.assertTrue(report["freshAvailabilityCheck"])
+        self.assertTrue(report["freshApprovalRequired"])
+        self.assertTrue(report["exactlyOneSimulatedWrite"])
+        self.assertEqual(report["call"]["availabilityReads"], 2)
+        self.assertEqual(report["call"]["bookingCount"], 1)
 
     def test_transcript_phone_turn_asks_country_once_then_confirms_normalized_us_number(self):
         call = ScriptedLegalIntakeCall()
