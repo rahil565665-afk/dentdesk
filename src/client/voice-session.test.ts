@@ -315,13 +315,39 @@ test('voice client never invokes browser speech synthesis or a local TTS fallbac
 });
 
 
-test('voice startup skips the health request and uses the dedicated microphone media manager', () => {
+test('voice startup captures and buffers caller speech before the token and control connection', () => {
   const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
-  assert.match(source, /fetch\('\/api\/voice\/health'/);
   const start = source.split('async function start(')[1]?.split('\n  function stop()')[0] ?? '';
-  assert.match(start, /const tokenData = await getVoiceToken\(runController\.signal\)/);
-  assert.doesNotMatch(start, /voiceWarmupPromiseRef|Promise\.all\(/);
-  assert.match(source, /new WavMediaManager\(512, 16_000\)/);
-  assert.match(source, /await browserMediaManager\.updateMic\(deviceId\)/);
-  assert.doesNotMatch(source, /setTimeout\(resolve, 450\)/);
+  const bufferIndex = start.indexOf('new VoiceAudioPrebuffer');
+  const tokenIndex = start.indexOf('const tokenData = await getVoiceToken');
+  assert.ok(bufferIndex >= 0 && tokenIndex > bufferIndex);
+  assert.match(source, /makeWebSocketUrl\([^;]*!selectedTextOnly\)/);
+  assert.match(source, /tool_bridge/);
+  assert.match(source, /INTERNAL_WEBRTC_START_SIGNAL/);
+  assert.match(source, /recordStartupMetric\('webrtc_connected'\)/);
+  assert.doesNotMatch(source, /new WavMediaManager/);
+  assert.doesNotMatch(source, /speechSynthesis|SpeechSynthesisUtterance/);
+});
+
+test('pre-connection microphone buffer is bounded and preserves speech with a short pre-roll', () => {
+  const source = readFileSync(new URL('./voice-audio-prebuffer.ts', import.meta.url), 'utf8');
+  assert.match(source, /getUserMedia/);
+  assert.match(source, /maxBufferSeconds/);
+  assert.match(source, /captureSpeech/);
+  assert.match(source, /trailingSilenceSamples/);
+  assert.match(source, /this\.preRoll\.length > 4/);
+  assert.match(source, /startStreaming\(\)/);
+  assert.match(source, /createMediaStreamDestination/);
+});
+
+test('Gemini WebRTC transport uses a short-lived token for SDP signaling and a data channel for tools', () => {
+  const source = readFileSync(new URL('./gemini-live-webrtc.ts', import.meta.url), 'utf8');
+  assert.match(source, /createDataChannel\(DATA_CHANNEL_LABEL\)/);
+  assert.match(source, /\/interactions\/\$\{encodeURIComponent\(this\.options\.interactionId\)\}:webrtc/);
+  assert.match(source, /'x-goog-api-key': this\.options\.authToken/);
+  assert.match(source, /offer_sdp: localSdp/);
+  assert.match(source, /answer\.answer_sdp/);
+  assert.match(source, /event_type: 'interaction\.complete'/);
+  assert.match(source, /event_type: 'input'/);
+  assert.match(source, /function_result/);
 });
