@@ -273,6 +273,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('"type": "repair.audio.ingress.restored"', source)
         self.assertIn('stage == "microphone_track_started"', source)
         self.assertIn("audio_ingress_watchdog_task = asyncio.create_task(watch_audio_ingress())", source)
+        self.assertIn("await asyncio.sleep(1)", source)
 
     def test_websocket_is_accepted_only_after_rtvi_ready_handler_is_registered(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
