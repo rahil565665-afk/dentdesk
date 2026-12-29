@@ -4,11 +4,11 @@
 
 The Python/FastAPI service in `agent/main.py` is imported by `api/voice.py` and deployed as **one Vercel Python Function** alongside the Vite dashboard and Node API. Every clinic shares this runtime. Clinic onboarding saves configuration into that clinic's own Supabase project; it does not create a separate service or deployment.
 
-The pipeline streams browser microphone audio over Pipecat's protobuf WebSocket transport. Gemini handles conversation reasoning in both speech modes. Gemini mode uses Gemini speech recognition/output; Cartesia mode uses Cartesia Ink speech recognition and Cartesia Sonic speech output.
+The pipeline streams browser microphone audio over Pipecat's protobuf WebSocket transport. Gemini is the voice provider in both supported architectures: `live` uses one Gemini Live session for recognition, reasoning, and generated speech; `cascade` uses Gemini speech recognition, Gemini reasoning, and Gemini TTS. The default architecture is `live`. Browser-native speech synthesis is never used for greetings, assistant replies, or recovery prompts. If Gemini audio output fails, the client preserves any unspoken text in the transcript and reports the provider error; it does not switch to a browser voice or another provider.
 
-## Conversation turn-taking and browser audio
+## Conversation turn-taking and Gemini audio
 
-Cartesia Ink-2 is configured for committed (non-speculative) end-of-turn handling. The runtime does not enable Cartesia's eager end-of-turn inference, because speculative responses can be withdrawn when a caller resumes speaking and can answer partial phone numbers or email fragments. Cartesia's turn-end timeout is 2.8 seconds; the separate watchdog waits 3.5 seconds before injecting silence to recover a dangling turn. The LLM aggregator has a 5-second safety timeout and does not submit empty turns.
+Gemini Live caller turns are committed from local Silero VAD activity windows; server-side model VAD is disabled for this path. The LLM aggregator retains a 5-second safety timeout and does not submit empty turns. Live-mode greetings, normal responses, empty-turn prompts, and interrupted-question replays are all generated as Gemini audio.
 
 The intake prompt treats an explicit consultation-booking request as the current intent, asks for one missing field per assistant turn, and keeps fragmented names, phone numbers and email addresses together until a committed caller turn. It avoids asking for details already supplied and uses the existing calendar approval path before making a booking.
 
