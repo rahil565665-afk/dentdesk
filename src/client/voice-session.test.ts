@@ -318,7 +318,7 @@ test('voice client never invokes browser speech synthesis or a local TTS fallbac
 test('voice startup skips the health request and uses the dedicated microphone media manager', () => {
   const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
   assert.match(source, /fetch\('\/api\/voice\/health'/);
-  const start = source.split('async function start(')[1]?.split('\\n  function stop()')[0] ?? '';
+  const start = source.split('async function start(')[1]?.split('\n  function stop()')[0] ?? '';
   assert.match(start, /const tokenData = await getVoiceToken\(runController\.signal\)/);
   assert.doesNotMatch(start, /voiceWarmupPromiseRef|Promise\.all\(/);
   assert.match(source, /new WavMediaManager\(512, 16_000\)/);
