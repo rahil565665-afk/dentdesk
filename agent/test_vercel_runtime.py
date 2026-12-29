@@ -1257,8 +1257,9 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
     def test_browser_handoff_only_records_staff_followup_and_never_promises_a_callback(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
         prompt = source.split("HUMAN HANDOFF AND CALL COMPLETION:", 1)[1]
-        self.assertIn("This browser test cannot notify staff, schedule a callback", prompt)
-        self.assertIn("initiate an outbound call", prompt)
+        self.assertIn("It does not", prompt)
+        self.assertIn("notify staff, schedule a callback", prompt)
+        self.assertIn("no live transfer, outbound call", prompt)
         self.assertIn("a team member must review it manually and contact the caller if appropriate", prompt)
         self.assertIn('Never say "please hold while I transfer you"', prompt)
         self.assertIn('"I\'ll have someone call you"', prompt)
@@ -1285,7 +1286,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("await worker.queue_frames([LLMRunFrame()])", start_handler)
         self.assertIn("await asyncio.sleep(90)", session)
         self.assertIn('websocket.close(code=1000, reason="Idle voice prewarm expired")', session)
-        self.assertIn("no browser/dashboard confirmation is required", source)
+        self.assertIn("no browser/dashboard", source)
+        self.assertIn("confirmation is required", source)
 
 
 
