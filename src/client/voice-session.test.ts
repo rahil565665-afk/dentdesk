@@ -315,61 +315,28 @@ test('voice client never invokes browser speech synthesis or a local TTS fallbac
 });
 
 
-test('voice startup captures and buffers caller speech before the token and control connection', () => {
+test('voice startup captures caller speech before auth and replays it through the Vercel Pipecat socket', () => {
   const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
   const start = source.split('async function start(')[1]?.split('\n  function stop()')[0] ?? '';
   const bufferIndex = start.indexOf('new VoiceAudioPrebuffer');
   const tokenIndex = start.indexOf('const tokenData = await getVoiceToken');
   assert.ok(bufferIndex >= 0 && tokenIndex > bufferIndex);
-  assert.match(source, /makeWebSocketUrl\([^;]*!selectedTextOnly\)/);
-  assert.match(source, /tool_bridge/);
-  assert.match(source, /INTERNAL_WEBRTC_START_SIGNAL/);
-  assert.match(source, /recordStartupMetric\('webrtc_connected'\)/);
-  assert.doesNotMatch(source, /new WavMediaManager/);
+  assert.match(source, /new WavMediaManager\(512, 16_000\)/);
+  assert.match(source, /client\.initDevices\(\)/);
+  assert.match(source, /repair\.audio\.prebuffer\.chunk/);
+  assert.match(source, /repair\.audio\.prebuffer\.finished/);
+  assert.match(source, /await flushStartupPrebuffer\(\)/);
+  assert.doesNotMatch(source, /GeminiLiveWebRTCClient|interactions\/|tool_bridge/);
   assert.doesNotMatch(source, /speechSynthesis|SpeechSynthesisUtterance/);
 });
 
-test('pre-connection microphone buffer is bounded and preserves speech with a short pre-roll', () => {
+test('pre-connection microphone buffer is bounded and emits ordered 16 kHz PCM16 chunks', () => {
   const source = readFileSync(new URL('./voice-audio-prebuffer.ts', import.meta.url), 'utf8');
   assert.match(source, /getUserMedia/);
   assert.match(source, /maxBufferSeconds/);
   assert.match(source, /captureSpeech/);
   assert.match(source, /trailingSilenceSamples/);
-  assert.match(source, /this\.preRoll\.length > 4/);
-  assert.match(source, /startStreaming\(\)/);
-  assert.match(source, /createMediaStreamDestination/);
-});
-
-test('Gemini WebRTC recovery serializes reconnect attempts and uses a bounded backoff', () => {
-  const source = readFileSync(new URL('./gemini-live-webrtc.ts', import.meta.url), 'utf8');
-  assert.match(source, /private reconnectPromise: Promise<void> \| null/);
-  assert.match(source, /if \(this\.reconnectPromise\) return this\.reconnectPromise/);
-  assert.match(source, /this\.reconnectCount < MAX_RECONNECTIONS/);
-  assert.match(source, /Math\.min\(250 \* \(2 \*\* \(this\.reconnectCount - 1\)\), 2_000\)/);
-  assert.match(source, /this\.hasConnected/);
-});
-
-test('final caller and assistant transcripts are mirrored to Vercel safety context', () => {
-  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
-  assert.match(source, /sendClientMessage\('repair\.webrtc\.transcript'/);
-  assert.match(source, /role: 'user'/);
-  assert.match(source, /role: 'assistant'/);
-  assert.match(source, /final: true/);
-  assert.match(source, /nextText\.startsWith\(INTERNAL_WEBRTC_START_SIGNAL\)/);
-  assert.match(source, /nextText\.slice\(INTERNAL_WEBRTC_START_SIGNAL\.length\)/);
-  assert.match(source, /visibleText/);
-});
-
-test('Gemini WebRTC transport uses a short-lived token for SDP signaling and the control bridge returns tool results', () => {
-  const source = readFileSync(new URL('./gemini-live-webrtc.ts', import.meta.url), 'utf8');
-  const voiceTester = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
-  assert.match(source, /createDataChannel\(DATA_CHANNEL_LABEL\)/);
-  assert.match(source, /\/interactions\/\$\{encodeURIComponent\(this\.options\.interactionId\)\}:webrtc/);
-  assert.match(source, /'x-goog-api-key': this\.options\.authToken/);
-  assert.match(source, /offer_sdp: localSdp/);
-  assert.match(source, /answer\.answer_sdp/);
-  assert.match(source, /event_type: 'interaction\.complete'/);
-  assert.match(source, /event_type: 'input'/);
-  assert.match(voiceTester, /event_type: 'function_result'/);
-  assert.match(voiceTester, /repair\.webrtc\.tool\.call/);
+  assert.match(source, /drainPcm16Chunks\(targetSampleRate = 16_000, chunkDurationMs = 100\)/);
+  assert.match(source, /view\.setInt16\(i \* 2, Math\.round\(pcmValue\), true\)/);
+  assert.match(source, /samplesPerChunk/);
 });
