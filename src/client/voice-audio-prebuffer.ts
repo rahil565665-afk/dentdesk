@@ -12,7 +12,6 @@ export interface VoiceAudioPrebufferOptions {
 export class VoiceAudioPrebuffer {
   private context: AudioContext | null = null;
   private microphoneStream: MediaStream | null = null;
-  private destination: MediaStreamAudioDestinationNode | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
   private processor: ScriptProcessorNode | null = null;
   private queue: Float32Array[] = [];
@@ -20,9 +19,6 @@ export class VoiceAudioPrebuffer {
   private maxQueuedSamples = 0;
   private sampleRate = 48_000;
   private started = false;
-  private streaming = false;
-  private liveMode = false;
-  private playbackActive = false;
   private stopped = false;
   private overflowSamples = 0;
   private speechActive = false;
@@ -36,8 +32,8 @@ export class VoiceAudioPrebuffer {
     this.onOverflow = options.onOverflow;
   }
 
-  async start(signal?: AbortSignal): Promise<MediaStream> {
-    if (this.started && this.destination) return this.destination.stream;
+  async start(signal?: AbortSignal): Promise<void> {
+    if (this.started) return;
     if (this.stopped) throw new Error('The microphone prebuffer has already been stopped.');
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error('This browser does not support microphone capture.');
@@ -72,16 +68,15 @@ export class VoiceAudioPrebuffer {
       }
 
       this.microphoneStream = stream;
-      this.destination = context.createMediaStreamDestination();
       this.source = context.createMediaStreamSource(stream);
       this.processor = context.createScriptProcessor(2048, 1, 1);
       this.processor.onaudioprocess = (event) => this.processAudio(event);
       this.source.connect(this.processor);
-      // The processor output is routed to a non-audible MediaStreamDestination.
-      // Before WebRTC starts it emits silence while collecting the PCM queue.
-      this.processor.connect(this.destination);
+      // The output buffer is kept silent; connecting the processor to the
+      // AudioContext keeps capture callbacks running without playing caller audio.
+      this.processor.connect(context.destination);
       this.started = true;
-      return this.destination.stream;
+      return;
     } catch (error) {
       await this.stop();
       throw error;
@@ -136,16 +131,6 @@ export class VoiceAudioPrebuffer {
     return chunks;
   }
 
-  /** Start replaying buffered PCM into the WebRTC audio track. */
-  startStreaming(): void {
-    if (!this.started || !this.destination || this.stopped) {
-      throw new Error('The microphone prebuffer is not ready.');
-    }
-    if (this.streaming) return;
-    this.streaming = true;
-    this.pumpBufferedAudio();
-  }
-
   get bufferedSeconds(): number {
     return this.sampleRate > 0 ? this.queuedSamples / this.sampleRate : 0;
   }
@@ -159,11 +144,6 @@ export class VoiceAudioPrebuffer {
     const input = event.inputBuffer.getChannelData(0);
     const output = event.outputBuffer.getChannelData(0);
     output.fill(0);
-
-    if (this.liveMode) {
-      output.set(input.subarray(0, output.length));
-      return;
-    }
 
     // Do not fill the prebuffer with seconds of silence while the caller waits
     // for the connection. Keep a short pre-roll and trailing-silence window
@@ -223,34 +203,9 @@ export class VoiceAudioPrebuffer {
     }
   }
 
-  private pumpBufferedAudio(): void {
-    if (this.stopped || !this.streaming || this.playbackActive || !this.context || !this.destination) return;
-    const next = this.queue.shift();
-    if (!next) {
-      this.queuedSamples = 0;
-      this.liveMode = true;
-      return;
-    }
-
-    this.queuedSamples = Math.max(0, this.queuedSamples - next.length);
-    this.playbackActive = true;
-    const audioBuffer = this.context.createBuffer(1, next.length, this.sampleRate);
-    audioBuffer.getChannelData(0).set(next);
-    const source = this.context.createBufferSource();
-    source.buffer = audioBuffer;
-    source.connect(this.destination);
-    source.onended = () => {
-      source.disconnect();
-      this.playbackActive = false;
-      if (!this.stopped) this.pumpBufferedAudio();
-    };
-    source.start();
-  }
-
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
-    this.streaming = false;
     if (this.processor) {
       this.processor.onaudioprocess = null;
       this.processor.disconnect();
@@ -260,8 +215,6 @@ export class VoiceAudioPrebuffer {
     this.source = null;
     this.microphoneStream?.getTracks().forEach((track) => track.stop());
     this.microphoneStream = null;
-    this.destination?.stream.getTracks().forEach((track) => track.stop());
-    this.destination = null;
     this.queue = [];
     this.preRoll = [];
     this.queuedSamples = 0;
