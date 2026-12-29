@@ -134,6 +134,30 @@ test('prebuffer preserves speech with pre-roll and trailing silence as ordered 1
   }
 });
 
+test('prebuffer can be drained once, continue capturing during microphone handoff, then drain the tail', async () => {
+  const mocks = installAudioMocks();
+  const prebuffer = new VoiceAudioPrebuffer({ maxBufferSeconds: 8 });
+  try {
+    await prebuffer.start();
+    for (let i = 0; i < 2; i++) emitAudioBlock(mocks.context, 0.03);
+
+    const initialChunks = prebuffer.drainPcm16Chunks(16_000, 100);
+    assert.ok(initialChunks.length > 0, 'speech captured before the socket becomes ready should be drained first');
+    assert.equal(prebuffer.bufferedSeconds, 0);
+
+    // Model the short handoff interval while WavMediaManager obtains its own mic.
+    for (let i = 0; i < 2; i++) emitAudioBlock(mocks.context, 0.025);
+    assert.ok(prebuffer.bufferedSeconds > 0, 'capture must continue after the initial drain');
+
+    const handoffChunks = prebuffer.drainPcm16Chunks(16_000, 100);
+    assert.ok(handoffChunks.length > 0, 'speech spoken during microphone acquisition must be drainable');
+    assert.equal(prebuffer.bufferedSeconds, 0);
+  } finally {
+    await prebuffer.stop();
+    mocks.restore();
+  }
+});
+
 test('prebuffer does not enqueue low-level silence or sub-threshold noise', async () => {
   const mocks = installAudioMocks();
   const prebuffer = new VoiceAudioPrebuffer({ maxBufferSeconds: 8 });
