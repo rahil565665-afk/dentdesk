@@ -53,6 +53,16 @@ export class GeminiLiveWebRTCClient {
     channel.send(JSON.stringify(event));
   }
 
+  /** Sends a discrete text turn using the Live Interactions input event format. */
+  sendText(text: string): void {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    this.send({
+      event_type: 'input',
+      content: [{ type: 'text', text: trimmed }],
+    });
+  }
+
   async complete(): Promise<void> {
     if (this.closed || this.completing) return;
     this.completing = true;
