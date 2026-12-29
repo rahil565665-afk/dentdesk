@@ -198,8 +198,9 @@ test('shows the backend voice-token rejection reason instead of hiding it', () =
   );
 });
 
-test('gives a useful session-expired fallback when an authorization response is not JSON', () => {
+test('gives useful session-expired guidance for generic or non-JSON 401 responses', () => {
   assert.match(getVoiceAuthorizationError(401, null), /sign-in has expired/i);
+  assert.match(getVoiceAuthorizationError(401, { error: 'Sign in to continue.' }), /sign-in has expired/i);
 });
 
 test('does not expose arbitrary response objects as voice authorization errors', () => {
