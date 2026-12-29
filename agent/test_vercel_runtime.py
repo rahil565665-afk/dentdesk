@@ -1,5 +1,6 @@
 """Regression tests for the shared Vercel voice runtime and tenant isolation."""
 
+import ast
 import asyncio
 import os
 import time
@@ -39,6 +40,41 @@ TENANT_B = "00000000-0000-4000-8000-000000000002"
 
 class SharedVercelVoiceRuntimeTests(unittest.TestCase):
 
+    def test_run_session_initializes_base_prompt_before_appending_mode_instructions(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        run_session = next(
+            node for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "_run_session"
+        )
+
+        initializations = [
+            node
+            for node in ast.walk(run_session)
+            if isinstance(node, ast.Assign)
+            and any(isinstance(target, ast.Name) and target.id == "system_instruction" for target in node.targets)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == "_legal_intake_prompt_context"
+        ]
+        extensions = [
+            node
+            for node in ast.walk(run_session)
+            if isinstance(node, ast.AugAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "system_instruction"
+        ]
+
+        self.assertEqual(len(initializations), 1, "Every voice mode must initialize the firm-specific base prompt exactly once.")
+        self.assertTrue(extensions, "Text-only and recovered sessions must be able to append their safety instructions.")
+        self.assertLess(initializations[0].lineno, min(node.lineno for node in extensions), "The base prompt must exist before any optional prompt extension.")
+
+        initialization = initializations[0]
+        self.assertTrue(
+            any(keyword.arg == "live_audio" and isinstance(keyword.value, ast.Name) and keyword.value.id == "use_live_voice"
+                for keyword in initialization.value.keywords),
+            "The base prompt must use the active voice architecture to select the correct greeting behaviour.",
+        )
 
     def test_receptionist_prompt_keeps_direct_booking_intent_and_never_claims_a_real_transfer(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
