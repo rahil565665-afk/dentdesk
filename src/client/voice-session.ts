@@ -33,6 +33,11 @@ export function buildBrowserOpeningGreeting(firmName: string, configuredGreeting
   return `${greeting} ${identity}`;
 }
 
+/** Authentication failures are not transient and must not be retried on a timer. */
+export function shouldRetryVoiceTokenRefresh(status: number): boolean {
+  return Number.isInteger(status) && status !== 401 && status !== 403;
+}
+
 export function getVoiceTokenRefreshDelayMs(expiresAt: number, now = Date.now()): number {
   if (!Number.isFinite(expiresAt) || !Number.isFinite(now)) return VOICE_TOKEN_REFRESH_RETRY_MS;
   return Math.max(5_000, expiresAt - now - VOICE_TOKEN_REFRESH_BEFORE_EXPIRY_MS);
