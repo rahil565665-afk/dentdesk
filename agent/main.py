@@ -3178,20 +3178,54 @@ RECOVERED SESSION SAFETY (highest priority):
                 if restored and not text_only and data.get("repeatInterruptedAssistantSpeech") is True
                 else None
             )
-            if replay_question:
-                session_logger.info(
-                    "Repeating interrupted assistant question after transport recovery (session=%s)",
-                    session_id,
+            if restored:
+                # A new browser WebSocket gets a new Gemini Live service. The
+                # transcript restored above is only a Python LLMContext until
+                # the aggregator sends its first LLMContextFrame. Without an
+                # LLMRunFrame here, the fresh Live service can remain without
+                # initialized context and silently ignore subsequent caller
+                # audio. Always re-arm the model after restoring the history.
+                recovery_instruction = (
+                    "CONNECTION RECOVERY (highest priority for this turn): "
+                    "The browser voice connection briefly interrupted and this is a fresh model session. "
+                    "The restored conversation is text history only; no previous calendar result, provider "
+                    "response, approval, pending tool call, or in-flight action survived. Do not claim that "
+                    "an appointment was booked. Do not submit a booking, cancellation, reschedule, or handoff "
+                    "based only on the transcript. If a consultation time was discussed, recheck that exact "
+                    "time against the live firm calendar before offering it again. Continue from the latest "
+                    "confirmed caller information instead of restarting the greeting. Briefly acknowledge the "
+                    "interruption, state that no appointment has been booked unless a fresh provider check "
+                    "proves otherwise, and ask only the next necessary question. Any booking still requires "
+                    "fresh explicit caller consent and the normal on-screen approval."
                 )
-                replay_text = "The connection briefly interrupted. I'll repeat my last question. " + replay_question
+                if replay_question:
+                    recovery_instruction += (
+                        " The assistant's last spoken question was interrupted. Repeat this question "
+                        "exactly once after a brief connection-recovery acknowledgement: "
+                        + replay_question
+                    )
+                else:
+                    recovery_instruction += (
+                        " The previous assistant turn had finished before the interruption. Briefly "
+                        "re-orient the caller using the latest conversation context and continue the "
+                        "pending intake step. Do not invent a caller answer."
+                    )
+                context.add_message({"role": "developer", "content": recovery_instruction})
+                session_logger.info(
+                    "Re-arming recovered conversation through the fresh model context (session=%s; "
+                    "replay_interrupted_question=%s; text_only=%s)",
+                    session_id,
+                    bool(replay_question),
+                    text_only,
+                )
                 if use_live_voice:
-                    context.add_message({
-                        "role": "developer",
-                        "content": "Say this connection-recovery message exactly once, then listen: " + replay_text,
-                    })
+                    # LLMRunFrame makes the realtime context aggregator send
+                    # the restored context into the fresh Gemini Live session.
                     await worker.queue_frames([LLMRunFrame()])
                 else:
-                    await worker.queue_frames([TTSSpeakFrame(replay_text)])
+                    # The non-realtime pipeline needs the explicit context frame
+                    # before asking the model to continue.
+                    await worker.queue_frames([LLMContextFrame(context), LLMRunFrame()])
             session_logger.info(
                 "Browser conversation resume %s (%d messages; attempt=%d; elapsed_ms=%d)",
                 "accepted" if restored else "rejected",
