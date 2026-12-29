@@ -1008,7 +1008,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       let restartMicrophoneForIngressStall: (() => void) | null = null;
       let browserAudioReady = false;
       let voiceTransportConnected = false;
-      let prebufferStartPromise: Promise<MediaStream> | null = null;
+      let prebufferStartPromise: Promise<void> | null = null;
       let startupPrebufferFlushed = selectedTextOnly;
       const browserMediaManager = selectedTextOnly
         ? createTextOnlyMediaManager()
