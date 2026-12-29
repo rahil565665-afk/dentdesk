@@ -1285,10 +1285,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 // The transport may already be closed. Never block safe error handling.
               }
             }
-            // Speech-provider failures are independent of the live browser
-            // transport. Gemini TTS errors use the buffered local browser speech
-            // fallback; do not close the call or replace the precise status with
-            // a later generic Pipecat ErrorFrame.
+            // Gemini speech-provider failures are independent of the browser
+            // transport. Preserve any unspoken model text in the transcript only;
+            // never substitute browser-native speech or another voice provider.
             if (!failure.fatal && failure.kind === 'speech') {
               if (failure.speechDirection === 'output') {
                 speechOutputUnavailableRef.current = true;
@@ -1296,7 +1295,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               } else if (failure.speechDirection === 'input') {
                 setSttStatus({ provider: 'gemini', state: 'error', errorCode: failure.code });
               }
-              console.warn('[CounselDesk voice fallback]', {
+              console.warn('[CounselDesk voice provider]', {
                 event: failure.speechDirection === 'output'
                   ? 'nonfatal-gemini-tts-error-session-preserved'
                   : failure.speechDirection === 'input'
@@ -1814,16 +1813,20 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               });
               const processorUsable = message.processorUsable === false ? false
                 : typeof message.processorUsable === 'boolean' ? message.processorUsable : null;
+              const unifiedGeminiLiveSpeechUnavailable = (
+                message.processorKind === 'llm'
+                && message.speechInputUnavailable === true
+                && message.speechOutputUnavailable === true
+                && message.fatal !== true
+              );
               const speechInputUnavailable = (
-                message.speechInputUnavailable === true
-                && message.processorKind === 'stt'
-                && message.fatal !== true
-              );
+                (message.speechInputUnavailable === true && message.processorKind === 'stt')
+                || unifiedGeminiLiveSpeechUnavailable
+              ) && message.fatal !== true;
               const speechOutputUnavailable = (
-                message.speechOutputUnavailable === true
-                && message.processorKind === 'tts'
-                && message.fatal !== true
-              );
+                (message.speechOutputUnavailable === true && message.processorKind === 'tts')
+                || unifiedGeminiLiveSpeechUnavailable
+              ) && message.fatal !== true;
               if (speechInputUnavailable || speechOutputUnavailable) {
                 if (speechOutputUnavailable) {
                   speechOutputUnavailableRef.current = true;
@@ -1831,9 +1834,11 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 }
                 // STT/TTS provider failure is not a browser-transport failure.
                 // Keep the websocket alive and show one stable status message.
-                const speechMessage = speechInputUnavailable
-                  ? 'Gemini speech recognition is temporarily unavailable. The call remains connected.'
-                  : 'Gemini speech output is temporarily unavailable. The call remains connected.';
+                const speechMessage = unifiedGeminiLiveSpeechUnavailable
+                  ? 'Gemini Live speech is temporarily unavailable. The call remains connected, but spoken replies are paused until Gemini recovers.'
+                  : speechOutputUnavailable
+                    ? 'Gemini speech output is temporarily unavailable. The call remains connected, but spoken replies are paused until Gemini recovers.'
+                    : 'Gemini speech recognition is temporarily unavailable. The call remains connected.';
                 setError(speechMessage);
                 if (speechInputUnavailable) {
                   setSttStatus({ provider: 'gemini', state: 'error', errorCode: code });
