@@ -269,7 +269,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const [error, setError] = useState('');
   const [microphoneIssue, setMicrophoneIssue] = useState('');
   const [textOnly, setTextOnly] = useState(false);
-  const [prewarming, setPrewarming] = useState(false);
+  const [prewarming, setPrewarming] = useState(true);
   const [prewarmReady, setPrewarmReady] = useState(false);
   const [textDraft, setTextDraft] = useState('');
   const [textScriptDraft, setTextScriptDraft] = useState('I want to book a consultation.\nCan you check what consultation slots are available next week? Please do not book anything.');
@@ -549,7 +549,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       if (!response.ok) throw new Error(`Voice runtime warm-up failed (HTTP ${response.status})`);
       healthReady = true;
       maybeStartPrewarm();
-    }).catch(() => {}).finally(() => window.clearTimeout(timeout));
+    }).catch(() => {
+      if (!cancelled) {
+        setPrewarming(false);
+        setError('The voice runtime could not be prepared in the background. You can still start a fresh voice test.');
+      }
+    }).finally(() => window.clearTimeout(timeout));
 
     const scheduleRefresh = (delayMs: number) => {
       if (cancelled) return;
@@ -585,6 +590,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       tokenReady = true;
       maybeStartPrewarm();
     }).catch((cause: unknown) => {
+      setPrewarming(false);
       if (cause instanceof VoiceTokenHttpError && !shouldRetryVoiceTokenRefresh(cause.status)) {
         voiceAuthorizationExpiredRef.current = true;
         setError(cause.message);
@@ -978,10 +984,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
     endCallTimerRef.current = null;
     if (!tenant.agentUrl?.trim()) {
+      setPrewarming(false);
       setError('The shared Vercel voice runtime URL is missing for this firm. Reload the firm workspace and try again.');
       setStatus('error');
       return;
     }
+    if (!prewarmSession) prewarmStartRequestedRef.current = true;
     startingRef.current = true;
     const runController = new AbortController();
     let microphoneRecoveryAttempts = 0;
