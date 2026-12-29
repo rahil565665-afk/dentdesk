@@ -2190,6 +2190,7 @@ async def _run_session(
         # the model ignores the prompt, no booking, cancellation, handoff or
         # call-ending function is registered with it.
         schemas = schemas[:1]
+    system_instruction = _legal_intake_prompt_context(clinic, live_audio=use_live_voice)
     if text_only:
         system_instruction += """
 
