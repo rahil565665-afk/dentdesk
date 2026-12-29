@@ -27,6 +27,8 @@ export class GeminiLiveWebRTCClient {
   private remoteStream: MediaStream | null = null;
   private connectGeneration = 0;
   private reconnectCount = 0;
+  private reconnectPromise: Promise<void> | null = null;
+  private hasConnected = false;
   private closed = false;
   private completing = false;
 
@@ -161,10 +163,13 @@ export class GeminiLiveWebRTCClient {
         void this.reconnect(generation);
       }
     }, CONNECTION_TIMEOUT_MS);
-    channel.addEventListener('open', () => window.clearTimeout(timeout), { once: true });
+    channel.addEventListener('open', () => {
+      this.hasConnected = true;
+      window.clearTimeout(timeout);
+    }, { once: true });
     channel.addEventListener('close', () => {
       window.clearTimeout(timeout);
-      if (generation === this.connectGeneration && !this.closed && !this.completing) {
+      if (generation === this.connectGeneration && this.hasConnected && !this.closed && !this.completing) {
         void this.reconnect(generation);
       }
     }, { once: true });
@@ -230,22 +235,40 @@ export class GeminiLiveWebRTCClient {
     });
   }
 
-  private async reconnect(generation: number): Promise<void> {
-    if (this.closed || this.completing || generation !== this.connectGeneration) return;
-    if (this.reconnectCount >= MAX_RECONNECTIONS) {
-      this.options.onError?.(new Error('Gemini WebRTC could not reconnect after several attempts.'));
-      await this.close();
-      return;
+  private reconnect(generation: number): Promise<void> {
+    if (this.closed || this.completing || generation !== this.connectGeneration || !this.hasConnected) {
+      return Promise.resolve();
     }
-    this.reconnectCount += 1;
-    this.options.onState?.('reconnecting');
-    try {
-      await this.establishConnection();
-      this.options.onState?.('connected');
-    } catch (error) {
-      this.options.onError?.(error instanceof Error ? error : new Error('Gemini WebRTC reconnect failed.'));
-      if (this.reconnectCount >= MAX_RECONNECTIONS) await this.close();
-    }
+    if (this.reconnectPromise) return this.reconnectPromise;
+
+    this.reconnectPromise = (async () => {
+      this.options.onState?.('reconnecting');
+      while (!this.closed && !this.completing && this.reconnectCount < MAX_RECONNECTIONS) {
+        this.reconnectCount += 1;
+        // Avoid a tight negotiation loop during a transient network outage,
+        // while keeping the first recovery attempt quick for live callers.
+        const delayMs = Math.min(250 * (2 ** (this.reconnectCount - 1)), 2_000);
+        await new Promise<void>((resolve) => window.setTimeout(resolve, delayMs));
+        if (this.closed || this.completing) return;
+
+        try {
+          await this.establishConnection();
+          if (!this.closed && !this.completing) this.options.onState?.('connected');
+          return;
+        } catch (error) {
+          this.options.onError?.(error instanceof Error ? error : new Error('Gemini WebRTC reconnect failed.'));
+        }
+      }
+
+      if (!this.closed && !this.completing) {
+        this.options.onError?.(new Error('Gemini WebRTC could not reconnect after several attempts.'));
+        await this.close();
+      }
+    })().finally(() => {
+      this.reconnectPromise = null;
+    });
+
+    return this.reconnectPromise;
   }
 
   private teardownPeer(): void {
