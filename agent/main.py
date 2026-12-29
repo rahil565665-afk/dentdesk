@@ -746,14 +746,19 @@ def _caller_explicitly_confirmed_booking(messages: Any) -> bool:
         assistant_text = _message_text(item.get("content")).casefold()
         if not assistant_text:
             continue
-        return bool(re.search(
+        asks_to_book = bool(re.search(
             r"\b(confirm|is that correct|is this correct|is that right|"
-            r"shall i book|would you like me to book|should i book|"
-            r"would you like (?:this|that) (?:time|appointment)|does (?:this|that) (?:time|appointment) work)\b",
+            r"shall i book|would you like (?:me to )?book|should i book|"
+            r"would you like (?:this|that) (?:time|appointment)|"
+            r"does (?:this|that) (?:time|appointment) work)\b",
             assistant_text,
         ))
+        refers_to_appointment = bool(re.search(
+            r"\b(appointment|consultation|booking|book|slot|time)\b",
+            assistant_text,
+        ))
+        return asks_to_book and refers_to_appointment
     return False
-
 
 def _finish_call_is_authorized(messages: list[Any]) -> bool:
     """Require a closure question, explicit caller confirmation, and a spoken goodbye."""
