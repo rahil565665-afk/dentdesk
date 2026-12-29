@@ -26,6 +26,7 @@ import {
   shouldReportUnexpectedDisconnect,
   shouldRecoverFromHeartbeatTimeout,
   shouldRecoverFromFatalVoiceError,
+  shouldReleaseMicrophoneAfterGreeting,
   shouldRetryVoiceTokenRefresh,
 } from './voice-session.js';
 import { getAudioPlaybackFailure } from './voice-audio.js';
@@ -946,6 +947,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       )
       : [];
     const resumeSession = options.resume === true && resumeMessages.length > 0;
+    const greetingGateRequired = !selectedTextOnly && !resumeSession;
     const repeatInterruptedAssistantSpeech = resumeSession
       && interruptedAssistantSpeechRef.current
       && !selectedTextOnly;
@@ -995,7 +997,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     }
     if (!prewarmSession) prewarmStartRequestedRef.current = true;
     startingRef.current = true;
+    let prewarmGreetingGuardTimer: number | null = null;
     const runController = new AbortController();
+    runController.signal.addEventListener('abort', () => {
+      if (prewarmGreetingGuardTimer !== null) window.clearTimeout(prewarmGreetingGuardTimer);
+      prewarmGreetingGuardTimer = null;
+    }, { once: true });
     let microphoneRecoveryAttempts = 0;
     let microphoneRecoveryTimer: number | null = null;
     let ingressMicRestartAttempts = 0;
@@ -1050,6 +1057,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       let scheduleMicrophoneRecovery: (() => void) | null = null;
       let reacquireMicrophoneInput: ((reason: string, attempt: number) => Promise<void>) | null = null;
       let restartMicrophoneForIngressStall: (() => void) | null = null;
+      let maybeStartMicrophoneAfterGreeting: (() => void) | null = null;
+      let prewarmGreetingDispatched = false;
+      let prewarmGreetingPlaybackStopped = false;
+      let prewarmGreetingMicReleased = false;
       let browserAudioReady = false;
       let voiceTransportConnected = false;
       let prebufferStartPromise: Promise<void> | null = null;
@@ -1064,7 +1075,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       // Capture the caller as soon as Start is clicked. The short speech-focused
       // PCM buffer is sent through the authenticated Vercel socket after connect,
       // then the regular Pipecat microphone stream takes over.
-      if (!selectedTextOnly && !prewarmSession) {
+      if (!selectedTextOnly && !prewarmSession && !greetingGateRequired) {
         const prebuffer = new VoiceAudioPrebuffer({
           maxBufferSeconds: 8,
           onOverflow: (droppedSeconds) => {
@@ -1129,6 +1140,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             startMicrophoneCapture();
           },
           onDisconnected: () => {
+            if (prewarmGreetingGuardTimer !== null) window.clearTimeout(prewarmGreetingGuardTimer);
+            prewarmGreetingGuardTimer = null;
             if (clientRef.current === client) microphoneRecoveryActionRef.current = null;
             // Ignore a late disconnect callback from a prior call after a new call has started.
             if (clientRef.current !== client) return;
@@ -1786,6 +1799,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             lastVoiceActivityRef.current = Date.now();
             botSpeakingRef.current = false;
             interruptedAssistantSpeechRef.current = false;
+            if (greetingGateRequired && !prewarmGreetingMicReleased) {
+              prewarmGreetingPlaybackStopped = true;
+              maybeStartMicrophoneAfterGreeting?.();
+            }
             if (callerInterruptingRef.current) {
               voicePhaseRef.current = 'processing';
               setStatus('processing');
@@ -2228,6 +2245,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               voicePhaseRef.current = 'connecting';
               setStatus('connecting');
             }
+            if (message.type === 'repair.session.greeting.dispatched') {
+              if (greetingGateRequired && !prewarmGreetingMicReleased) {
+                prewarmGreetingDispatched = true;
+                maybeStartMicrophoneAfterGreeting?.();
+              }
+            }
             if (message.type === 'repair.session.resumed') {
               if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
               resumeAckTimerRef.current = null;
@@ -2308,6 +2331,27 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
             if (message.type === 'repair.booking.result') {
               approvalInFlightRef.current = false;
+              const bookingErrorCode = typeof message.errorCode === 'string' ? message.errorCode : '';
+              const bookingFailureMessage = bookingErrorCode === 'calendar_slot_unavailable'
+                ? 'Cal.com did not return that exact time as a current opening. Nothing was sent to create a booking. Choose one of the newly returned times.'
+                : bookingErrorCode === 'booking_caller_confirmation_required'
+                  || bookingErrorCode === 'booking_consent_withdrawn'
+                  || bookingErrorCode === 'booking_consent_changed'
+                  ? 'The final spoken booking confirmation was not recognized or was changed. Nothing was sent to Cal.com. Please ask the caller to confirm the exact appointment again.'
+                  : bookingErrorCode === 'calendar_required_hidden_field'
+                  ? 'Cal.com has a required hidden field that the caller cannot provide. Nothing was submitted. The firm must correct the event-type configuration; this test does not notify staff or schedule a callback.'
+                  : bookingErrorCode === 'calendar_required_fields_missing'
+                    || bookingErrorCode === 'calendar_booking_fields_invalid'
+                      ? 'The calendar requires additional booking details. Nothing was submitted; collect the missing information before trying again.'
+                      : bookingErrorCode === 'calendar_validation_error'
+                        || bookingErrorCode === 'calendar_attendee_phone_invalid'
+                        ? 'Cal.com rejected the booking details. Nothing was booked; correct the indicated details before retrying.'
+                        : bookingErrorCode === 'calendar_internal_error'
+                          || bookingErrorCode === 'calendar_booking_result_incomplete'
+                          || bookingErrorCode === 'booking_attempt_already_processed'
+                          || bookingErrorCode === 'booking_action_already_in_progress'
+                          ? 'The booking result is not confirmed. Do not retry the same request; a staff member must verify the Cal.com calendar first.'
+                          : 'The booking was not confirmed. No appointment is marked as booked; check the reported error and the live calendar before retrying.';
               appendTranscript({
                 role: 'system',
                 text: message.calendarBooked === true && message.existingBooking === true
@@ -2316,7 +2360,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                     ? "Consultation confirmed by the calendar provider and saved in the firm's dashboard."
                     : message.calendarBooked === true
                       ? 'Consultation calendar booking confirmed, but saving its dashboard record failed. Firm staff must verify it.'
-                      : 'The calendar provider did not confirm the consultation.',
+                      : bookingFailureMessage,
               });
             }
             if (message.type === 'repair.call.end') {
@@ -2349,6 +2393,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
 
       const startMicrophoneCapture = () => {
         if (!browserAudioReady || !voiceTransportConnected || !startupPrebufferFlushed) return;
+        if (greetingGateRequired && !prewarmGreetingMicReleased) return;
         if (microphoneStartRequestedRef.current || runController.signal.aborted || clientRef.current !== client) return;
         microphoneStartRequestedRef.current = true;
         requestMicrophoneStart?.();
@@ -2370,32 +2415,30 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           voicePhaseRef.current = 'connecting';
           setStatus('connecting');
           try {
-            // Start both browser audio operations directly from the user's click.
-            // The prebuffer now captures only after activation; the socket and Gemini
-            // session are already warm, so no startup audio is lost during networking.
-            const prebuffer = new VoiceAudioPrebuffer({
-              maxBufferSeconds: 8,
-              onOverflow: (droppedSeconds) => {
-                console.warn('[CounselDesk voice startup]', {
-                  event: 'microphone-prebuffer-overflow',
-                  droppedSeconds: Math.round(droppedSeconds * 100) / 100,
-                  at: new Date().toISOString(),
-                });
-              },
-            });
-            voicePrebufferRef.current = prebuffer;
-            prebufferStartPromise = prebuffer.start(runController.signal);
-            startupPrebufferFlushed = false;
-            startupPrebufferFinished = false;
+            // Unlock the output player from this trusted click, but do not open or
+            // buffer the microphone yet. The caller must not overtake the greeting.
             const playerWarmup = client.initDevices();
             await playerWarmup;
             if (runController.signal.aborted || clientRef.current !== client) return;
             browserAudioReady = true;
+            startupPrebufferFlushed = false;
+            startupPrebufferFinished = false;
             recordStartupMetric('browser_audio_player_ready');
-            // Queue the opening greeting before delivering the buffered caller audio.
             client.sendClientMessage('repair.session.start', {});
-            await flushStartupPrebuffer();
             recordStartupMetric('prewarm_activated');
+            prewarmGreetingGuardTimer = window.setTimeout(() => {
+              prewarmGreetingGuardTimer = null;
+              if (
+                runController.signal.aborted
+                || clientRef.current !== client
+                || prewarmGreetingMicReleased
+              ) return;
+              sessionFailed = true;
+              setError('The opening greeting did not finish playing. Your microphone has not been activated. End this test call and start a new one.');
+              voicePhaseRef.current = 'error';
+              setStatus('error');
+              void client.disconnect().catch(() => {});
+            }, 30_000);
           } catch (cause) {
             const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
             console.warn('[CounselDesk voice startup]', { stage: 'prewarm-activation-failed', errorName });
@@ -2483,6 +2526,55 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           startupPrebufferFlushed = true;
         }
         startMicrophoneCapture();
+      };
+
+      maybeStartMicrophoneAfterGreeting = () => {
+        if (
+          !greetingGateRequired
+          || !shouldReleaseMicrophoneAfterGreeting(
+            prewarmGreetingDispatched,
+            prewarmGreetingPlaybackStopped,
+            prewarmGreetingMicReleased,
+          )
+          || runController.signal.aborted
+          || clientRef.current !== client
+        ) return;
+        prewarmGreetingMicReleased = true;
+        if (prewarmGreetingGuardTimer !== null) window.clearTimeout(prewarmGreetingGuardTimer);
+        startupPrebufferFlushed = false;
+        startupPrebufferFinished = false;
+        prewarmGreetingGuardTimer = null;
+        const prebuffer = new VoiceAudioPrebuffer({
+          maxBufferSeconds: 8,
+          onOverflow: (droppedSeconds) => {
+            console.warn('[CounselDesk voice startup]', {
+              event: 'microphone-prebuffer-overflow',
+              droppedSeconds: Math.round(droppedSeconds * 100) / 100,
+              at: new Date().toISOString(),
+            });
+          },
+        });
+        voicePrebufferRef.current = prebuffer;
+        prebufferStartPromise = prebuffer.start(runController.signal);
+        recordStartupMetric('opening-greeting-completed');
+        void prebufferStartPromise.then(async () => {
+          if (runController.signal.aborted || clientRef.current !== client) return;
+          await flushStartupPrebuffer();
+        }).catch((cause: unknown) => {
+          if (runController.signal.aborted) return;
+          const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
+          console.warn('[CounselDesk voice startup]', {
+            stage: 'microphone-prebuffer-after-greeting-failed',
+            errorName,
+            at: new Date().toISOString(),
+          });
+          sessionFailed = true;
+          setError(cause instanceof Error ? cause.message : 'The microphone could not be started after the opening greeting.');
+          setMicrophoneIssue('The microphone could not be started after the opening greeting. Restart the test call after checking browser microphone permission.');
+          voicePhaseRef.current = 'error';
+          setStatus('error');
+          void client.disconnect().catch(() => {});
+        });
       };
 
       requestMicrophoneStart = () => {
@@ -2673,6 +2765,21 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       };
       if (!selectedTextOnly) rolloverTimerRef.current = window.setTimeout(maybeRollover, VOICE_CONNECTION_ROLLOVER_MS);
       lastHeartbeatAckRef.current = Date.now();
+      if (greetingGateRequired && !prewarmSession) {
+        prewarmGreetingGuardTimer = window.setTimeout(() => {
+          prewarmGreetingGuardTimer = null;
+          if (
+            runController.signal.aborted
+            || clientRef.current !== client
+            || prewarmGreetingMicReleased
+          ) return;
+          sessionFailed = true;
+          setError('The opening greeting did not finish playing. Your microphone has not been activated. End this test call and start a new one.');
+          voicePhaseRef.current = 'error';
+          setStatus('error');
+          void client.disconnect().catch(() => {});
+        }, 30_000);
+      }
       await client.connect({ wsUrl: websocketUrl, token: tokenData.token });
       if (!runController.signal.aborted && clientRef.current === client && !sessionFailed) {
         // Pipecat only permits sendClientMessage after connect() has resolved.

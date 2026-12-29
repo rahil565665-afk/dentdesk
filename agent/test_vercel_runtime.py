@@ -323,6 +323,29 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("stale", result["message"])
         self.assertIn("Do not repeat or claim", result["message"])
 
+    def test_legal_intake_prompt_includes_authoritative_firm_local_weekday_and_date(self):
+        prompt = _legal_intake_prompt_context({
+            "tenant_id": "tenant-test",
+            "firm_name": "Northstar Legal Group",
+            "timezone": "America/New_York",
+        })
+        self.assertIn("Current firm-local weekday and date:", prompt)
+        self.assertIn("Current firm-local date and time:", prompt)
+        self.assertIn("explicit weekday/date line is authoritative", prompt)
+        self.assertIn("Never guess, recalculate from memory", prompt)
+
+    def test_booking_preflight_diagnostics_distinguish_required_fields_from_spoken_consent(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        booking = source.split("async def create_booking(params: FunctionCallParams)", 1)[1].split(
+            "async def reschedule_booking", 1
+        )[0]
+        self.assertIn('"calendar_required_fields_missing"', booking)
+        self.assertIn('"booking_caller_confirmation_required"', booking)
+        self.assertIn('"booking_provider_create_started"', booking)
+        self.assertIn('"booking_provider_create_rejected"', booking)
+        self.assertIn("missing_field_count=len(missing_fields)", booking)
+        self.assertIn("provider_create_started", booking)
+
     def test_text_only_prompt_makes_latest_calendar_result_authoritative(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
         self.assertIn("The newest tool result is authoritative", source)
@@ -1176,7 +1199,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("gate.request(", reschedule)
         self.assertIn("gate.request(", cancellation)
         self.assertIn('gate.answer(message.data.get("approvalId")', source)
-        self.assertIn("no browser/dashboard confirmation is required", source)
+        self.assertIn("no browser/dashboard", source)
+        self.assertIn("confirmation is required", source)
         self.assertIn("audio_in_enabled=not text_only", source)
         self.assertIn("audio_out_enabled=not text_only", source)
 
@@ -1190,10 +1214,35 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
             {"role": "assistant", "content": "Please confirm if this is correct."},
             {"role": "user", "content": "Yes, it is correct."},
         ]))
+        self.assertTrue(_caller_explicitly_confirmed_booking([
+            {"role": "assistant", "content": "Please confirm if this is correct so I can finalize the booking."},
+            {"role": "user", "content": "It's correct."},
+        ]))
+        self.assertTrue(_caller_explicitly_confirmed_booking([
+            {"role": "assistant", "content": "Do you confirm this booking request?"},
+            {"role": "user", "content": "I do."},
+        ]))
+        self.assertTrue(_caller_explicitly_confirmed_booking([
+            {"role": "assistant", "content": "Please confirm your consultation booking."},
+            {"role": "user", "content": "I agree."},
+        ]))
         self.assertFalse(_caller_explicitly_confirmed_booking([
             {"role": "assistant", "content": "I have your callback number as +1 333 444 5555."},
             {"role": "assistant", "content": "Is that correct?"},
             {"role": "user", "content": "Yes, that's correct."},
+        ]))
+        self.assertFalse(_caller_explicitly_confirmed_booking([
+            {"role": "assistant", "content": "Your initial consultation is Wednesday at 1 PM."},
+            {"role": "assistant", "content": "Please confirm your phone number."},
+            {"role": "user", "content": "I do."},
+        ]))
+        self.assertFalse(_caller_explicitly_confirmed_booking([
+            {"role": "assistant", "content": "I can book your appointment for Wednesday at 1 PM. Please confirm your callback number."},
+            {"role": "user", "content": "I do."},
+        ]))
+        self.assertFalse(_caller_explicitly_confirmed_booking([
+            {"role": "assistant", "content": "Is your phone number correct?"},
+            {"role": "user", "content": "I do."},
         ]))
         self.assertTrue(_caller_explicitly_confirmed_booking([
             {"role": "assistant", "content": "Would you like me to book this time?"},
@@ -1211,6 +1260,58 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
             {"role": "assistant", "content": "Please confirm this appointment."},
             {"role": "user", "content": "No, do not book it."},
         ]))
+
+    def test_direct_initial_voice_start_also_emits_greeting_completion_signal(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        session = source.split("async def _run_session(", 1)[1].split(
+            "\n\n@APP.websocket", 1
+        )[0]
+        ready = session.split('@rtvi.event_handler("on_client_ready")', 1)[1].split(
+            '@transport.event_handler("on_client_connected")', 1
+        )[0]
+        stopped = session.split('@assistant_aggregator.event_handler("on_assistant_turn_stopped")', 1)[1].split(
+            '@rtvi.event_handler("on_client_message")', 1
+        )[0]
+        self.assertIn('session_diagnostics["call_started"] = True', ready)
+        self.assertIn("not resume_requested", stopped)
+        self.assertIn("not text_only", stopped)
+        self.assertIn('"repair.session.greeting.dispatched"', stopped)
+
+    def test_prewarms_keep_microphone_closed_until_greeting_response_has_finished(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        session = source.split("async def _run_session(", 1)[1].split(
+            "\n\n@APP.websocket", 1
+        )[0]
+        self.assertIn('"greeting_dispatched": False', source)
+        self.assertIn('@assistant_aggregator.event_handler("on_assistant_turn_stopped")', session)
+        self.assertIn('"repair.session.greeting.dispatched"', session)
+        self.assertIn('session_diagnostics.get("call_started")', session)
+        self.assertIn('not session_diagnostics.get("greeting_dispatched")', session)
+
+    def test_agent_checks_specific_requested_times_and_logs_preflight_vs_provider_writes(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        self.assertIn("If the caller proposes a specific date/time", source)
+        self.assertIn('"booking_preflight_rejected"', source)
+        self.assertIn('"booking_provider_create_started"', source)
+        self.assertIn('"booking_provider_create_confirmed"', source)
+        self.assertIn('"booking_provider_create_rejected"', source)
+        booking = source.split("async def create_booking(params: FunctionCallParams)", 1)[1].split(
+            "async def reschedule_booking", 1
+        )[0]
+        self.assertIn('code="booking_caller_confirmation_required"', booking)
+        self.assertIn('provider="agent"', booking)
+        self.assertIn('provider="calcom"', booking)
+
+    def test_browser_handoff_only_records_staff_followup_and_never_promises_a_callback(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        prompt = source.split("HUMAN HANDOFF AND CALL COMPLETION:", 1)[1]
+        self.assertIn("It does not", prompt)
+        self.assertIn("notify staff, schedule a callback", prompt)
+        self.assertIn("no live transfer, outbound call", prompt)
+        self.assertIn("must review it manually and contact the caller if appropriate", prompt)
+        self.assertIn('Never say "please hold while I transfer you"', prompt)
+        self.assertIn('"I\'ll have someone call you"', prompt)
+        self.assertNotIn("I can arrange for a staff member to call you back", prompt)
 
     def test_voice_runtime_supports_idle_prewarm_and_delays_greeting_until_user_starts(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
@@ -1233,7 +1334,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("await worker.queue_frames([LLMRunFrame()])", start_handler)
         self.assertIn("await asyncio.sleep(90)", session)
         self.assertIn('websocket.close(code=1000, reason="Idle voice prewarm expired")', session)
-        self.assertIn("no browser/dashboard confirmation is required", source)
+        self.assertIn("no browser/dashboard", source)
+        self.assertIn("confirmation is required", source)
 
 
 

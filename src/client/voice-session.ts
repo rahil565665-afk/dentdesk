@@ -16,6 +16,18 @@ export function getNextIngressMicRecoveryAttempt(attempt: number): number | null
   return attempt + 1;
 }
 
+/**
+ * Release microphone capture only after the server has finished dispatching
+ * the opening greeting and the browser audio player has finished playing it.
+ */
+export function shouldReleaseMicrophoneAfterGreeting(
+  serverGreetingDispatched: boolean,
+  browserGreetingPlaybackStopped: boolean,
+  alreadyReleased: boolean,
+): boolean {
+  return serverGreetingDispatched && browserGreetingPlaybackStopped && !alreadyReleased;
+}
+
 /** Only rate limits, timeouts and server failures are transient HTTP responses. */
 export function shouldRetryVoiceTokenRefresh(status: number): boolean {
   if (!Number.isInteger(status)) return false;

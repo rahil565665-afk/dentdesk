@@ -7,6 +7,7 @@ import {
   buildVoiceResumeMessages,
   getMicrophoneRecoveryDelayMs,
   getNextIngressMicRecoveryAttempt,
+  shouldReleaseMicrophoneAfterGreeting,
   MAX_INGRESS_MIC_RECOVERY_ATTEMPTS,
   chooseMicrophoneDeviceId,
   getVoiceTokenRefreshDelayMs,
@@ -38,6 +39,47 @@ test('voice tester warms the real Python route and preconnects an idle browser s
   assert.match(source, /repair\.session\.prewarm\.ready/);
   assert.match(source, /repair\.session\.start/);
   assert.match(source, /activatePrewarmedSessionRef\.current/);
+});
+
+test('opening greeting gate requires both server completion and browser audio playback completion', () => {
+  assert.equal(shouldReleaseMicrophoneAfterGreeting(false, false, false), false);
+  assert.equal(shouldReleaseMicrophoneAfterGreeting(true, false, false), false);
+  assert.equal(shouldReleaseMicrophoneAfterGreeting(false, true, false), false);
+  assert.equal(shouldReleaseMicrophoneAfterGreeting(true, true, false), true);
+  assert.equal(shouldReleaseMicrophoneAfterGreeting(true, true, true), false);
+});
+
+test('prewarmed microphone capture starts only after opening greeting is dispatched and played', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.match(source, /repair\.session\.greeting\.dispatched/);
+  assert.match(source, /prewarmGreetingPlaybackStopped/);
+  assert.match(source, /shouldReleaseMicrophoneAfterGreeting\(/);
+  assert.match(source, /maybeStartMicrophoneAfterGreeting/);
+  const activationStart = source.indexOf('activatePrewarmedSessionRef.current = async');
+  const activationEnd = source.indexOf('const sendStartupPrebufferChunks', activationStart);
+  assert.ok(activationStart >= 0 && activationEnd > activationStart);
+  const activation = source.slice(activationStart, activationEnd);
+  assert.match(activation, /repair\.session\.start/);
+  assert.doesNotMatch(activation, /new VoiceAudioPrebuffer/);
+  assert.doesNotMatch(activation, /flushStartupPrebuffer\(\)/);
+});
+
+test('all initial voice starts, including direct non-prewarmed fallback, wait for the greeting before microphone capture', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.match(source, /const greetingGateRequired = !selectedTextOnly && !resumeSession/);
+  assert.match(source, /if \(greetingGateRequired && !prewarmGreetingMicReleased\) return/);
+  assert.match(source, /if \(greetingGateRequired && !prewarmSession\)/);
+  assert.match(source, /repair\.session\.greeting\.dispatched/);
+  assert.match(source, /onBotStoppedSpeaking: \(\) =>/);
+});
+
+test('booking failures explain whether the agent stopped before Cal.com or Cal.com rejected the POST', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.match(source, /calendar_required_hidden_field/);
+  assert.match(source, /bookingErrorCode === 'booking_caller_confirmation_required'/);
+  assert.match(source, /Nothing was sent to Cal\.com/);
+  assert.match(source, /Cal\.com rejected the booking details/);
+  assert.match(source, /booking result is not confirmed/i);
 });
 
 test('voice heartbeat checks run every five seconds and use a thirty-second acknowledgement threshold', () => {
