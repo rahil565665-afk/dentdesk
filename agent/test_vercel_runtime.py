@@ -1258,7 +1258,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         prompt = source.split("HUMAN HANDOFF AND CALL COMPLETION:", 1)[1]
         self.assertIn("does not notify staff, schedule a callback, or initiate", prompt)
         self.assertIn("a team member must review it manually and contact the caller if appropriate", prompt)
-        self.assertNotIn("I'll have someone call you", prompt)
+        self.assertIn('Never say "please hold while I transfer you"', prompt)
+        self.assertIn('"I\'ll have someone call you"', prompt)
         self.assertNotIn("I can arrange for a staff member to call you back", prompt)
 
     def test_voice_runtime_supports_idle_prewarm_and_delays_greeting_until_user_starts(self):
