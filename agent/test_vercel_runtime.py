@@ -980,5 +980,65 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertNotIn("await websocket.close", handler)
 
 
+    def test_google_webrtc_uses_ephemeral_tokens_and_no_server_side_browser_speech(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        helper = source.split("def _create_live_interaction_credentials(", 1)[1].split(
+            "def _opening_greeting", 1
+        )[0]
+        self.assertIn("genai.Client(", helper)
+        self.assertIn('api_version="v1beta"', helper)
+        self.assertIn("store=False", helper)
+        self.assertIn("api.interactions.auth_tokens.create(interaction_id", helper)
+        self.assertIn("authToken", helper)
+        self.assertIn("GEMINI_WEBRTC_MODEL", helper)
+        self.assertIn("GEMINI_WEBRTC_VOICE", helper)
+        self.assertIn("paid-tier Gemini API key", source)
+        self.assertNotIn("speechSynthesis", source)
+        self.assertNotIn("SpeechSynthesisUtterance", source)
+
+    def test_webrtc_control_bridge_preserves_server_tools_and_browser_approval(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        for tool in (
+            "open_consultation_slots",
+            "book_initial_consultation",
+            "reschedule_consultation",
+            "cancel_consultation",
+            "request_human_transfer",
+            "finish_call",
+        ):
+            self.assertIn(f'name="{tool}"', source)
+        self.assertIn('tool_bridge_only = websocket.query_params.get("tool_bridge") == "1"', source)
+        self.assertIn("webrtc_tool_handlers", source)
+        self.assertIn("execute_webrtc_tool_call", source)
+        self.assertIn("asyncio.create_task(", source)
+        self.assertIn('message.type != "repair.approval.response"', source)
+        self.assertIn('gate.answer(message.data.get("approvalId")', source)
+        self.assertIn('tool_call_id', source)
+        self.assertIn("external_tool_execution_lock", source)
+
+    def test_webrtc_tool_bridge_does_not_enable_pipecat_audio_pipeline(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        endpoint = source.split('async def websocket_endpoint', 1)[1]
+        self.assertIn('text_only = websocket.query_params.get("text_only") == "1" or tool_bridge_only', endpoint)
+        transport = source.split("transport = FastAPIWebsocketTransport(", 1)[1].split(
+            "context = LLMContext", 1
+        )[0]
+        self.assertIn("audio_in_enabled=not text_only", transport)
+        self.assertIn("audio_out_enabled=not text_only", transport)
+        self.assertIn('if tool_bridge_only and not resume_requested:', source)
+        self.assertIn('"type": "repair.webrtc.session.ready"', source)
+        self.assertIn('"type": "repair.webrtc.session.failed"', source)
+
+    def test_webrtc_opening_greeting_is_bound_to_firm_configuration(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        setup = source.split("if tool_bridge_only and not resume_requested:", 1)[1].split(
+            "if text_only and not tool_bridge_only:", 1
+        )[0]
+        self.assertIn("greeting = _opening_greeting(clinic)", setup)
+        self.assertIn("webrtc_system_instruction", setup)
+        self.assertIn("speak this exact opening greeting once", setup)
+        self.assertIn("The internal start-call signal is not caller speech", setup)
+
+
 if __name__ == "__main__":
     unittest.main()
