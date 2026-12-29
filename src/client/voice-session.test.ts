@@ -193,10 +193,16 @@ test('uses Pipecat processor metadata when the provider error text is generic', 
 });
 
 
-test('preserves fatality while sanitizing unknown transport errors', () => {
+test('does not tear down a live socket for a fatal-flagged transport hint', () => {
   const result = getVoiceErrorDetails({ data: { error: 'Bearer secret-token websocket error', fatal: true } });
-  assert.equal(result.fatal, true);
+  assert.equal(result.kind, 'transport');
+  assert.equal(result.fatal, false);
   assert.doesNotMatch(result.message, /secret-token/);
+});
+
+test('preserves fatality for a real unclassified runtime failure', () => {
+  const result = getVoiceErrorDetails({ data: { error: 'internal runtime invariant failure', fatal: true } });
+  assert.equal(result.fatal, true);
 });
 
 test('shows the backend voice-token rejection reason instead of hiding it', () => {
