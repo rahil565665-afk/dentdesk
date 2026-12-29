@@ -2240,6 +2240,7 @@ async def _run_session(
         schema.name: schema.handler for schema in schemas if schema.handler is not None
     }
     external_tool_execution_lock = asyncio.Lock()
+    webrtc_tool_tasks: set[asyncio.Task[Any]] = set()
     tools = ToolsSchema(standard_tools=schemas)
     system_instruction = _legal_intake_prompt_context(clinic, live_audio=tool_bridge_only or use_live_voice)
     webrtc_session_info: dict[str, str] | None = None
@@ -3013,6 +3014,66 @@ RECOVERED SESSION SAFETY (highest priority):
             turn_diagnostics["turn"],
         )
 
+    async def execute_webrtc_tool_call(
+        tool_call_id: str,
+        tool_name: str,
+        arguments: dict[str, Any],
+    ) -> None:
+        result_future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+
+        async def return_tool_result(result: Any) -> None:
+            if not result_future.done():
+                result_future.set_result(result)
+
+        tool_params = SimpleNamespace(
+            arguments=arguments,
+            tool_call_id=tool_call_id,
+            result_callback=return_tool_result,
+        )
+        is_error = False
+        result: Any
+        try:
+            handler = webrtc_tool_handlers[tool_name]
+            if handler is None:
+                raise RuntimeError("Tool handler is unavailable.")
+            # Run separately from the RTVI receive loop. Booking/reschedule/
+            # cancellation may wait for browser approval, and that approval
+            # must still be received on the same control connection.
+            async with external_tool_execution_lock:
+                await asyncio.wait_for(handler(tool_params), timeout=70.0)
+            if result_future.done():
+                result = result_future.result()
+            else:
+                result = {"ok": False, "message": "The receptionist did not return a tool result."}
+                is_error = True
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            is_error = True
+            result = {
+                "error": "The receptionist could not complete that operation. Please check the calendar and try again."
+            }
+            session_logger.warning(
+                "Gemini WebRTC tool execution failed (session=%s tool=%s exception_type=%s)",
+                session_id,
+                tool_name,
+                type(exc).__name__,
+            )
+        try:
+            await worker.rtvi.send_server_message({
+                "type": "repair.webrtc.tool.result",
+                "toolCallId": tool_call_id,
+                "toolName": tool_name,
+                "isError": is_error,
+                "result": result,
+            })
+        except (RuntimeError, OSError):
+            session_logger.warning(
+                "Gemini WebRTC tool result could not be delivered (session=%s tool=%s)",
+                session_id,
+                tool_name,
+            )
+
     @rtvi.event_handler("on_client_message")
     async def on_client_message(processor: Any, message: Any) -> None:
         nonlocal call_log_id, last_successful_availability_window
@@ -3313,59 +3374,24 @@ RECOVERED SESSION SAFETY (highest priority):
                     "result": {"error": "The receptionist tool request was too large or invalid."},
                 })
                 return
+            if any(
+                getattr(task, "tool_call_id", None) == tool_call_id
+                for task in webrtc_tool_tasks
+            ):
+                return
             await worker.rtvi.send_server_message({
                 "type": "repair.webrtc.tool.started",
                 "toolCallId": tool_call_id,
                 "toolName": tool_name,
             })
-            result_future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
-
-            async def return_tool_result(result: Any) -> None:
-                if not result_future.done():
-                    result_future.set_result(result)
-
-            tool_params = SimpleNamespace(
-                arguments=arguments,
-                tool_call_id=tool_call_id,
-                result_callback=return_tool_result,
+            task = asyncio.create_task(
+                execute_webrtc_tool_call(tool_call_id, tool_name, arguments)
             )
-            is_error = False
-            try:
-                handler = webrtc_tool_handlers[tool_name]
-                if handler is None:
-                    raise RuntimeError("Tool handler is unavailable.")
-                async with external_tool_execution_lock:
-                    await asyncio.wait_for(handler(tool_params), timeout=70.0)
-                if result_future.done():
-                    result = result_future.result()
-                else:
-                    result = {"ok": False, "message": "The receptionist did not return a tool result."}
-                    is_error = True
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                is_error = True
-                result = {"error": "The receptionist could not complete that operation. Please check the calendar and try again."}
-                session_logger.warning(
-                    "Gemini WebRTC tool execution failed (session=%s tool=%s exception_type=%s)",
-                    session_id,
-                    tool_name,
-                    type(exc).__name__,
-                )
-            try:
-                await worker.rtvi.send_server_message({
-                    "type": "repair.webrtc.tool.result",
-                    "toolCallId": tool_call_id,
-                    "toolName": tool_name,
-                    "isError": is_error,
-                    "result": result,
-                })
-            except (RuntimeError, OSError):
-                session_logger.warning(
-                    "Gemini WebRTC tool result could not be delivered (session=%s tool=%s)",
-                    session_id,
-                    tool_name,
-                )
+            # A task-local attribute is only for duplicate suppression within
+            # this one session; the actual task registry remains in memory.
+            setattr(task, "tool_call_id", tool_call_id)
+            webrtc_tool_tasks.add(task)
+            task.add_done_callback(webrtc_tool_tasks.discard)
             return
         if message.type != "repair.approval.response" or not isinstance(message.data, dict):
             return
@@ -3575,6 +3601,12 @@ RECOVERED SESSION SAFETY (highest priority):
         return True
     finally:
         llm_recovery_state["closing"] = True
+        pending_webrtc_tasks = tuple(webrtc_tool_tasks)
+        for pending_task in pending_webrtc_tasks:
+            pending_task.cancel()
+        if pending_webrtc_tasks:
+            await asyncio.gather(*pending_webrtc_tasks, return_exceptions=True)
+        webrtc_tool_tasks.clear()
         audio_ingress_watchdog_task.cancel()
         try:
             await audio_ingress_watchdog_task
