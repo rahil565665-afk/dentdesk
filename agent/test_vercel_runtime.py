@@ -1021,6 +1021,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('gate.answer(message.data.get("approvalId")', source)
         self.assertIn('tool_call_id', source)
         self.assertIn("external_tool_execution_lock", source)
+        self.assertIn("if not text_only or tool_bridge_only:", source)
+        self.assertIn("if text_only and not tool_bridge_only:", source)
 
     def test_webrtc_tool_bridge_does_not_enable_pipecat_audio_pipeline(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
