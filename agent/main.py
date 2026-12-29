@@ -735,7 +735,10 @@ def _caller_explicitly_confirmed_booking(messages: Any) -> bool:
         return False
     affirmative = re.match(
         r"^(?:yes|yeah|yep|correct|that's right|that is right|sounds good|okay|ok|"
-        r"book it|please book|go ahead|proceed|confirm(?:ed)?|i confirm)\b",
+        r"book it|please book|go ahead|proceed|confirm(?:ed)?|i confirm|"
+        r"it's correct|it is correct|that's correct|that is correct|"
+        r"it's right|that's right|i do|we do|i agree|i approve|approved|"
+        r"looks correct|looks right)\b",
         caller_text,
     )
     if not affirmative:
@@ -963,9 +966,10 @@ CONVERSATION STATE AND TURN-TAKING:
 - Once the caller has supplied a field and you have confirmed it, treat it as collected. Do not
   read it back again or ask for confirmation again unless the caller corrects it or a tool rejects it.
 - For an initial consultation, read back the exact date, time, time zone and contact details,
-  then obtain one clear spoken yes/no confirmation from the caller. Once confirmed, submit the
-  booking once; no browser/dashboard confirmation is required. Never treat a model inference,
-  silence, or an earlier answer as spoken consent.
+  then obtain one clear spoken confirmation from the caller. Natural direct answers such as
+  "yes", "it's correct", "that's correct", "I do", or "I confirm" count when they answer that
+  final booking-confirmation question. Once confirmed, submit the booking once; no browser/dashboard
+  confirmation is required. Never treat a model inference, silence, or an earlier answer as consent.
 - If a booking tool reports required calendar fields, ask for only the next missing field, one at a
   time. Include only the exact caller answers in booking_fields_responses; never fabricate them.
 - If the caller says "revoke", "cancel", "stop", "don't book", or otherwise withdraws consent while
@@ -999,9 +1003,13 @@ CONSULTATIONS AND CALENDAR:
   calendar days automatically. For a specified range, pass ISO-8601 dates or timezone-aware
   datetimes. Never ask for a date merely to make the availability tool callable.
 - Offer only times returned by open_consultation_slots. An empty availability list means no
-  openings were found in the checked window. An ok=false result means the check failed; explain
-  that availability could not be verified and offer a staff callback or another range. Never
-  describe a tool error as proof that no appointments are available.
+  openings were found in the checked window. If the caller proposes a specific date/time that was
+  not among the returned slots, immediately check that exact date/window with open_consultation_slots
+  before reading it back as bookable. Never infer that 2 PM or another requested time is available
+  merely because it falls within general consultation hours. If the exact slot is absent, explain
+  that it is not currently available and offer only newly returned openings. An ok=false result means
+  the check failed; explain that availability could not be verified and offer a staff callback or
+  another range. Never describe a tool error as proof that no appointments are available.
 - Without the calendar connection, collect a preferred callback window and explain that staff
   must confirm it.
 - Never claim a consultation is booked, rescheduled or cancelled until the calendar confirms.
@@ -1135,7 +1143,7 @@ async def _run_session(
     voice_architecture = os.getenv("GEMINI_VOICE_ARCHITECTURE", "live").strip().casefold()
     use_live_voice = not text_only and voice_architecture not in {"cascade", "legacy"}
     session_id = secrets.token_hex(8)
-    session_diagnostics = {"heartbeats": 0, "resume_messages": 0, "disconnects": 0, "text_only": text_only, "prewarm_requested": prewarm_requested, "call_started": False, "smoke_step": 0, "client_ready": False, "microphone_track_started_at": None, "audio_ingress_stall_events": 0, "stt_unavailable_notice_sent": False, "tts_unavailable_notice_sent": False, "empty_turn_prompt_sent": False}
+    session_diagnostics = {"heartbeats": 0, "resume_messages": 0, "disconnects": 0, "text_only": text_only, "prewarm_requested": prewarm_requested, "call_started": False, "greeting_dispatched": False, "smoke_step": 0, "client_ready": False, "microphone_track_started_at": None, "audio_ingress_stall_events": 0, "stt_unavailable_notice_sent": False, "tts_unavailable_notice_sent": False, "empty_turn_prompt_sent": False}
     llm_recovery_state = {
         "turn": 0,
         "retry_count": 0,
@@ -1665,6 +1673,13 @@ async def _run_session(
 
             slot = await find_bookable_slot(start)
             if slot is None:
+                record_diagnostic(
+                    "booking_preflight_rejected",
+                    severity="warning",
+                    code="calendar_slot_unavailable",
+                    provider="calcom",
+                    create_requested=False,
+                )
                 await emit_booking_result(calendar_booked=False, error_code="calendar_slot_unavailable")
                 await params.result_callback({
                     "ok": False,
@@ -1755,6 +1770,13 @@ async def _run_session(
             # collected. A yes to a phone/custom-field question is not consent
             # to create the appointment.
             if not latest_caller_confirmed_booking():
+                record_diagnostic(
+                    "booking_preflight_rejected",
+                    severity="warning",
+                    code="booking_caller_confirmation_required",
+                    provider="agent",
+                    create_requested=False,
+                )
                 await emit_booking_result(calendar_booked=False, error_code="booking_caller_confirmation_required")
                 await params.result_callback({
                     "ok": False,
@@ -1828,6 +1850,13 @@ async def _run_session(
             # Revalidate the latest committed caller turn before any provider write.
             if not latest_caller_confirmed_booking():
                 booking_attempts[fingerprint]["status"] = "declined"
+                record_diagnostic(
+                    "booking_preflight_rejected",
+                    severity="warning",
+                    code="booking_consent_withdrawn",
+                    provider="agent",
+                    create_requested=False,
+                )
                 await emit_booking_result(calendar_booked=False, error_code="booking_consent_withdrawn")
                 await params.result_callback({
                     "ok": False,
@@ -1908,6 +1937,12 @@ async def _run_session(
                 })
                 return
 
+            record_diagnostic(
+                "booking_provider_create_started",
+                code="calcom_booking_create_started",
+                provider="calcom",
+                create_requested=True,
+            )
             try:
                 result = await booking_client.create_booking(
                     name=name,
@@ -1927,6 +1962,13 @@ async def _run_session(
                     "status": "failed" if exc.code == "calendar_validation_error" else "uncertain",
                     "errorCode": exc.code,
                 })
+                record_diagnostic(
+                    "booking_provider_create_rejected",
+                    severity="warning",
+                    code=exc.code,
+                    provider="calcom",
+                    create_requested=True,
+                )
                 await emit_booking_result(calendar_booked=False, error_code=exc.code)
                 await params.result_callback({
                     "ok": False,
@@ -1935,6 +1977,12 @@ async def _run_session(
                 })
                 return
 
+            record_diagnostic(
+                "booking_provider_create_confirmed",
+                code="calcom_booking_create_confirmed",
+                provider="calcom",
+                create_requested=True,
+            )
             booking_uid = result.get("uid")
             starts_at = result.get("start")
             if not isinstance(booking_uid, str) or not isinstance(starts_at, str):
@@ -2986,6 +3034,29 @@ RECOVERED SESSION SAFETY (highest priority):
             len(_message_text(content).strip()),
             turn_diagnostics["turn"],
         )
+        # In prewarmed browser calls, this is the first completed provider
+        # response after repair.session.start. The browser separately waits
+        # for its audio player's onBotStoppedSpeaking callback before opening
+        # the mic, so caller audio cannot race or interrupt the greeting.
+        if (
+            prewarm_requested
+            and session_diagnostics.get("call_started")
+            and not session_diagnostics.get("greeting_dispatched")
+            and _message_text(content).strip()
+        ):
+            session_diagnostics["greeting_dispatched"] = True
+            record_diagnostic(
+                "opening_greeting_dispatched",
+                code="opening_greeting_dispatched",
+                provider="gemini",
+            )
+            try:
+                await rtvi.send_server_message({
+                    "type": "repair.session.greeting.dispatched",
+                    "sessionId": session_id,
+                })
+            except (RuntimeError, OSError):
+                pass
 
     @rtvi.event_handler("on_client_message")
     async def on_client_message(processor: Any, message: Any) -> None:
