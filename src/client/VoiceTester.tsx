@@ -954,7 +954,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     let websocketConnectAttempted = false;
     runAbortRef.current = runController;
     try {
-      const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id, resumeSession, selectedTextOnly);
+      const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id, resumeSession, selectedTextOnly, !selectedTextOnly);
       const startupStartedAt = performance.now();
       let clientForStartupMetrics: PipecatClient | null = null;
       const startupMetricQueue = createTransportReadyMessageQueue((metric: { stage: string; elapsedMs: number }) => {
@@ -1000,12 +1000,39 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       let restartMicrophoneForIngressStall: (() => void) | null = null;
       let browserAudioReady = false;
       let voiceTransportConnected = false;
-      // WebSocketTransport's default manager is Daily-backed even though the
-      // transport itself is plain WebSocket. Use the SDK's local microphone-only
-      // recorder/player for browser capture and WebSocket audio frames.
-      const browserMediaManager = selectedTextOnly
-        ? createTextOnlyMediaManager()
-        : new WavMediaManager(512, 16_000);
+      let prebufferStartPromise: Promise<MediaStream> | null = null;
+      let googleConnectStarted = false;
+      const browserMediaManager = createTextOnlyMediaManager();
+
+      // Capture the caller from the original Start gesture, before fetching the
+      // voice token or waiting for the Vercel control socket / Google SDP offer.
+      if (!selectedTextOnly) {
+        const prebuffer = new VoiceAudioPrebuffer({
+          maxBufferSeconds: 8,
+          onOverflow: (droppedSeconds) => {
+            console.warn('[CounselDesk voice startup]', {
+              event: 'microphone-prebuffer-overflow',
+              droppedSeconds: Math.round(droppedSeconds * 100) / 100,
+              at: new Date().toISOString(),
+            });
+          },
+        });
+        voicePrebufferRef.current = prebuffer;
+        prebufferStartPromise = prebuffer.start(runController.signal);
+        void prebufferStartPromise.then((stream) => {
+          if (voicePrebufferRef.current !== prebuffer || runController.signal.aborted) return;
+          console.info('[CounselDesk voice startup]', {
+            stage: 'microphone-prebuffer-ready',
+            audioTracks: stream.getAudioTracks().length,
+            at: new Date().toISOString(),
+          });
+        }).catch((cause: unknown) => {
+          if (runController.signal.aborted) return;
+          const name = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
+          console.warn('[CounselDesk voice startup]', { stage: 'microphone-prebuffer-failed', errorName: name });
+          setMicrophoneIssue(cause instanceof Error ? cause.message : 'The microphone could not be started.');
+        });
+      }
       const client = new PipecatClient({
         transport: new WebSocketTransport({
           serializer: new ProtobufFrameSerializer(),
@@ -1036,17 +1063,15 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             // The socket is open, but Pipecat may still be completing its ready handshake.
             // Keep diagnostics queued until await client.connect() has resolved.
             recordStartupMetric('websocket_connected');
-            if (selectedTextOnly) {
-              // The socket is open, but the assistant is not sendText-ready
-              // until the RTVI bot-ready handshake completes.
-              voicePhaseRef.current = 'connecting';
-              setStatus('connecting');
-              console.info('[CounselDesk voice devices]', { event: 'microphone-not-requested-text-mode', at: new Date().toISOString() });
-              return;
-            }
+            // This Vercel WebSocket is a control/tool bridge only. Voice-mode
+            // microphone and speaker media are handled by Google's WebRTC leg.
+            voicePhaseRef.current = 'connecting';
             setStatus('connecting');
-            // WebSocket readiness and microphone readiness are distinct stages.
-            startMicrophoneCapture();
+            if (selectedTextOnly) {
+              console.info('[CounselDesk voice devices]', { event: 'microphone-not-requested-text-mode', at: new Date().toISOString() });
+            } else {
+              console.info('[CounselDesk voice transport]', { event: 'control-socket-connected', at: new Date().toISOString() });
+            }
           },
           onDisconnected: () => {
             // Ignore a late disconnect callback from a prior call after a new call has started.
@@ -2329,23 +2354,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         }, delayMs);
       };
 
-      if (!selectedTextOnly) {
-        // Unlock the browser player during the trusted click; text-only mode
-        // deliberately skips device initialization and requests no microphone.
-        const playerWarmup = client.initDevices();
-        void playerWarmup.then(() => {
-          browserAudioReady = true;
-          logStartup('browser-audio-player-ready');
-          // Start microphone capture as soon as the browser audio device is ready,
-          // in parallel with the token/WebSocket/server handshake. Previously this
-          // waited for onConnected and added mic acquisition serially to startup.
-          startMicrophoneCapture();
-        }).catch((cause: unknown) => {
-          const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
-          console.error('[CounselDesk voice startup]', { stage: 'browser-audio-player-failed', errorName });
-        });
-      } else {
+      if (selectedTextOnly) {
         logStartup('text-only-media-initialization-skipped');
+      } else {
+        logStartup('google-webrtc-media-capture-started');
       }
 
       // Authorization is prefetched while this screen is open. Never block the
