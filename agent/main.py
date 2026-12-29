@@ -909,13 +909,16 @@ CONVERSATION STATE AND TURN-TAKING:
   acknowledgement or a natural transition is enough. Avoid filler and unnecessary summaries.
 - Once the caller has supplied a field and you have confirmed it, treat it as collected. Do not
   read it back again or ask for confirmation again unless the caller corrects it or a tool rejects it.
-- After the caller confirms a date/time and the browser approval has been granted, submit the
-  booking once. Do not offer the same slot again or request another approval for the same details.
+- For an initial consultation, read back the exact date, time, time zone and contact details,
+  then obtain one clear spoken yes/no confirmation from the caller. Once confirmed, submit the
+  booking once; no browser/dashboard confirmation is required. Never treat a model inference,
+  silence, or an earlier answer as spoken consent.
 - If a booking tool reports required calendar fields, ask for only the next missing field, one at a
   time. Include only the exact caller answers in booking_fields_responses; never fabricate them.
 - If the caller says "revoke", "cancel", "stop", "don't book", or otherwise withdraws consent while
-  a calendar action is awaiting approval, stop that pending action. A later request requires a new
-  explicit confirmation and a fresh browser approval.
+  a calendar action is being prepared, stop before the provider write. A later initial booking
+  request requires a fresh spoken confirmation. Rescheduling and cancellation still require browser
+  approval of the exact action.
 - If the calendar rejects a booking, say clearly that nothing was booked. Do not silently retry the
   same rejected details or show the same approval again. Ask only for the missing/corrected detail,
   or offer a staff callback.
@@ -947,13 +950,13 @@ CONSULTATIONS AND CALENDAR:
 - Without the calendar connection, collect a preferred callback window and explain that staff
   must confirm it.
 - Never claim a consultation is booked, rescheduled or cancelled until the calendar confirms.
-- Booking, rescheduling and cancellation require explicit browser approval of the exact action.
-  Spoken consent alone is not approval. Once the browser approval is granted, execute the exact
-  action at most once and wait for the provider result. Do not request a second approval while that
-  action is still processing. Confirm the attendee email matches an existing booking before changing
-  or cancelling it.
-- If the event type requires additional booking fields, collect each required field before asking
-  for browser approval. The booking tool identifies the exact missing fields; do not guess them.
+- Initial consultation booking requires final explicit spoken caller confirmation and does not
+  require browser approval. Rescheduling and cancellation still require explicit browser approval of
+  the exact action. Execute each action at most once and wait for the provider result. Do not request
+  a second approval while a reschedule or cancellation is processing. Confirm the attendee email
+  matches an existing booking before changing or cancelling it.
+- If the event type requires additional booking fields, collect each required field before the final
+  spoken booking confirmation. The booking tool identifies the exact missing fields; do not guess.
 - If the booking tool returns existingBooking=true, tell the caller that the matching
   consultation already exists in the calendar. Do not claim a new booking was created and do not
   request another approval for that same appointment.
@@ -1070,13 +1073,14 @@ async def _run_session(
     clinic: dict[str, Any],
     resume_requested: bool = False,
     text_only: bool = False,
+    prewarm_requested: bool = False,
 ) -> bool:
     """Run one tenant-scoped Pipecat pipeline with preloaded firm configuration."""
     session_started_at = asyncio.get_running_loop().time()
     voice_architecture = os.getenv("GEMINI_VOICE_ARCHITECTURE", "live").strip().casefold()
     use_live_voice = not text_only and voice_architecture not in {"cascade", "legacy"}
     session_id = secrets.token_hex(8)
-    session_diagnostics = {"heartbeats": 0, "resume_messages": 0, "disconnects": 0, "text_only": text_only, "smoke_step": 0, "client_ready": False, "microphone_track_started_at": None, "audio_ingress_stall_events": 0, "stt_unavailable_notice_sent": False, "tts_unavailable_notice_sent": False, "empty_turn_prompt_sent": False}
+    session_diagnostics = {"heartbeats": 0, "resume_messages": 0, "disconnects": 0, "text_only": text_only, "prewarm_requested": prewarm_requested, "call_started": False, "smoke_step": 0, "client_ready": False, "microphone_track_started_at": None, "audio_ingress_stall_events": 0, "stt_unavailable_notice_sent": False, "tts_unavailable_notice_sent": False, "empty_turn_prompt_sent": False}
     llm_recovery_state = {
         "turn": 0,
         "retry_count": 0,
@@ -1254,6 +1258,40 @@ async def _run_session(
             return bool(re.search(
                 r"\b(no|no thanks|no thank you|revoke|cancel|stop|don't book|do not book|no booking|forget it|withdraw|changed my mind|change my mind|never mind|nevermind|not anymore|not now|hold off|leave it|don't proceed|do not proceed)\b",
                 text,
+            ))
+        return False
+
+    def latest_caller_confirmed_booking() -> bool:
+        """Require the latest caller turn to affirm the assistant's explicit booking confirmation."""
+        messages = context.get_messages()
+        if not isinstance(messages, list):
+            return False
+        user_index = next(
+            (
+                index for index in range(len(messages) - 1, -1, -1)
+                if isinstance(messages[index], dict) and messages[index].get("role") == "user"
+            ),
+            None,
+        )
+        if user_index is None:
+            return False
+        caller_text = _message_text(messages[user_index].get("content")).casefold().strip()
+        if not caller_text or latest_caller_withdrew_booking():
+            return False
+        affirmative = re.match(
+            r"^(?:yes|yeah|yep|correct|that's right|that is right|sounds good|"
+            r"book it|please book|go ahead|proceed|confirm(?:ed)?|i confirm)\b",
+            caller_text,
+        )
+        if not affirmative:
+            return False
+        for item in reversed(messages[:user_index]):
+            if not isinstance(item, dict) or item.get("role") != "assistant":
+                continue
+            assistant_text = _message_text(item.get("content")).casefold()
+            return bool(re.search(
+                r"\b(confirm|correct|right|book|schedule|appointment|consultation|time|slot)\b",
+                assistant_text,
             ))
         return False
 
@@ -1553,6 +1591,14 @@ async def _run_session(
             if start <= datetime.now(timezone.utc):
                 raise ValueError("Consultation start must be in the future")
             booking_client = require_cal()
+            if not latest_caller_confirmed_booking():
+                await emit_booking_result(calendar_booked=False, error_code="booking_caller_confirmation_required")
+                await params.result_callback({
+                    "ok": False,
+                    "code": "booking_caller_confirmation_required",
+                    "message": "The caller has not explicitly confirmed the exact consultation request in their latest turn. Do not submit a booking. Read back the selected date, time and time zone, then ask one clear yes-or-no confirmation question.",
+                })
+                return
 
             # A prior Cal.com POST may have succeeded even if its response was
             # lost when the browser socket dropped. Check the exact attendee,
@@ -1744,40 +1790,14 @@ async def _run_session(
                 })
                 return
 
-            # Set the guard before the first await that can request approval.
-            # A duplicated model tool call for identical details is now blocked.
-            booking_attempts[fingerprint] = {"status": "awaiting_approval", "turn": turn_diagnostics["turn"]}
+            # Caller consent is collected conversationally. Initial consultations
+            # do not use a browser approval modal; the server independently checks
+            # the final spoken confirmation before any provider write.
+            booking_attempts[fingerprint] = {"status": "processing", "turn": turn_diagnostics["turn"]}
 
-            approved = await gate.request(
-                worker.rtvi,
-                "book_initial_consultation",
-                {
-                    "prospectiveClientName": name,
-                    "prospectiveClientEmail": email,
-                    "prospectiveClientPhone": phone,
-                    "start": slot[0].isoformat(),
-                    "end": slot[1].isoformat(),
-                    "timeZone": zone_name,
-                    "additionalFields": [
-                        {"label": fields_by_slug[slug]["label"], "value": value}
-                        for slug, value in booking_fields_responses.items()
-                    ],
-                },
-            )
-            if not approved:
-                booking_attempts[fingerprint]["status"] = "declined"
-                await emit_booking_result(calendar_booked=False, error_code="booking_not_approved")
-                await params.result_callback({
-                    "ok": False,
-                    "code": "booking_not_approved",
-                    "message": "The booking was not approved or the caller withdrew consent. Nothing was booked. Continue the conversation without opening another approval for these identical details.",
-                })
-                return
-
-            booking_attempts[fingerprint]["status"] = "processing"
-            # A caller can revoke spoken consent while the browser approval is
-            # open. Do a final server-side check immediately before the write.
-            if latest_caller_withdrew_booking():
+            # The caller may change their mind while availability or event fields
+            # are being checked. Revalidate the latest committed turn before writes.
+            if not latest_caller_confirmed_booking():
                 booking_attempts[fingerprint]["status"] = "declined"
                 await emit_booking_result(calendar_booked=False, error_code="booking_consent_withdrawn")
                 await params.result_callback({
@@ -1787,8 +1807,8 @@ async def _run_session(
                 })
                 return
 
-            # Recheck the booking list after approval too: another session
-            # may have created this exact appointment while the approval was open.
+            # Recheck the booking list immediately before the write: another
+            # session may have created this exact appointment during validation.
             existing_booking = await booking_client.find_existing_booking(
                 attendee_email=email,
                 start=start,
@@ -1849,13 +1869,13 @@ async def _run_session(
             # The availability check itself can take long enough for the caller
             # to change their mind; check the latest committed turn one last time
             # immediately before the external booking write.
-            if latest_caller_withdrew_booking():
+            if not latest_caller_confirmed_booking():
                 booking_attempts[fingerprint]["status"] = "declined"
-                await emit_booking_result(calendar_booked=False, error_code="booking_consent_withdrawn")
+                await emit_booking_result(calendar_booked=False, error_code="booking_consent_changed")
                 await params.result_callback({
                     "ok": False,
-                    "code": "booking_consent_withdrawn",
-                    "message": "The caller withdrew consent. Nothing was booked. Do not submit or request approval again unless the caller makes a new request.",
+                    "code": "booking_consent_changed",
+                    "message": "The caller's latest turn no longer confirms this exact consultation. Nothing was booked. Ask whether they still want this appointment before trying again.",
                 })
                 return
 
@@ -2943,6 +2963,49 @@ RECOVERED SESSION SAFETY (highest priority):
         nonlocal call_log_id, last_successful_availability_window
         data = message.data if isinstance(message.data, dict) else {}
 
+        if message.type == "repair.session.start":
+            if (
+                not prewarm_requested
+                or text_only
+                or not session_diagnostics.get("client_ready")
+                or session_diagnostics.get("call_started")
+            ):
+                return
+            session_diagnostics["call_started"] = True
+            greeting = _opening_greeting(clinic)
+            if use_live_voice:
+                context.add_message({
+                    "role": "developer",
+                    "content": (
+                        "Begin this call now. Speak the following opening greeting exactly once, "
+                        "without adding a preamble or extra question, then listen for the caller: " + greeting
+                    ),
+                })
+                await worker.queue_frames([LLMRunFrame()])
+            else:
+                await worker.queue_frames([TTSSpeakFrame(greeting)])
+            await worker.rtvi.send_server_message({
+                "type": "repair.session.started",
+                "sessionId": session_id,
+            })
+            async def persist_started_call_log() -> None:
+                nonlocal call_log_id
+                try:
+                    created_id = await insert_browser_call_log(tenant_id)
+                    if isinstance(created_id, str) and created_id:
+                        call_log_id = created_id
+                        await worker.rtvi.send_server_message({
+                            "type": "repair.call.log",
+                            "callLogId": created_id,
+                        })
+                except Exception as exc:
+                    session_logger.warning(
+                        "Could not persist prewarmed browser call log (exception_type=%s)",
+                        type(exc).__name__,
+                    )
+            asyncio.create_task(persist_started_call_log())
+            return
+
         if message.type == "repair.audio.prebuffer.chunk":
             if text_only or session_diagnostics.get("startup_prebuffer_finished") is True:
                 return
@@ -3195,8 +3258,9 @@ RECOVERED SESSION SAFETY (highest priority):
                     "time against the live firm calendar before offering it again. Continue from the latest "
                     "confirmed caller information instead of restarting the greeting. Briefly acknowledge the "
                     "interruption, state that no appointment has been booked unless a fresh provider check "
-                    "proves otherwise, and ask only the next necessary question. Any booking still requires "
-                    "fresh explicit caller consent and the normal on-screen approval."
+                    "proves otherwise, and ask only the next necessary question. Any initial booking "
+                    "still requires fresh explicit spoken caller consent before a provider write; no "
+                    "browser approval is required for an initial consultation."
                 )
                 if replay_question:
                     recovery_instruction += (
@@ -3286,6 +3350,15 @@ RECOVERED SESSION SAFETY (highest priority):
         if resume_requested:
             logging.getLogger("voice.session").info(
                 "RTVI client-ready received for resumed conversation; skipping opening greeting"
+            )
+            return
+        if prewarm_requested:
+            await rtvi.send_server_message({
+                "type": "repair.session.prewarm.ready",
+                "sessionId": session_id,
+            })
+            logging.getLogger("voice.session").info(
+                "Prewarmed voice session ready; microphone and opening greeting remain inactive"
             )
             return
         greeting = _opening_greeting(clinic)
@@ -3508,6 +3581,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     voice_mode, encrypted_connection = voice_claims
     resume_requested = websocket.query_params.get("resume") == "1"
     text_only = websocket.query_params.get("text_only") == "1"
+    prewarm_requested = websocket.query_params.get("prewarm") == "1" and not resume_requested and not text_only
     tenant_cookie = f"counseldesk_tenant_{tenant_id}={encrypted_connection}"
     context_token = set_bridge_context(tenant_id, signing_secret, dashboard_origin, tenant_cookie)
     try:
@@ -3537,13 +3611,13 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 timed_bootstrap_stage("firm_config_bridge", load_company_config(tenant_id)),
                 timed_bootstrap_stage(
                     "call_log_bridge",
-                    asyncio.sleep(0, result=None) if resume_requested else insert_browser_call_log(tenant_id),
+                    asyncio.sleep(0, result=None) if resume_requested or prewarm_requested else insert_browser_call_log(tenant_id),
                 ),
                 return_exceptions=True,
             )
-            if resume_requested:
-                # The resumed socket reuses the prior call record supplied by
-                # the browser in repair.session.resume.
+            if resume_requested or prewarm_requested:
+                # Resumed sessions reuse the previous call record; prewarmed sessions
+                # create a call record only after the user activates the test.
                 call_log_id = None
             elif isinstance(call_log_result, str) and call_log_result:
                 call_log_id = call_log_result
@@ -3578,6 +3652,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 clinic_result,
                 resume_requested=resume_requested,
                 text_only=text_only,
+                prewarm_requested=prewarm_requested,
             )
         except Exception as exc:
             # Record enough to correlate a failed session without logging provider
