@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { PipecatClient, RTVIEvent } from '@pipecat-ai/client-js';
-import { ProtobufFrameSerializer, WebSocketTransport } from '@pipecat-ai/websocket-transport';
+import { ProtobufFrameSerializer, WebSocketTransport, WavMediaManager } from '@pipecat-ai/websocket-transport';
 import { createTextOnlyMediaManager } from './text-only-media-manager.js';
 import { api } from './api.js';
 import { parseTextTestScript } from './voice-debug.js';
@@ -337,7 +337,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const voiceTokenRef = useRef<{ token: string; expiresAt: number } | null>(null);
   const voiceTokenPromiseRef = useRef<Promise<VoiceTokenResponse> | null>(null);
   const voiceAuthorizationExpiredRef = useRef(false);
-  const voiceWarmupPromiseRef = useRef<Promise<void> | null>(null);
   const llmRetryInProgressRef = useRef(false);
 
   useEffect(() => {
@@ -500,7 +499,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     // Warm the Python worker while this screen is open; authorization is also
     // refreshed before expiry so Start never waits on a stale three-minute token.
     const healthStartedAt = performance.now();
-    const warmup = fetch('/api/voice', {
+    const warmup = fetch('/api/voice/health',
       method: 'GET',
       credentials: 'same-origin',
       headers: { Accept: 'application/json' },
@@ -514,7 +513,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       });
       if (!response.ok) throw new Error(`Voice runtime warm-up failed (HTTP ${response.status})`);
     }).catch(() => {}).finally(() => window.clearTimeout(timeout));
-    voiceWarmupPromiseRef.current = warmup;
 
     const scheduleRefresh = (delayMs: number) => {
       if (cancelled) return;
@@ -562,7 +560,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       window.clearTimeout(timeout);
       healthController.abort();
       tokenController.abort();
-      if (voiceWarmupPromiseRef.current === warmup) voiceWarmupPromiseRef.current = null;
     };
   }, [tenant.id]);
 
@@ -990,15 +987,18 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       let restartMicrophoneForIngressStall: (() => void) | null = null;
       let browserAudioReady = false;
       let voiceTransportConnected = false;
+      // WebSocketTransport's default manager is Daily-backed even though the
+      // transport itself is plain WebSocket. Use the SDK's local microphone-only
+      // recorder/player for browser capture and WebSocket audio frames.
+      const browserMediaManager = selectedTextOnly
+        ? createTextOnlyMediaManager()
+        : new WavMediaManager(512, 16_000);
       const client = new PipecatClient({
         transport: new WebSocketTransport({
           serializer: new ProtobufFrameSerializer(),
           recorderSampleRate: 16000,
           playerSampleRate: 24000,
-          // The WebSocket transport otherwise creates a Daily media manager.
-          // Its startCamera/audio-player setup can block client-ready even
-          // though this text-only session must not touch browser media.
-          mediaManager: selectedTextOnly ? createTextOnlyMediaManager() as never : undefined,
+          mediaManager: browserMediaManager as never,
         }),
         // Connect the WebSocket and start the bot's audio player without waiting
         // for microphone permission; enable the mic from onConnected afterwards.
@@ -2207,7 +2207,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       requestMicrophoneStart = () => {
         if (runController.signal.aborted || clientRef.current !== client) return;
         try {
-          const operation = client.enableMic(true);
+          const operation = browserMediaManager.enableMic(true);
           console.info('[CounselDesk voice devices]', {
             event: 'microphone-enable-requested',
             attempt: microphoneRecoveryAttempts + 1,
@@ -2238,31 +2238,31 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         try {
           let devices: MediaDeviceInfo[] = [];
           try {
-            devices = await client.getAllMics();
+            devices = await browserMediaManager.getAllMics();
           } catch (cause) {
             const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
             console.warn('[CounselDesk voice devices]', { event: 'microphone-enumeration-failed', errorName, attempt });
           }
-          const selectedMic = client.selectedMic;
+          const selectedMic = browserMediaManager.selectedMic;
           const preferredDeviceId = selectedMic && typeof (selectedMic as MediaDeviceInfo).deviceId === 'string'
             ? (selectedMic as MediaDeviceInfo).deviceId
             : null;
           const deviceId = chooseMicrophoneDeviceId(devices, preferredDeviceId, attempt);
-          // Toggling alone can preserve an ended/stalled capture track. Ask Daily
-          // to acquire the selected input again, then restart Pipecat recording.
+          // WavMediaManager performs real asynchronous getUserMedia track
+          // teardown/reacquisition. Await each step instead of issuing the
+          // Pipecat client's void wrappers and guessing with a fixed 450ms delay.
+          await browserMediaManager.enableMic(false);
           try {
-            client.enableMic(false);
-            client.updateMic(deviceId);
+            await browserMediaManager.updateMic(deviceId);
           } catch (cause) {
             const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
             console.warn('[CounselDesk voice devices]', { event: 'microphone-device-switch-failed', errorName, attempt });
           }
-          await new Promise<void>((resolve) => window.setTimeout(resolve, 450));
           if (runController.signal.aborted || clientRef.current !== client) {
             microphoneReacquireInProgress = false;
             return;
           }
-          await Promise.resolve(client.enableMic(true));
+          await browserMediaManager.enableMic(true);
           console.info('[CounselDesk voice devices]', {
             event: 'microphone-device-reacquisition-requested',
             reason,
@@ -2278,7 +2278,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         microphoneReacquireGuardTimer = window.setTimeout(() => {
           microphoneReacquireGuardTimer = null;
           microphoneReacquireInProgress = false;
-        }, 8_000);
+        }, 3_000);
       };
       restartMicrophoneForIngressStall = () => {
         if (selectedTextOnly || runController.signal.aborted || clientRef.current !== client || microphoneReacquireInProgress) return;
@@ -2335,14 +2335,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         logStartup('text-only-media-initialization-skipped');
       }
 
-      // Do not await the health warm-up or microphone permission. With both
-      // media options disabled at construction, client.connect() can establish
-      // the WebSocket and remote audio player first. The microphone is enabled
-      // asynchronously from onConnected after the transport is ready.
-      const [tokenData] = await Promise.all([
-        getVoiceToken(runController.signal),
-        voiceWarmupPromiseRef.current ?? Promise.resolve(),
-      ]);
+      // Authorization is prefetched while this screen is open. Never block the
+      // caller on an unrelated health request: its only job is to keep the Python
+      // worker warm and it already runs independently in the background.
+      const tokenData = await getVoiceToken(runController.signal);
       logStartup('voice-token-ready');
       recordStartupMetric('token_ready');
       if (runController.signal.aborted || clientRef.current !== client || sessionFailed) {
