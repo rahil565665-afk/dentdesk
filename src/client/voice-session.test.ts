@@ -340,6 +340,17 @@ test('pre-connection microphone buffer is bounded and preserves speech with a sh
   assert.match(source, /createMediaStreamDestination/);
 });
 
+test('final caller and assistant transcripts are mirrored to Vercel safety context', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.match(source, /sendClientMessage\('repair\.webrtc\.transcript'/);
+  assert.match(source, /role: 'user'/);
+  assert.match(source, /role: 'assistant'/);
+  assert.match(source, /final: true/);
+  assert.match(source, /nextText\.startsWith\(INTERNAL_WEBRTC_START_SIGNAL\)/);
+  assert.match(source, /nextText\.slice\(INTERNAL_WEBRTC_START_SIGNAL\.length\)/);
+  assert.match(source, /visibleText/);
+});
+
 test('Gemini WebRTC transport uses a short-lived token for SDP signaling and the control bridge returns tool results', () => {
   const source = readFileSync(new URL('./gemini-live-webrtc.ts', import.meta.url), 'utf8');
   const voiceTester = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
