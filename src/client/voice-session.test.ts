@@ -64,6 +64,15 @@ test('prewarmed microphone capture starts only after opening greeting is dispatc
   assert.doesNotMatch(activation, /flushStartupPrebuffer\(\)/);
 });
 
+test('all initial voice starts, including direct non-prewarmed fallback, wait for the greeting before microphone capture', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.match(source, /const greetingGateRequired = !selectedTextOnly && !resumeSession/);
+  assert.match(source, /if \(greetingGateRequired && !prewarmGreetingMicReleased\) return/);
+  assert.match(source, /if \(greetingGateRequired && !prewarmSession\)/);
+  assert.match(source, /repair\.session\.greeting\.dispatched/);
+  assert.match(source, /onBotStoppedSpeaking: \(\) =>/);
+});
+
 test('booking failures explain whether the agent stopped before Cal.com or Cal.com rejected the POST', () => {
   const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
   assert.match(source, /bookingErrorCode === 'booking_caller_confirmation_required'/);
