@@ -3054,7 +3054,8 @@ RECOVERED SESSION SAFETY (highest priority):
         # for its audio player's onBotStoppedSpeaking callback before opening
         # the mic, so caller audio cannot race or interrupt the greeting.
         if (
-            prewarm_requested
+            not resume_requested
+            and not text_only
             and session_diagnostics.get("call_started")
             and not session_diagnostics.get("greeting_dispatched")
             and _message_text(content).strip()
@@ -3506,6 +3507,9 @@ RECOVERED SESSION SAFETY (highest priority):
                 "Text-only receptionist session ready (session=%s)", session_id
             )
             return
+        # A non-prewarmed initial session also needs the greeting-first mic gate.
+        # Resume sessions and text-only sessions have already returned above.
+        session_diagnostics["call_started"] = True
         logging.getLogger("voice.session").info(
             "RTVI client-ready received; speaking the single opening greeting"
         )
