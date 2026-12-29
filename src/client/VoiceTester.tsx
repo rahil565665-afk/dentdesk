@@ -996,6 +996,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     }
     if (!prewarmSession) prewarmStartRequestedRef.current = true;
     startingRef.current = true;
+    let prewarmGreetingGuardTimer: number | null = null;
     const runController = new AbortController();
     runController.signal.addEventListener('abort', () => {
       if (prewarmGreetingGuardTimer !== null) window.clearTimeout(prewarmGreetingGuardTimer);
@@ -1059,7 +1060,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       let prewarmGreetingDispatched = false;
       let prewarmGreetingPlaybackStopped = false;
       let prewarmGreetingMicReleased = false;
-      let prewarmGreetingGuardTimer: number | null = null;
       let browserAudioReady = false;
       let voiceTransportConnected = false;
       let prebufferStartPromise: Promise<void> | null = null;
