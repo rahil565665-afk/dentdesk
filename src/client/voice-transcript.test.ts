@@ -353,7 +353,7 @@ test('Gemini TTS failures preserve the unspoken text without switching to browse
   assert.match(source, /if \(speechOutputUnavailableRef\.current\) return/);
   assert.doesNotMatch(source, /speechSynthesis|SpeechSynthesisUtterance/);
   assert.doesNotMatch(source, /repair\.tts\.fallback|browser_greeting/);
-  assert.match(source, /spoken responses are paused until Gemini output recovers/);
+  assert.match(source, /spoken replies are paused until Gemini recovers/);
 });
 
 test('approved calendar actions are never replayed during disconnect, fatal recovery or planned rollover', () => {
