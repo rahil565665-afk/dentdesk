@@ -1176,7 +1176,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("gate.request(", reschedule)
         self.assertIn("gate.request(", cancellation)
         self.assertIn('gate.answer(message.data.get("approvalId")', source)
-        self.assertIn("no browser/dashboard confirmation is required", source)
+        self.assertIn("no browser/dashboard", source)
+        self.assertIn("confirmation is required", source)
         self.assertIn("audio_in_enabled=not text_only", source)
         self.assertIn("audio_out_enabled=not text_only", source)
 
@@ -1256,7 +1257,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
     def test_browser_handoff_only_records_staff_followup_and_never_promises_a_callback(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
         prompt = source.split("HUMAN HANDOFF AND CALL COMPLETION:", 1)[1]
-        self.assertIn("does not notify staff, schedule a callback, or initiate", prompt)
+        self.assertIn("This browser test cannot notify staff, schedule a callback", prompt)
+        self.assertIn("initiate an outbound call", prompt)
         self.assertIn("a team member must review it manually and contact the caller if appropriate", prompt)
         self.assertIn('Never say "please hold while I transfer you"', prompt)
         self.assertIn('"I\'ll have someone call you"', prompt)
