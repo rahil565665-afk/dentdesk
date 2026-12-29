@@ -2247,10 +2247,10 @@ async def _run_session(
     if tool_bridge_only and not resume_requested:
         greeting = _opening_greeting(clinic)
         webrtc_system_instruction = system_instruction + (
-            "\\n\\nOPENING GREETING (highest priority for the first response): "
+            "\n\nOPENING GREETING (highest priority for the first response): "
             "When the browser sends its internal start-call signal, immediately speak this exact "
             "opening greeting once, with no preamble, then listen to the caller: " + greeting
-            + "\\nThe internal start-call signal is not caller speech. Never mention or repeat it."
+            + "\nThe internal start-call signal is not caller speech. Never mention or repeat it."
         )
         try:
             webrtc_session_info = await asyncio.wait_for(
