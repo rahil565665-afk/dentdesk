@@ -10,6 +10,7 @@ import {
   buildVoiceResumeMessages,
   createTransportReadyMessageQueue,
   getMicrophoneRecoveryDelayMs,
+  getNextIngressMicRecoveryAttempt,
   chooseMicrophoneDeviceId,
   getVoiceTokenRefreshDelayMs,
   VOICE_TOKEN_REFRESH_RETRY_MS,
@@ -346,6 +347,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const endCallTimerRef = useRef<number | null>(null);
   const turnResponseTimerRef = useRef<number | null>(null);
   const voiceTokenRef = useRef<{ token: string; expiresAt: number } | null>(null);
+  const microphoneRecoveryActionRef = useRef<(() => void) | null>(null);
   const voiceTokenPromiseRef = useRef<Promise<VoiceTokenResponse> | null>(null);
   const voiceAuthorizationExpiredRef = useRef(false);
   const llmRetryInProgressRef = useRef(false);
@@ -1082,6 +1084,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             startMicrophoneCapture();
           },
           onDisconnected: () => {
+            if (clientRef.current === client) microphoneRecoveryActionRef.current = null;
             // Ignore a late disconnect callback from a prior call after a new call has started.
             if (clientRef.current !== client) return;
             console.warn('[CounselDesk voice transport]', {
@@ -1988,9 +1991,14 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (message.type === 'repair.audio.ingress.restored') {
               microphoneReacquireInProgress = false;
               ingressMicRestartAttempts = 0;
+              microphoneReadyRef.current = true;
               if (microphoneReacquireGuardTimer !== null) window.clearTimeout(microphoneReacquireGuardTimer);
               microphoneReacquireGuardTimer = null;
               setMicrophoneIssue('');
+              if (voicePhaseRef.current === 'connecting' && !botSpeakingRef.current) {
+                voicePhaseRef.current = 'listening';
+                setStatus('listening');
+              }
               console.info('[CounselDesk voice devices]', {
                 event: 'server-audio-ingress-restored',
                 at: new Date().toISOString(),
@@ -2413,20 +2421,41 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       };
       restartMicrophoneForIngressStall = () => {
         if (selectedTextOnly || runController.signal.aborted || clientRef.current !== client || microphoneReacquireInProgress) return;
-        if (ingressMicRestartAttempts >= 3) {
-          const message = 'Microphone audio is still not reaching the receptionist after three recovery attempts. Reconnecting the voice session…';
+        const nextAttempt = getNextIngressMicRecoveryAttempt(ingressMicRestartAttempts);
+        if (nextAttempt === null) {
+          // A stalled microphone does not prove that the WebSocket or Gemini
+          // session is unhealthy. Keep the call and transcript alive so a
+          // transient device issue cannot destroy the whole conversation.
+          const message = 'Microphone audio is still not reaching the receptionist after three recovery attempts. The voice connection is still open. Retry the microphone or end and restart the test call.';
           setMicrophoneIssue(message);
-          if (!pendingRef.current) {
-            reconnectRequestedRef.current = true;
-            setError(message);
-            voicePhaseRef.current = 'connecting';
-            setStatus('connecting');
-            void client.disconnect().catch(() => {});
-          }
+          microphoneReadyRef.current = false;
+          voicePhaseRef.current = 'connecting';
+          setStatus('connecting');
+          console.warn('[CounselDesk voice devices]', {
+            event: 'microphone-recovery-exhausted-session-preserved',
+            sessionId: voiceSessionIdRef.current ?? 'unavailable',
+            attempts: ingressMicRestartAttempts,
+            at: new Date().toISOString(),
+          });
           return;
         }
-        ingressMicRestartAttempts += 1;
+        ingressMicRestartAttempts = nextAttempt;
+        microphoneReadyRef.current = false;
+        if (!botSpeakingRef.current) {
+          voicePhaseRef.current = 'connecting';
+          setStatus('connecting');
+        }
         void reacquireMicrophoneInput?.('server-audio-ingress-stalled', ingressMicRestartAttempts);
+      };
+      microphoneRecoveryActionRef.current = () => {
+        if (selectedTextOnly || runController.signal.aborted || clientRef.current !== client) return;
+        if (microphoneReacquireGuardTimer !== null) window.clearTimeout(microphoneReacquireGuardTimer);
+        microphoneReacquireGuardTimer = null;
+        microphoneReacquireInProgress = false;
+        ingressMicRestartAttempts = 0;
+        setError('');
+        setMicrophoneIssue('Retrying microphone input…');
+        restartMicrophoneForIngressStall?.();
       };
       scheduleMicrophoneRecovery = () => {
         if (microphoneRecoveryTimer !== null || runController.signal.aborted || clientRef.current !== client) return;
@@ -2626,6 +2655,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     reconnectRequestedRef.current = false;
     const client = clientRef.current;
     clientRef.current = null;
+    microphoneRecoveryActionRef.current = null;
     const prebuffer = voicePrebufferRef.current;
     voicePrebufferRef.current = null;
     if (prebuffer) void prebuffer.stop();
@@ -2698,6 +2728,15 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       {visibleError && <div className="alert error voice-error">{visibleError}</div>}
       {live && elapsed >= 240 && <div className="alert voice-error">This browser connection is being refreshed before its hosting time limit. CounselDesk will restore the visible conversation automatically unless an approval is pending.</div>}
       <div className="voice-controls">
+        {live && !textOnly && microphoneIssue && (
+          <button
+            className="button secondary"
+            onClick={() => microphoneRecoveryActionRef.current?.()}
+            disabled={!microphoneRecoveryActionRef.current}
+          >
+            Retry microphone
+          </button>
+        )}
         {live ? (
           <button className="button danger" onClick={stop}><CircleStop size={17} /> End test call</button>
         ) : (

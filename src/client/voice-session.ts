@@ -8,6 +8,14 @@ export const VOICE_TOKEN_REFRESH_BEFORE_EXPIRY_MS = 30_000;
 export const VOICE_TOKEN_REFRESH_RETRY_MS = 30_000;
 export const MICROPHONE_RECOVERY_DELAYS_MS = [350, 800, 1_500] as const;
 
+/** Retry mic capture without tearing down a healthy voice/WebSocket session. */
+export const MAX_INGRESS_MIC_RECOVERY_ATTEMPTS = 3;
+
+export function getNextIngressMicRecoveryAttempt(attempt: number): number | null {
+  if (!Number.isInteger(attempt) || attempt < 0 || attempt >= MAX_INGRESS_MIC_RECOVERY_ATTEMPTS) return null;
+  return attempt + 1;
+}
+
 /** Only rate limits, timeouts and server failures are transient HTTP responses. */
 export function shouldRetryVoiceTokenRefresh(status: number): boolean {
   if (!Number.isInteger(status)) return false;

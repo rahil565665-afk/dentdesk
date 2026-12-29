@@ -313,7 +313,13 @@ test('server-detected microphone ingress stalls re-acquire the real input device
   assert.match(source, /await browserMediaManager\.updateMic\(deviceId\)/);
   assert.match(source, /await browserMediaManager\.enableMic\(false\)/);
   assert.match(source, /await browserMediaManager\.enableMic\(true\)/);
-  assert.match(source, /ingressMicRestartAttempts >= 3/);
+  assert.match(source, /getNextIngressMicRecoveryAttempt\(ingressMicRestartAttempts\)/);
+  assert.match(source, /microphone-recovery-exhausted-session-preserved/);
+  assert.match(source, /Retry microphone/);
+  const ingressRecovery = source.split('restartMicrophoneForIngressStall = () => {')[1]?.split(
+    'scheduleMicrophoneRecovery = () => {',
+  )[0] ?? '';
+  assert.doesNotMatch(ingressRecovery, /client\.disconnect\(/);
   assert.match(source, /repair\.audio\.ingress\.restored/);
 });
 

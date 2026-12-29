@@ -6,6 +6,8 @@ import { test } from 'node:test';
 import {
   buildVoiceResumeMessages,
   getMicrophoneRecoveryDelayMs,
+  getNextIngressMicRecoveryAttempt,
+  MAX_INGRESS_MIC_RECOVERY_ATTEMPTS,
   chooseMicrophoneDeviceId,
   getVoiceTokenRefreshDelayMs,
   shouldRetryVoiceTokenRefresh,
@@ -81,6 +83,27 @@ test('microphone re-acquisition retries the current device, then cycles through 
   assert.equal(chooseMicrophoneDeviceId(devices, 'missing-mic', 1), 'mic-a');
   assert.equal(chooseMicrophoneDeviceId([], 'preferred-mic', 1), 'preferred-mic');
   assert.equal(chooseMicrophoneDeviceId([], null, 1), 'default');
+});
+
+test('microphone ingress recovery retries without requiring a transport disconnect', () => {
+  assert.equal(MAX_INGRESS_MIC_RECOVERY_ATTEMPTS, 3);
+  assert.equal(getNextIngressMicRecoveryAttempt(0), 1);
+  assert.equal(getNextIngressMicRecoveryAttempt(1), 2);
+  assert.equal(getNextIngressMicRecoveryAttempt(2), 3);
+  assert.equal(getNextIngressMicRecoveryAttempt(3), null);
+  assert.equal(getNextIngressMicRecoveryAttempt(-1), null);
+  assert.equal(getNextIngressMicRecoveryAttempt(1.5), null);
+});
+
+test('exhausted microphone ingress recovery preserves the current WebSocket session', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  const start = source.indexOf('restartMicrophoneForIngressStall = () => {');
+  const end = source.indexOf('scheduleMicrophoneRecovery = () => {', start);
+  assert.ok(start >= 0 && end > start, 'The microphone ingress recovery handler must exist.');
+  const handler = source.slice(start, end);
+  assert.match(handler, /microphone-recovery-exhausted-session-preserved/);
+  assert.doesNotMatch(handler, /client\.disconnect\(/);
+  assert.match(source, /Retry microphone/);
 });
 
 test('microphone recovery uses bounded backoff and stops after three attempts', () => {

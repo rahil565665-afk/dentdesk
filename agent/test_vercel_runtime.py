@@ -129,6 +129,49 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
             "The tools schema must be initialized before it is passed to either consumer.",
         )
 
+    def test_recovered_session_reinitializes_model_context_even_after_assistant_finished_speaking(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        resume = source.split('if message.type == "repair.session.resume":', 1)[1].split(
+            'if message.type != "repair.approval.response"', 1
+        )[0]
+
+        self.assertIn("if restored:", resume)
+        self.assertIn("context.add_message({\"role\": \"developer\", \"content\": recovery_instruction})", resume)
+        self.assertIn("await worker.queue_frames([LLMRunFrame()])", resume)
+        self.assertIn("await worker.queue_frames([LLMContextFrame(context), LLMRunFrame()])", resume)
+        self.assertIn("time against the live firm calendar before offering it again", resume)
+        self.assertIn("fresh explicit caller consent", resume)
+        self.assertIn("Do not claim that ", resume)
+        self.assertIn("an appointment was booked.", resume)
+
+        # Recovery must not be nested exclusively under the interrupted-speech
+        # branch: a completed assistant turn still needs a fresh model context.
+        tree = ast.parse(source)
+        run_session = next(
+            node for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "_run_session"
+        )
+        resume_node = next(
+            node for node in ast.walk(run_session)
+            if isinstance(node, ast.If)
+            and isinstance(node.test, ast.Compare)
+            and isinstance(node.test.left, ast.Attribute)
+            and node.test.left.attr == "type"
+            and any(
+                isinstance(part, ast.Constant) and part.value == "repair.session.resume"
+                for part in node.test.comparators
+            )
+        )
+        self.assertTrue(
+            any(
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "queue_frames"
+                for node in ast.walk(resume_node)
+            ),
+            "The resume handler must always have a path that initializes the model after restoring context.",
+        )
+
     def test_receptionist_prompt_keeps_direct_booking_intent_and_never_claims_a_real_transfer(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
         prompt = _legal_intake_prompt_context({
@@ -329,7 +372,9 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("await worker.queue_frames([LLMRunFrame()])", ready)
         self.assertIn("await worker.queue_frames([TTSSpeakFrame(greeting)])", ready)
         self.assertIn("Say this brief recovery prompt to the caller exactly once", source)
-        self.assertIn("Say this connection-recovery message exactly once", source)
+        self.assertIn("CONNECTION RECOVERY (highest priority for this turn)", source)
+        self.assertIn("replay_interrupted_question", source)
+        self.assertIn("fresh explicit caller consent", source)
 
     def test_client_ready_speaks_one_tts_greeting_without_a_persistent_prompt_message(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
@@ -480,7 +525,12 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("repeatInterruptedAssistantSpeech", handler)
         self.assertIn("_safe_interrupted_assistant_question(data.get(\"messages\"))", handler)
         self.assertNotIn('"type": "repair.tts.fallback"', source)
-        self.assertIn('TTSSpeakFrame(replay_text)', handler)
+        self.assertIn("if restored:", handler)
+        self.assertIn("recovery_instruction", handler)
+        self.assertIn("LLMRunFrame()", handler)
+        self.assertIn("LLMContextFrame(context)", handler)
+        self.assertIn("recheck that exact", handler)
+        self.assertIn("fresh explicit caller consent", handler)
         self.assertIn('if resume_requested:', ready)
         self.assertIn('"repair.call.log"', ready)
         self.assertIn('"repair.call.log"', handler)
