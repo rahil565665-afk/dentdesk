@@ -1,27 +1,10 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createTransportReadyMessageQueue } from './voice-session.js';
 import { test } from 'node:test';
 
-test('browser opening greeting matches the server wording and role disclaimer rules', () => {
-  assert.equal(
-    buildBrowserOpeningGreeting(
-      'Northstar Legal Group',
-      'Thank you for calling Northstar Legal Group. Are you calling about a new legal matter or an existing matter?',
-    ),
-    "Thank you for calling Northstar Legal Group. I'm the firm's intake assistant, not an attorney. Are you calling about a new legal matter or an existing matter?",
-  );
-  assert.equal(
-    buildBrowserOpeningGreeting('Northstar Legal Group', ''),
-    "Thank you for calling Northstar Legal Group. I'm the firm's intake assistant, not an attorney. How may I help you today?",
-  );
-  assert.equal(
-    buildBrowserOpeningGreeting('Northstar Legal Group', "I'm the firm's intake assistant. How can I help?"),
-    "I'm the firm's intake assistant. I'm not an attorney. How can I help?",
-  );
-});
 import {
   buildVoiceResumeMessages,
-  buildBrowserOpeningGreeting,
   getMicrophoneRecoveryDelayMs,
   chooseMicrophoneDeviceId,
   getVoiceTokenRefreshDelayMs,
@@ -136,7 +119,7 @@ test('maps Gemini TTS throttling to a recoverable speech error without exposing 
   assert.equal(result.kind, 'speech');
   assert.equal(result.code, 'provider_rate_limit');
   assert.equal(result.speechDirection, 'output');
-  assert.match(result.message, /local browser speech/i);
+  assert.match(result.message, /spoken responses are paused/i);
   assert.doesNotMatch(result.message, /private response/);
 });
 test('does not enable TTS fallback for a Gemini speech-recognition outage', () => {
@@ -167,7 +150,7 @@ test('preserves the known Gemini TTS direction when a later Pipecat error is gen
   assert.equal(result.kind, 'speech');
   assert.equal(result.speechDirection, 'output');
   assert.equal(result.code, 'gemini_tts_provider_error');
-  assert.match(result.message, /local browser speech is being used/i);
+  assert.match(result.message, /spoken responses are paused/i);
 });
 
 test('uses Pipecat processor metadata when the provider error text is generic', () => {
@@ -322,4 +305,11 @@ test('startup messages stay queued until Pipecat connect resolves, then flush in
     'websocket_connected',
     'bot_ready',
   ]);
+});
+
+
+test('voice client never invokes browser speech synthesis or a local TTS fallback', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /speechSynthesis|SpeechSynthesisUtterance/);
+  assert.doesNotMatch(source, /repair\.tts\.fallback|browser_greeting/);
 });

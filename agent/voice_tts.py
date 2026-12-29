@@ -26,16 +26,6 @@ from pipecat.utils.text.simple_text_aggregator import SimpleTextAggregator
 
 GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS: tuple[float, ...] = ()
 GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS = 0.06
-GEMINI_TTS_BROWSER_FALLBACK_MAX_CHARS = 8_000
-
-
-def prepare_gemini_tts_browser_fallback(text: Any) -> str | None:
-    """Return bounded, non-empty TTS text for the active browser fallback only."""
-    if not isinstance(text, str):
-        return None
-    prepared = text.strip()[:GEMINI_TTS_BROWSER_FALLBACK_MAX_CHARS].strip()
-    return prepared or None
-
 
 def is_retryable_gemini_tts_rate_limit(error: Any) -> bool:
     """Retry only explicit throttling/quota errors, never arbitrary provider failures."""
@@ -222,14 +212,13 @@ class RateLimitRetryGeminiTTSService(GeminiTTSService):
     """Retry short Gemini TTS throttles before surfacing an error to the browser."""
 
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame, None]:
-        """Fail fast on quota rejection; never spend more requests on a known 429.
+        """Fail fast on a known Gemini quota rejection.
 
         Google quota errors can represent daily, minute, spend-window, or
         concurrency limits. Retrying every 429 after a fixed sub-second sleep
-        cannot resolve daily/spend limits and may worsen request bursts. The
-        browser speech fallback preserves the current turn without another
-        provider request. A future retry policy can be reintroduced only when
-        provider metadata explicitly identifies a short, retryable window.
+        cannot resolve daily/spend limits and may worsen request bursts. When
+        Gemini output is unavailable, the client preserves text in the
+        transcript and reports the provider error; it never changes voices.
         """
         async for frame in super().run_tts(text, context_id):
             if isinstance(frame, ErrorFrame):
@@ -242,8 +231,6 @@ class RateLimitRetryGeminiTTSService(GeminiTTSService):
 __all__ = [
     "GEMINI_TTS_RATE_LIMIT_RETRY_DELAYS_SECONDS",
     "GEMINI_TTS_SENTENCE_BATCH_MAX_DELAY_SECONDS",
-    "GEMINI_TTS_BROWSER_FALLBACK_MAX_CHARS",
-    "prepare_gemini_tts_browser_fallback",
     "GeminiResponseSentenceBatcher",
     "RateLimitRetryGeminiTTSService",
     "is_retryable_gemini_tts_rate_limit",

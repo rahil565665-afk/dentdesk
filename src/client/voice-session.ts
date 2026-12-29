@@ -8,31 +8,6 @@ export const VOICE_TOKEN_REFRESH_BEFORE_EXPIRY_MS = 30_000;
 export const VOICE_TOKEN_REFRESH_RETRY_MS = 30_000;
 export const MICROPHONE_RECOVERY_DELAYS_MS = [350, 800, 1_500] as const;
 
-export function buildBrowserOpeningGreeting(firmName: string, configuredGreeting?: string): string {
-  const firm = firmName.trim() || 'the law firm';
-  let greeting = typeof configuredGreeting === 'string' ? configuredGreeting.trim() : '';
-  if (!greeting || /^(greet warmly|greet the caller)/i.test(greeting)) {
-    greeting = `Thank you for calling ${firm}. How may I help you today?`;
-  }
-  greeting = greeting.replace(/\s+/g, ' ').trim();
-  const lowered = greeting.toLowerCase();
-  const hasRole = lowered.includes('intake assistant');
-  const hasDisclaimer = lowered.includes('not an attorney');
-  if (hasRole && hasDisclaimer) return greeting;
-
-  const identity = hasRole
-    ? "I'm not an attorney."
-    : hasDisclaimer
-      ? "I'm the firm's intake assistant."
-      : "I'm the firm's intake assistant, not an attorney.";
-  const boundary = greeting.match(/[.!?]\s+/);
-  if (boundary && typeof boundary.index === 'number') {
-    const sentenceEnd = boundary.index + 1;
-    return `${greeting.slice(0, sentenceEnd)} ${identity} ${greeting.slice(boundary.index + boundary[0].length).trimStart()}`;
-  }
-  return `${greeting} ${identity}`;
-}
-
 /** Only rate limits, timeouts and server failures are transient HTTP responses. */
 export function shouldRetryVoiceTokenRefresh(status: number): boolean {
   if (!Number.isInteger(status)) return false;
@@ -199,7 +174,7 @@ export function getVoiceErrorDetails(
     description = speechDirection === 'input'
       ? 'Gemini speech recognition is temporarily unavailable. The live call remains connected, but microphone input may not be transcribed until recognition recovers.'
       : speechDirection === 'output'
-        ? 'Gemini speech output is temporarily unavailable. The live call remains connected; local browser speech is being used while Gemini recovers.'
+        ? 'Gemini speech output is temporarily unavailable. The live call remains connected, but spoken responses are paused until Gemini output recovers.'
         : 'The speech provider reported a temporary problem. The live call remains connected; check the speech input and output status.';
   } else if (kind === 'timeout') {
     description = 'The assistant took too long to respond. The live call is still open; please wait or try again.';

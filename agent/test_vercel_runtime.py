@@ -225,20 +225,22 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertGreaterEqual(HUMAN_RESPONSE_PAUSE_SECONDS, 0.1)
         self.assertLessEqual(HUMAN_RESPONSE_PAUSE_SECONDS, 0.2)
 
-    def test_browser_greeting_skips_initial_live_generation_and_has_a_safe_fallback(self):
+    def test_voice_output_is_exclusively_provider_generated(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
-        session = source.split('@rtvi.event_handler("on_client_ready")', 1)[1].split(
+        self.assertNotIn("browser_greeting", source)
+        self.assertNotIn("repair.opening.greeting.playback_failed", source)
+        self.assertNotIn("repair.tts.fallback", source)
+        self.assertNotIn("prepare_gemini_tts_browser_fallback", source)
+        self.assertNotIn("tts_fallback_state", source)
+        ready = source.split('@rtvi.event_handler("on_client_ready")', 1)[1].split(
             '@transport.event_handler("on_client_connected")', 1
         )[0]
-        self.assertIn("if browser_greeting and use_live_voice:", session)
-        self.assertIn('context.add_message({"role": "assistant", "content": greeting})', session)
-        self.assertIn("skipped initial Gemini generation", session)
-        handler = source.split('if message.type == "repair.opening.greeting.playback_failed":', 1)[1].split(
-            'if message.type == "repair.text.input":', 1
-        )[0]
-        self.assertIn("await worker.queue_frames([LLMRunFrame()])", handler)
-        self.assertIn("browser_greeting = (", source)
-        self.assertIn("browser_greeting=browser_greeting", source)
+        self.assertIn("if use_live_voice:", ready)
+        self.assertIn("Speak the following opening greeting exactly once", ready)
+        self.assertIn("await worker.queue_frames([LLMRunFrame()])", ready)
+        self.assertIn("await worker.queue_frames([TTSSpeakFrame(greeting)])", ready)
+        self.assertIn("Say this brief recovery prompt to the caller exactly once", source)
+        self.assertIn("Say this connection-recovery message exactly once", source)
 
     def test_client_ready_speaks_one_tts_greeting_without_a_persistent_prompt_message(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
@@ -387,7 +389,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('"repair.session.resumed"', handler)
         self.assertIn("repeatInterruptedAssistantSpeech", handler)
         self.assertIn("_safe_interrupted_assistant_question(data.get(\"messages\"))", handler)
-        self.assertIn('"type": "repair.tts.fallback"', handler)
+        self.assertNotIn('"type": "repair.tts.fallback"', source)
         self.assertIn('TTSSpeakFrame(replay_text)', handler)
         self.assertIn('if resume_requested:', ready)
         self.assertIn('"repair.call.log"', ready)
