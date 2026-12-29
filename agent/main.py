@@ -1002,8 +1002,11 @@ CONSULTATIONS AND CALENDAR:
   If the caller has not specified dates, omit start and end; the tool checks the next seven local
   calendar days automatically. For a specified range, pass ISO-8601 dates or timezone-aware
   datetimes. Never ask for a date merely to make the availability tool callable.
-- Offer only times returned by open_consultation_slots. An empty availability list means no
-  openings were found in the checked window. If the caller proposes a specific date/time that was
+- Offer only exact date/time options returned by open_consultation_slots. When there
+  are openings, name two or three exact returned times with their exact dates and timezone; never
+  summarize them only as "afternoon", "morning", or "sometime" and never invite the caller to pick
+  an arbitrary time. An empty availability list means no openings were found in the checked window.
+  If the caller proposes a specific date/time that was
   not among the returned slots, immediately check that exact date/window with open_consultation_slots
   before reading it back as bookable. Never infer that 2 PM or another requested time is available
   merely because it falls within general consultation hours. If the exact slot is absent, explain
@@ -1308,8 +1311,8 @@ async def _run_session(
         try:
             await worker.rtvi.send_server_message(message)
         except (RuntimeError, OSError):
-            # A caller may have disconnected after the provider result; the
-            # approval must still remain consumed in the server-side state.
+            # A caller may have disconnected after the provider result; keep the
+            # one-shot booking result recorded in server-side state.
             pass
 
     def latest_caller_withdrew_booking() -> bool:
@@ -1916,6 +1919,14 @@ async def _run_session(
 
             latest_slot = await find_bookable_slot(start)
             if latest_slot != slot:
+                record_diagnostic(
+                    "booking_preflight_rejected",
+                    severity="warning",
+                    code="calendar_slot_unavailable",
+                    provider="calcom",
+                    create_requested=False,
+                    stage_detail="last_live_availability_recheck",
+                )
                 booking_attempts[fingerprint]["status"] = "failed"
                 await emit_booking_result(calendar_booked=False, error_code="calendar_slot_unavailable")
                 await params.result_callback({
