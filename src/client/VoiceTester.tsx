@@ -610,7 +610,11 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     if (client) void client.disconnect().catch(() => {});
   }, []);
 
-  function appendTranscript(item: Transcript) { setTranscript((rows) => [...rows, item]); }
+  function appendTranscript(item: Transcript) {
+    const nextRows = [...conversationRef.current, item];
+    conversationRef.current = nextRows;
+    setTranscript(nextRows);
+  }
 
   function stopTextScript(message: string, failed = false) {
     const script = textScriptRef.current;
@@ -712,11 +716,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     }
     const replaceDraft = userDraftRef.current;
     userDraftRef.current = !data.final;
-    setTranscript((rows) => {
-      const last = rows[rows.length - 1];
-      if (replaceDraft && last?.role === 'user') return [...rows.slice(0, -1), { role: 'user', text }];
-      return [...rows, { role: 'user', text }];
-    });
+    const currentRows = conversationRef.current;
+    const last = currentRows[currentRows.length - 1];
+    const nextRows = replaceDraft && last?.role === 'user'
+      ? [...currentRows.slice(0, -1), { role: 'user' as const, text }]
+      : [...currentRows, { role: 'user' as const, text }];
+    conversationRef.current = nextRows;
+    setTranscript(nextRows);
   }
 
   const textSmokePrompts = [
@@ -1039,11 +1045,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           handleUserTranscript({ text, final: false }, clientRef.current);
           return;
         }
-        setTranscript((rows) => {
-          const index = rows.findIndex((row) => row.id === id);
-          if (index < 0) return [...rows, { role, text, id }];
-          return rows.map((row, rowIndex) => rowIndex === index ? { ...row, text } : row);
-        });
+        const currentRows = conversationRef.current;
+        const index = currentRows.findIndex((row) => row.id === id);
+        const nextRows = index < 0
+          ? [...currentRows, { role, text, id }]
+          : currentRows.map((row, rowIndex) => rowIndex === index ? { ...row, text } : row);
+        conversationRef.current = nextRows;
+        setTranscript(nextRows);
       };
 
       const handleGoogleLiveEvent = (event: GeminiLiveEvent) => {
