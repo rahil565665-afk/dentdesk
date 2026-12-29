@@ -187,7 +187,7 @@ export class VoiceAudioPrebuffer {
     this.queuedSamples = Math.max(0, this.queuedSamples - next.length);
     this.playbackActive = true;
     const audioBuffer = this.context.createBuffer(1, next.length, this.sampleRate);
-    audioBuffer.copyToChannel(next, 0);
+    audioBuffer.getChannelData(0).set(next);
     const source = this.context.createBufferSource();
     source.buffer = audioBuffer;
     source.connect(this.destination);
