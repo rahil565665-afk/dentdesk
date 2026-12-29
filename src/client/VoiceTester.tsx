@@ -1009,6 +1009,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       let voiceTransportConnected = false;
       let prebufferStartPromise: Promise<void> | null = null;
       let startupPrebufferFlushed = selectedTextOnly;
+      let startupPrebufferFinished = selectedTextOnly;
+      let startupPrebufferNextSequence = 0;
+      let finishStartupPrebuffer: (() => void) | null = null;
       const browserMediaManager = selectedTextOnly
         ? createTextOnlyMediaManager()
         : new WavMediaManager(512, 16_000);
@@ -1447,6 +1450,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           onTrackStarted: (track, participant) => {
             if (clientRef.current !== client || runController.signal.aborted) return;
             if (!participant?.local || track.kind !== 'audio') return;
+            // Drain the mic captured during transport/microphone handoff before
+            // WavMediaManager starts its live recorder on this same callback path.
+            finishStartupPrebuffer?.();
             microphoneReadyRef.current = true;
             microphoneRecoveryAttempts = 0;
             ingressMicRestartAttempts = 0;
@@ -2252,6 +2258,63 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         requestMicrophoneStart?.();
       };
 
+      const sendStartupPrebufferChunks = (prebuffer: VoiceAudioPrebuffer, stage: string) => {
+        const bufferedSeconds = prebuffer.bufferedSeconds;
+        const chunks = prebuffer.drainPcm16Chunks(16_000, 100);
+        for (const chunk of chunks) {
+          if (runController.signal.aborted || clientRef.current !== client) return 0;
+          // The server accepts at most 100 ordered startup chunks (10 seconds
+          // at 100 ms/chunk), including both the initial flush and handoff tail.
+          if (startupPrebufferNextSequence >= 100) {
+            console.warn('[CounselDesk voice startup]', {
+              stage: 'microphone-prebuffer-frame-limit',
+              bufferedSeconds,
+              at: new Date().toISOString(),
+            });
+            break;
+          }
+          client.sendClientMessage('repair.audio.prebuffer.chunk', {
+            sequence: startupPrebufferNextSequence,
+            pcm16Base64: bytesToBase64(chunk),
+          });
+          startupPrebufferNextSequence += 1;
+        }
+        console.info('[CounselDesk voice startup]', {
+          stage,
+          frames: chunks.length,
+          totalFrames: startupPrebufferNextSequence,
+          bufferedSeconds,
+          at: new Date().toISOString(),
+        });
+        return chunks.length;
+      };
+
+      // The temporary capture stays active after the first queue is sent. Finish
+      // only when WavMediaManager reports its replacement local mic track; that
+      // callback runs before the recorder starts emitting live frames.
+      finishStartupPrebuffer = () => {
+        if (startupPrebufferFinished || selectedTextOnly) return;
+        startupPrebufferFinished = true;
+        const prebuffer = voicePrebufferRef.current;
+        try {
+          if (prebuffer) sendStartupPrebufferChunks(prebuffer, 'microphone-prebuffer-handoff-flushed');
+          if (!runController.signal.aborted && clientRef.current === client) {
+            client.sendClientMessage('repair.audio.prebuffer.finished', {
+              frameCount: startupPrebufferNextSequence,
+              sampleRate: 16_000,
+            });
+            recordStartupMetric('microphone_prebuffer_flushed');
+          }
+        } catch (cause) {
+          const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
+          console.warn('[CounselDesk voice startup]', { stage: 'microphone-prebuffer-handoff-failed', errorName });
+        } finally {
+          const ownedPrebuffer = voicePrebufferRef.current;
+          voicePrebufferRef.current = null;
+          if (ownedPrebuffer) void ownedPrebuffer.stop();
+        }
+      };
+
       const flushStartupPrebuffer = async () => {
         if (startupPrebufferFlushed || selectedTextOnly) return;
         const prebuffer = voicePrebufferRef.current;
@@ -2259,35 +2322,14 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           if (prebuffer && prebufferStartPromise) {
             await prebufferStartPromise;
             if (runController.signal.aborted || clientRef.current !== client) return;
-            const chunks = prebuffer.drainPcm16Chunks(16_000, 100);
-            for (let sequence = 0; sequence < chunks.length; sequence++) {
-              if (runController.signal.aborted || clientRef.current !== client) return;
-              client.sendClientMessage('repair.audio.prebuffer.chunk', {
-                sequence,
-                pcm16Base64: bytesToBase64(chunks[sequence]!),
-              });
-            }
-            if (!runController.signal.aborted && clientRef.current === client) {
-              client.sendClientMessage('repair.audio.prebuffer.finished', {
-                frameCount: chunks.length,
-                sampleRate: 16_000,
-              });
-            }
-            console.info('[CounselDesk voice startup]', {
-              stage: 'microphone-prebuffer-flushed',
-              frames: chunks.length,
-              bufferedSeconds: prebuffer.bufferedSeconds,
-              at: new Date().toISOString(),
-            });
-            recordStartupMetric('microphone_prebuffer_flushed');
+            sendStartupPrebufferChunks(prebuffer, 'microphone-prebuffer-initial-flushed');
           }
         } catch (cause) {
           const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
           console.warn('[CounselDesk voice startup]', { stage: 'microphone-prebuffer-flush-failed', errorName });
         } finally {
-          const ownedPrebuffer = voicePrebufferRef.current;
-          voicePrebufferRef.current = null;
-          if (ownedPrebuffer) await ownedPrebuffer.stop();
+          // Do not stop the temporary capture here. It bridges the gap while the
+          // regular WavMediaManager microphone obtains its own browser track.
           startupPrebufferFlushed = true;
         }
         startMicrophoneCapture();
