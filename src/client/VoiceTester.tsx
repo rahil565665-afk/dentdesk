@@ -8,7 +8,6 @@ import { AudioLines, Check, CircleStop, Headphones, Mic, MicOff, Phone, ShieldAl
 import type { Company, VoiceStatus } from './types.js';
 import {
   buildVoiceResumeMessages,
-  buildBrowserOpeningGreeting,
   createTransportReadyMessageQueue,
   getMicrophoneRecoveryDelayMs,
   chooseMicrophoneDeviceId,
@@ -228,7 +227,7 @@ function BotAudioOutput({
   return <audio ref={audioRef} autoPlay playsInline aria-hidden="true" />;
 }
 
-function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false, textOnly = false, browserGreeting = false): string {
+function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false, textOnly = false): string {
   const url = new URL(agentUrl, window.location.origin);
   if (url.origin !== window.location.origin || url.pathname !== '/api/voice') {
     throw new Error('The voice runtime must use this application’s Vercel deployment.');
@@ -241,8 +240,6 @@ function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false, te
   else url.searchParams.delete('resume');
   if (textOnly) url.searchParams.set('text_only', '1');
   else url.searchParams.delete('text_only');
-  if (browserGreeting && !resume && !textOnly) url.searchParams.set('browser_greeting', '1');
-  else url.searchParams.delete('browser_greeting');
   return url.toString();
 }
 export function VoiceTester({ tenant }: { tenant: Company }) {
@@ -285,9 +282,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const speechFailoverNoticeRef = useRef(false);
   const approvalInFlightRef = useRef(false);
   const speechOutputUnavailableRef = useRef(false);
-  const pendingBrowserSpeechTextRef = useRef<string[]>([]);
-  const browserSpeechFallbackNoticeRef = useRef(false);
-  const browserFallbackSpokenTextRef = useRef('');
+  const pendingGeminiSpeechTextRef = useRef<string[]>([]);
   const pendingRef = useRef<Pending | null>(pending);
   const callLogIdRef = useRef<string | null>(null);
   const voicePhaseRef = useRef<VoiceStatus>('idle');
@@ -343,7 +338,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const voiceTokenPromiseRef = useRef<Promise<VoiceTokenResponse> | null>(null);
   const voiceAuthorizationExpiredRef = useRef(false);
   const voiceWarmupPromiseRef = useRef<Promise<void> | null>(null);
-  const browserEnglishVoiceRef = useRef<SpeechSynthesisVoice | null>(null);
   const llmRetryInProgressRef = useRef(false);
 
   useEffect(() => {
@@ -493,22 +487,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     }
     return voiceTokenPromiseRef.current;
   }
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || !window.speechSynthesis) return;
-    const synthesis = window.speechSynthesis;
-    const refreshEnglishVoice = () => {
-      const voices = synthesis.getVoices();
-      browserEnglishVoiceRef.current = voices.find((voice) => voice.localService && /^en[-_]/i.test(voice.lang))
-        ?? voices.find((voice) => /^en[-_]/i.test(voice.lang))
-        ?? null;
-    };
-    // Prime the browser voice list while the test screen is open, not on the
-    // latency-sensitive Start click. Chrome can populate this list asynchronously.
-    refreshEnglishVoice();
-    synthesis.addEventListener('voiceschanged', refreshEnglishVoice);
-    return () => synthesis.removeEventListener('voiceschanged', refreshEnglishVoice);
-  }, []);
 
   useEffect(() => { transcriptRef.current?.scrollTo({ top: transcriptRef.current.scrollHeight, behavior: 'smooth' }); }, [transcript]);
   // Warm the shared Python function as soon as the voice screen is opened.
@@ -852,106 +830,34 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     }
   }
 
-  function cancelBrowserFallbackSpeech() {
-    pendingBrowserSpeechTextRef.current = [];
-    browserFallbackSpokenTextRef.current = '';
-    try {
-      if (typeof window !== 'undefined' && window.speechSynthesis) window.speechSynthesis.cancel();
-    } catch {
-      // Browser speech playback is best-effort and must never interrupt the live socket.
-    }
-  }
-
-  function speakBrowserFallbackSpeech(texts: string[]) {
-    if (textOnlyRef.current || !speechOutputUnavailableRef.current || texts.length === 0) return;
-    const text = texts.map((item) => item.trim()).filter(Boolean).join(' ');
+  function appendUnavailableGeminiText() {
+    const text = pendingGeminiSpeechTextRef.current.join('').trim();
+    pendingGeminiSpeechTextRef.current = [];
     if (!text) return;
-    // Track what has been handed to the browser so a later server fallback
-    // message cannot replay it, even when local speech playback is unavailable.
-    browserFallbackSpokenTextRef.current = (browserFallbackSpokenTextRef.current + ' ' + text).trim().slice(-16_000);
-    try {
-      if (typeof window === 'undefined' || !window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') {
-        setError('Gemini speech is temporarily unavailable, and this browser does not provide local speech playback. The conversation remains available in the transcript.');
-        return;
-      }
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = 'en-US';
-      utterance.rate = 1;
-      utterance.pitch = 1;
-      window.speechSynthesis.speak(utterance);
-      if (!browserSpeechFallbackNoticeRef.current) {
-        browserSpeechFallbackNoticeRef.current = true;
-        appendTranscript({ role: 'system', text: 'Gemini speech is temporarily unavailable. Local browser speech is being used as a temporary fallback.' });
-      }
-    } catch (cause) {
-      const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
-      console.warn('[CounselDesk voice TTS]', { event: 'browser-speech-fallback-failed', errorName });
-      setError('Gemini speech is temporarily unavailable. Please use the live transcript while the speech service recovers.');
-    }
-  }
-
-  function appendBrowserFallbackTranscript(text: string) {
-    const cleaned = text.trim();
-    if (!cleaned) return;
     setTranscript((rows) => {
       const last = rows[rows.length - 1];
       if (last?.role === 'assistant') {
         const alreadySeparated = last.text.endsWith(' ') || last.text.endsWith('\n') || last.text.endsWith('\t');
-        const startsWithPunctuation = ',.;:!?)]'.includes(cleaned[0] ?? '');
+        const startsWithPunctuation = ',.;:!?)]'.includes(text[0] ?? '');
         const separator = last.text && !alreadySeparated && !startsWithPunctuation ? ' ' : '';
-        return [...rows.slice(0, -1), { role: 'assistant', text: last.text + separator + cleaned }];
+        return [...rows.slice(0, -1), { role: 'assistant', text: last.text + separator + text }];
       }
-      return [...rows, { role: 'assistant', text: cleaned }];
+      return [...rows, { role: 'assistant', text }];
     });
   }
 
-  function consumeBrowserFallbackText(spokenText: string) {
-    if (!spokenText.trim() || pendingBrowserSpeechTextRef.current.length === 0) return;
-    const pendingText = pendingBrowserSpeechTextRef.current.join('');
+  function consumeGeminiSpeechText(spokenText: string) {
+    if (!spokenText.trim() || pendingGeminiSpeechTextRef.current.length === 0) return;
+    const pendingText = pendingGeminiSpeechTextRef.current.join('');
     const index = pendingText.indexOf(spokenText);
     if (index >= 0) {
       const remaining = pendingText.slice(index + spokenText.length);
-      pendingBrowserSpeechTextRef.current = remaining ? [remaining] : [];
+      pendingGeminiSpeechTextRef.current = remaining ? [remaining] : [];
       return;
     }
-    // Pipecat may normalize whitespace or combine two LLM sentences before
-    // emitting a TTS text event. Only consume a full normalized match; never
-    // guess at an unspoken suffix.
     const normalizedPending = pendingText.split(/\s+/).filter(Boolean).join(' ');
     const normalizedSpoken = spokenText.split(/\s+/).filter(Boolean).join(' ');
-    if (normalizedPending === normalizedSpoken) {
-      pendingBrowserSpeechTextRef.current = [];
-    }
-  }
-
-  function flushBrowserFallbackSpeech() {
-    if (!speechOutputUnavailableRef.current || pendingBrowserSpeechTextRef.current.length === 0) return;
-    const pendingText = pendingBrowserSpeechTextRef.current.splice(0);
-    const combined = pendingText.join('').trim();
-    if (!combined) return;
-    appendBrowserFallbackTranscript(combined);
-    speakBrowserFallbackSpeech([combined]);
-  }
-
-  function handleServerTtsFallback(rawText: string) {
-    const text = rawText.trim().slice(0, 8_000);
-    if (!text || textOnlyRef.current) return;
-    speechOutputUnavailableRef.current = true;
-    const normalize = (value: string) => value.toLowerCase().split(/\s+/).filter(Boolean).join(' ');
-    const normalizedText = normalize(text);
-    const pendingText = pendingBrowserSpeechTextRef.current.join('').trim();
-    if (pendingText) {
-      // LLM-generated responses are already buffered client-side. Flush that
-      // full turn once; the server copy mainly covers direct TTSSpeakFrame
-      // messages such as the opening greeting, which never enters onBotLlmText.
-      flushBrowserFallbackSpeech();
-      const spoken = normalize(browserFallbackSpokenTextRef.current);
-      if (spoken.includes(normalizedText)) return;
-    }
-    const spoken = normalize(browserFallbackSpokenTextRef.current);
-    if (spoken.includes(normalizedText)) return;
-    appendBrowserFallbackTranscript(text);
-    speakBrowserFallbackSpeech([text]);
+    if (normalizedPending === normalizedSpoken) pendingGeminiSpeechTextRef.current = [];
   }
 
   function clearTurnResponseTimer() {
@@ -983,29 +889,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     const repeatInterruptedAssistantSpeech = resumeSession
       && interruptedAssistantSpeechRef.current
       && !selectedTextOnly;
-    const browserGreetingText = !resumeSession && !selectedTextOnly
-      ? buildBrowserOpeningGreeting(
-        tenant.receptionist_config?.firm_name || tenant.name,
-        tenant.receptionist_config?.greeting,
-      )
-      : null;
-    const browserGreetingEnabled = Boolean(
-      browserGreetingText
-      && typeof window !== 'undefined'
-      && window.speechSynthesis
-      && typeof SpeechSynthesisUtterance !== 'undefined',
-    );
-    let browserGreetingFallbackRequested = false;
-    let browserGreetingFallbackSent = false;
-    let clientMessageReady = false;
-    let sendBrowserGreetingFallback: (() => void) | null = null;
-    const requestBrowserGreetingFallback = () => {
-      if (!browserGreetingEnabled || browserGreetingFallbackRequested) return;
-      browserGreetingFallbackRequested = true;
-      setTranscript((rows) => rows.filter((item, index) => !(index === 0 && item.role === 'assistant' && item.text === browserGreetingText)));
-      conversationRef.current = conversationRef.current.filter((item, index) => !(index === 0 && item.role === 'assistant' && item.text === browserGreetingText));
-      sendBrowserGreetingFallback?.();
-    };
     clearTurnResponseTimer();
     if (recoveryTimerRef.current !== null) window.clearTimeout(recoveryTimerRef.current);
     recoveryTimerRef.current = null;
@@ -1018,10 +901,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     speechFailoverNoticeRef.current = false;
     approvalInFlightRef.current = false;
     speechOutputUnavailableRef.current = false;
-    pendingBrowserSpeechTextRef.current = [];
-    browserSpeechFallbackNoticeRef.current = false;
-    browserFallbackSpokenTextRef.current = '';
-    cancelBrowserFallbackSpeech();
     serverReadyRef.current = false;
     transportConnectedRef.current = false;
     setSttStatus(null);
@@ -1054,51 +933,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       return;
     }
     startingRef.current = true;
-    if (browserGreetingEnabled && browserGreetingText) {
-      const browserGreetingRequestedAt = performance.now();
-      const greetingRow: Transcript = { role: 'assistant', text: browserGreetingText };
-      setTranscript([greetingRow]);
-      conversationRef.current = [greetingRow];
-      const utterance = new SpeechSynthesisUtterance(browserGreetingText);
-      utterance.lang = 'en-US';
-      utterance.rate = 0.98;
-      utterance.pitch = 1;
-      const availableBrowserVoices = window.speechSynthesis.getVoices();
-      const englishBrowserVoice = browserEnglishVoiceRef.current
-        ?? availableBrowserVoices.find((voice) => voice.localService && /^en[-_]/i.test(voice.lang))
-        ?? availableBrowserVoices.find((voice) => /^en[-_]/i.test(voice.lang));
-      if (englishBrowserVoice) utterance.voice = englishBrowserVoice;
-      utterance.onstart = () => console.info('[CounselDesk voice startup]', {
-        stage: 'browser-opening-greeting-started',
-        elapsedMs: Math.round(performance.now() - browserGreetingRequestedAt),
-        at: new Date().toISOString(),
-      });
-      utterance.onend = () => console.info('[CounselDesk voice startup]', {
-        stage: 'browser-opening-greeting-finished',
-        at: new Date().toISOString(),
-      });
-      utterance.onerror = (event) => {
-        if (event.error === 'canceled' || event.error === 'interrupted') {
-          console.info('[CounselDesk voice startup]', {
-            stage: 'browser-opening-greeting-interrupted',
-            at: new Date().toISOString(),
-          });
-          return;
-        }
-        console.warn('[CounselDesk voice startup]', {
-          stage: 'browser-opening-greeting-failed',
-          error: event.error,
-          at: new Date().toISOString(),
-        });
-        requestBrowserGreetingFallback();
-      };
-      try {
-        window.speechSynthesis.cancel();
-        window.speechSynthesis.speak(utterance);
-      } catch {
-        requestBrowserGreetingFallback();
-      }
-    }
     const runController = new AbortController();
     let microphoneRecoveryAttempts = 0;
     let microphoneRecoveryTimer: number | null = null;
@@ -1110,7 +944,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     let websocketConnectAttempted = false;
     runAbortRef.current = runController;
     try {
-      const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id, resumeSession, selectedTextOnly, browserGreetingEnabled);
+      const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id, resumeSession, selectedTextOnly);
       const startupStartedAt = performance.now();
       let clientForStartupMetrics: PipecatClient | null = null;
       const startupMetricQueue = createTransportReadyMessageQueue((metric: { stage: string; elapsedMs: number }) => {
@@ -1458,7 +1292,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (!failure.fatal && failure.kind === 'speech') {
               if (failure.speechDirection === 'output') {
                 speechOutputUnavailableRef.current = true;
-                flushBrowserFallbackSpeech();
+                appendUnavailableGeminiText();
               } else if (failure.speechDirection === 'input') {
                 setSttStatus({ provider: 'gemini', state: 'error', errorCode: failure.code });
               }
@@ -1636,7 +1470,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
             assistantOutputSeenRef.current.clear();
             outputSegmentRef.current = null;
-            cancelBrowserFallbackSpeech();
             console.debug('[CounselDesk voice transcript]', {
               event: 'assistant-response-started',
               sessionId: voiceSessionIdRef.current ?? 'unavailable',
@@ -1652,10 +1485,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               logStartup('first-assistant-llm-text');
             }
             if (!selectedTextOnly) {
-              // Keep the original model text as a recovery buffer. If Gemini
-              // TTS fails before or during audio output, only the unspoken tail
-              // is handed to the browser's local speech engine.
-              pendingBrowserSpeechTextRef.current.push(data.text);
+              // Keep the unspoken model text briefly so a Gemini speech-output
+              // failure can preserve it in the transcript without local TTS.
+              pendingGeminiSpeechTextRef.current.push(data.text);
               return;
             }
             const text = data.text;
@@ -1688,10 +1520,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             });
           },
           onBotLlmStopped: () => {
-            if (!selectedTextOnly) {
-              flushBrowserFallbackSpeech();
-              return;
-            }
+            if (!selectedTextOnly) return;
             if (llmRetryInProgressRef.current) {
               setTranscript((rows) => {
                 const last = rows[rows.length - 1];
@@ -1747,7 +1576,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (selectedTextOnly) return;
             llmRetryInProgressRef.current = false;
             if (!data.text?.trim()) return;
-            consumeBrowserFallbackText(data.text);
+            consumeGeminiSpeechText(data.text);
             if (speechOutputUnavailableRef.current) return;
             const segmentId = data.segment_id ?? null;
             const outputType = data.output_type ?? 'unknown';
@@ -1789,7 +1618,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onUserStartedSpeaking: () => {
             lastVoiceActivityRef.current = Date.now();
-            cancelBrowserFallbackSpeech();
             // A caller can change their mind during the goodbye. Cancel any pending close.
             if (intentionalEnd) {
               intentionalEnd = false;
@@ -1812,15 +1640,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           onBotStartedSpeaking: () => {
             lastVoiceActivityRef.current = Date.now();
             clearTurnResponseTimer();
-            // Real provider audio has resumed; discard buffered text and stop
-            // local fallback playback before it can overlap Gemini.
+            // Gemini audio has resumed; clear its provider error and any
+            // unspoken text retained from the preceding failed Gemini turn.
             speechOutputUnavailableRef.current = false;
-            pendingBrowserSpeechTextRef.current = [];
-            try {
-              if (window.speechSynthesis?.speaking) window.speechSynthesis.cancel();
-            } catch {
-              // Ignore local speech teardown failures.
-            }
+            pendingGeminiSpeechTextRef.current = [];
             setError('');
             if (!firstAssistantSpeechLogged) {
               firstAssistantSpeechLogged = true;
@@ -1967,10 +1790,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 setError("The voice runtime rejected the typed message (" + code + ").");
               }
             }
-            if (message.type === 'repair.tts.fallback') {
-              const fallbackText = typeof message.text === 'string' ? message.text : '';
-              handleServerTtsFallback(fallbackText);
-            }
             if (message.type === 'repair.runtime.diagnostic') {
               const code = typeof message.code === 'string' && /^[a-z0-9_]{1,64}$/i.test(message.code) ? message.code : 'voice_runtime_error';
               const stage = typeof message.stage === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(message.stage) ? message.stage : 'unknown_stage';
@@ -2008,7 +1827,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               if (speechInputUnavailable || speechOutputUnavailable) {
                 if (speechOutputUnavailable) {
                   speechOutputUnavailableRef.current = true;
-                  flushBrowserFallbackSpeech();
+                  appendUnavailableGeminiText();
                 }
                 // STT/TTS provider failure is not a browser-transport failure.
                 // Keep the websocket alive and show one stable status message.
@@ -2369,15 +2188,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       clientForStartupMetrics = client;
       clientRef.current = client;
       setAudioClient(client);
-      sendBrowserGreetingFallback = () => {
-        if (!browserGreetingFallbackRequested || browserGreetingFallbackSent || !clientMessageReady || clientRef.current !== client) return;
-        browserGreetingFallbackSent = true;
-        try {
-          client.sendClientMessage('repair.opening.greeting.playback_failed', {});
-        } catch {
-          // A closed transport is already handled by the regular reconnect path.
-        }
-      };
       voicePhaseRef.current = 'connecting';
       setStatus('connecting');
       llmRetryInProgressRef.current = false;
@@ -2564,8 +2374,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       if (!selectedTextOnly) rolloverTimerRef.current = window.setTimeout(maybeRollover, VOICE_CONNECTION_ROLLOVER_MS);
       lastHeartbeatAckRef.current = Date.now();
       await client.connect({ wsUrl: websocketUrl, token: tokenData.token });
-      clientMessageReady = true;
-      sendBrowserGreetingFallback?.();
       if (!runController.signal.aborted && clientRef.current === client && !sessionFailed) {
         // Pipecat only permits sendClientMessage after connect() has resolved.
         startupMetricQueue.markReady();
@@ -2700,7 +2508,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     setPending(null);
     pendingRef.current = null;
     approvalInFlightRef.current = false;
-    cancelBrowserFallbackSpeech();
   }
 
   function decide(approved: boolean) {
