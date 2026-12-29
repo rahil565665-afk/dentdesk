@@ -25,6 +25,7 @@ import {
   getMicrophoneRecoveryDelayMs,
   chooseMicrophoneDeviceId,
   getVoiceTokenRefreshDelayMs,
+  shouldRetryVoiceTokenRefresh,
   VOICE_TOKEN_REFRESH_BEFORE_EXPIRY_MS,
   VOICE_TOKEN_REFRESH_RETRY_MS,
   MICROPHONE_RECOVERY_DELAYS_MS,
@@ -77,6 +78,14 @@ test('voice token refresh is scheduled thirty seconds before expiry with a minim
   assert.equal(getVoiceTokenRefreshDelayMs(now + 180_000, now), 150_000);
   assert.equal(getVoiceTokenRefreshDelayMs(now + 20_000, now), 5_000);
   assert.equal(getVoiceTokenRefreshDelayMs(Number.NaN, now), VOICE_TOKEN_REFRESH_RETRY_MS);
+});
+
+test('voice-token refresh stops on expired or forbidden dashboard sessions', () => {
+  assert.equal(shouldRetryVoiceTokenRefresh(401), false);
+  assert.equal(shouldRetryVoiceTokenRefresh(403), false);
+  assert.equal(shouldRetryVoiceTokenRefresh(408), true);
+  assert.equal(shouldRetryVoiceTokenRefresh(429), true);
+  assert.equal(shouldRetryVoiceTokenRefresh(503), true);
 });
 
 test('microphone re-acquisition retries the current device, then cycles through alternatives', () => {
