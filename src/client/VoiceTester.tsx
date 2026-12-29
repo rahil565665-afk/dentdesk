@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { PipecatClient, RTVIEvent } from '@pipecat-ai/client-js';
-import { ProtobufFrameSerializer, WebSocketTransport } from '@pipecat-ai/websocket-transport';
+import { ProtobufFrameSerializer, WebSocketTransport, WavMediaManager } from '@pipecat-ai/websocket-transport';
 import { createTextOnlyMediaManager } from './text-only-media-manager.js';
 import { api } from './api.js';
 import { parseTextTestScript } from './voice-debug.js';
@@ -28,7 +28,6 @@ import {
   shouldRetryVoiceTokenRefresh,
 } from './voice-session.js';
 import { getAudioPlaybackFailure } from './voice-audio.js';
-import { GeminiLiveWebRTCClient, type GeminiLiveEvent } from './gemini-live-webrtc.js';
 import { VoiceAudioPrebuffer } from './voice-audio-prebuffer.js';
 import { shouldRenderAssistantOutput } from './voice-transcript.js';
 
@@ -55,15 +54,12 @@ const transcriptCache = new Map<string, Transcript[]>();
 
 const TURN_RESPONSE_TIMEOUT_MS = VOICE_RESPONSE_WARNING_MS;
 const VOICE_CONNECTION_ROLLOVER_MS = 240_000;
-const INTERNAL_WEBRTC_START_SIGNAL = '__COUNSELDESK_START_CALL__';
 
 function BotAudioOutput({
   client,
-  audioElementRef,
   onPlaybackBlocked,
 }: {
   client: PipecatClient | null;
-  audioElementRef?: { current: HTMLAudioElement | null };
   onPlaybackBlocked: (cause: unknown) => void;
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -229,13 +225,10 @@ function BotAudioOutput({
     };
   }, [client]);
 
-  return <audio ref={(element) => {
-    audioRef.current = element;
-    if (audioElementRef) audioElementRef.current = element;
-  }} autoPlay playsInline aria-hidden="true" />;
+  return <audio ref={audioRef} autoPlay playsInline aria-hidden="true" />;
 }
 
-function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false, textOnly = false, toolBridge = false): string {
+function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false, textOnly = false): string {
   const url = new URL(agentUrl, window.location.origin);
   if (url.origin !== window.location.origin || url.pathname !== '/api/voice') {
     throw new Error('The voice runtime must use this application’s Vercel deployment.');
@@ -246,10 +239,9 @@ function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false, te
   if (url.searchParams.get('tenant_id') !== tenantId) url.searchParams.set('tenant_id', tenantId);
   if (resume) url.searchParams.set('resume', '1');
   else url.searchParams.delete('resume');
-  if (textOnly || toolBridge) url.searchParams.set('text_only', '1');
+  if (textOnly) url.searchParams.set('text_only', '1');
   else url.searchParams.delete('text_only');
-  if (toolBridge) url.searchParams.set('tool_bridge', '1');
-  else url.searchParams.delete('tool_bridge');
+  url.searchParams.delete('tool_bridge');
   return url.toString();
 }
 export function VoiceTester({ tenant }: { tenant: Company }) {
@@ -278,10 +270,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const [elapsed, setElapsed] = useState(0);
   const [audioClient, setAudioClient] = useState<PipecatClient | null>(null);
   const clientRef = useRef<PipecatClient | null>(null);
-  const googleLiveClientRef = useRef<GeminiLiveWebRTCClient | null>(null);
   const voicePrebufferRef = useRef<VoiceAudioPrebuffer | null>(null);
-  const googleAudioElementRef = useRef<HTMLAudioElement | null>(null);
-  const googleTranscriptBuffersRef = useRef<Map<string, { role: 'assistant' | 'user'; text: string }>>(new Map());
   const heartbeatRef = useRef<number | null>(null);
   const recoveryTimerRef = useRef<number | null>(null);
   const rolloverTimerRef = useRef<number | null>(null);
@@ -598,12 +587,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
     const client = clientRef.current;
     clientRef.current = null;
-    const live = googleLiveClientRef.current;
-    googleLiveClientRef.current = null;
-    if (live) {
-      void live.complete();
-      window.setTimeout(() => { void live.close(); }, 700);
-    }
     const prebuffer = voicePrebufferRef.current;
     voicePrebufferRef.current = null;
     if (prebuffer) void prebuffer.stop();
@@ -976,7 +959,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     let websocketConnectAttempted = false;
     runAbortRef.current = runController;
     try {
-      const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id, resumeSession, selectedTextOnly, !selectedTextOnly);
+      const websocketUrl = makeWebSocketUrl(tenant.agentUrl.trim(), tenant.id, resumeSession, selectedTextOnly);
       const startupStartedAt = performance.now();
       let clientForStartupMetrics: PipecatClient | null = null;
       const startupMetricQueue = createTransportReadyMessageQueue((metric: { stage: string; elapsedMs: number }) => {
@@ -1009,317 +992,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           at: new Date().toISOString(),
         });
       };
-      const flushPendingGoogleToolResults = () => {
-        const live = googleLiveClientRef.current;
-        if (!live) return;
-        for (const [callId, item] of pendingGoogleToolResultsRef.current.entries()) {
-          try {
-            live.send({
-              event_type: 'function_result',
-              call_id: item.callId,
-              name: item.name,
-              is_error: item.isError,
-              result: item.result,
-            });
-            pendingGoogleToolResultsRef.current.delete(callId);
-            pendingFunctionCallIdsRef.current.delete(callId);
-          } catch {
-            // Keep the tool result queued while the WebRTC data channel reconnects.
-            break;
-          }
-        }
-      };
-
-      const sendGoogleToolResult = (
-        callId: string,
-        name: string,
-        isError: boolean,
-        result: unknown,
-      ) => {
-        pendingGoogleToolResultsRef.current.set(callId, { callId, name, isError, result });
-        flushPendingGoogleToolResults();
-      };
-
-      const appendGoogleTranscript = (role: 'assistant' | 'user', text: string, id: string) => {
-        if (role === 'user') {
-          handleUserTranscript({ text, final: false }, clientRef.current);
-          return;
-        }
-        const currentRows = conversationRef.current;
-        const index = currentRows.findIndex((row) => row.id === id);
-        const nextRows = index < 0
-          ? [...currentRows, { role, text, id }]
-          : currentRows.map((row, rowIndex) => rowIndex === index ? { ...row, text } : row);
-        conversationRef.current = nextRows;
-        setTranscript(nextRows);
-      };
-
-      const handleGoogleLiveEvent = (event: GeminiLiveEvent) => {
-        const eventType = typeof event.event_type === 'string' ? event.event_type : '';
-        if (!eventType) return;
-        lastVoiceActivityRef.current = Date.now();
-
-        if (eventType === 'function_call') {
-          const callId = typeof event.call_id === 'string' ? event.call_id : '';
-          const name = typeof event.name === 'string' ? event.name : '';
-          const rawArguments = event.arguments ?? event.args;
-          let args: Record<string, unknown> | null = null;
-          if (rawArguments && typeof rawArguments === 'object' && !Array.isArray(rawArguments)) {
-            args = rawArguments as Record<string, unknown>;
-          } else if (typeof rawArguments === 'string') {
-            try {
-              const parsed = JSON.parse(rawArguments) as unknown;
-              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                args = parsed as Record<string, unknown>;
-              }
-            } catch {
-              args = null;
-            }
-          }
-          if (!callId || !name || !args || !clientRef.current || !transportConnectedRef.current) {
-            if (callId && name) {
-              sendGoogleToolResult(callId, name, true, { error: 'The authenticated receptionist tool bridge is not ready.' });
-            }
-            return;
-          }
-          if (pendingFunctionCallIdsRef.current.has(callId)) return;
-          if (pendingFunctionCallIdsRef.current.size >= 24) {
-            sendGoogleToolResult(callId, name, true, { error: 'Too many receptionist actions are already in progress.' });
-            return;
-          }
-          pendingFunctionCallIdsRef.current.add(callId);
-          try {
-            clientRef.current.sendClientMessage('repair.webrtc.tool.call', {
-              toolCallId: callId,
-              toolName: name,
-              arguments: args,
-            });
-            console.info('[CounselDesk WebRTC tools]', {
-              event: 'tool-call-forwarded',
-              toolName: name,
-              pendingCount: pendingFunctionCallIdsRef.current.size,
-              at: new Date().toISOString(),
-            });
-          } catch {
-            pendingFunctionCallIdsRef.current.delete(callId);
-            sendGoogleToolResult(callId, name, true, { error: 'The tool request could not be sent to the authenticated receptionist runtime.' });
-          }
-          return;
-        }
-
-        if (
-          eventType === 'output.transcript.start'
-          || eventType === 'output.transcript.delta'
-          || eventType === 'output.transcript.stop'
-        ) {
-          const transcriptId = typeof event.transcript_id === 'string' && event.transcript_id
-            ? event.transcript_id
-            : `model-${Date.now()}`;
-          const rawDelta = typeof event.text === 'string'
-            ? event.text
-            : event.delta && typeof event.delta === 'object' && typeof (event.delta as { text?: unknown }).text === 'string'
-              ? (event.delta as { text: string }).text
-              : '';
-          const previous = googleTranscriptBuffersRef.current.get(transcriptId);
-          const source = event.source === 'user' ? 'user' : 'assistant';
-          let nextText = previous?.text ?? '';
-          if (eventType === 'output.transcript.start') {
-            nextText = rawDelta || nextText;
-          } else if (rawDelta) {
-            const needsSpace = nextText && !/\s$/.test(nextText) && !/^\s/.test(rawDelta) && !/^[,.;:!?'"\])]/.test(rawDelta);
-            nextText += (needsSpace ? ' ' : '') + rawDelta;
-          }
-          googleTranscriptBuffersRef.current.set(transcriptId, { role: source, text: nextText });
-
-          if (source === 'user') {
-            // The first model input is an internal text signal to trigger the
-            // firm's opening greeting. If Gemini combines it with speech, strip
-            // only the marker prefix so genuine caller words are preserved.
-            const visibleText = nextText.startsWith(INTERNAL_WEBRTC_START_SIGNAL)
-              ? nextText.slice(INTERNAL_WEBRTC_START_SIGNAL.length).trimStart()
-              : nextText;
-            if (visibleText) {
-              const final = eventType === 'output.transcript.stop';
-              handleUserTranscript({ text: visibleText, final }, clientRef.current);
-              if (final && transportConnectedRef.current && clientRef.current) {
-                try {
-                  clientRef.current.sendClientMessage('repair.webrtc.transcript', {
-                    transcriptId,
-                    role: 'user',
-                    text: visibleText,
-                    final: true,
-                  });
-                } catch {
-                  console.warn('[CounselDesk WebRTC transcript]', { event: 'caller-transcript-bridge-send-failed' });
-                }
-              }
-            }
-            if (eventType === 'output.transcript.stop') googleTranscriptBuffersRef.current.delete(transcriptId);
-          } else {
-            if (eventType !== 'output.transcript.stop') {
-              botSpeakingRef.current = true;
-              if (!callerInterruptingRef.current) {
-                voicePhaseRef.current = 'speaking';
-                setStatus('speaking');
-              }
-              if (nextText) {
-                appendGoogleTranscript('assistant', nextText, transcriptId);
-                if (!firstAssistantTextLogged) {
-                  firstAssistantTextLogged = true;
-                  logStartup('first-assistant-transcript');
-                  recordStartupMetric('first_assistant_speech');
-                }
-              }
-            } else {
-              if (nextText) {
-                appendGoogleTranscript('assistant', nextText, transcriptId);
-                if (transportConnectedRef.current && clientRef.current) {
-                  try {
-                    clientRef.current.sendClientMessage('repair.webrtc.transcript', {
-                      transcriptId,
-                      role: 'assistant',
-                      text: nextText,
-                      final: true,
-                    });
-                  } catch {
-                    console.warn('[CounselDesk WebRTC transcript]', { event: 'assistant-transcript-bridge-send-failed' });
-                  }
-                }
-              }
-              googleTranscriptBuffersRef.current.delete(transcriptId);
-              botSpeakingRef.current = false;
-              callerInterruptingRef.current = false;
-              if (intentionalEnd) {
-                if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
-                endCallTimerRef.current = window.setTimeout(() => {
-                  endCallTimerRef.current = null;
-                  googleLiveClientRef.current?.complete();
-                  stop();
-                }, 900);
-              } else if (serverReadyRef.current && pendingFunctionCallIdsRef.current.size === 0) {
-                voicePhaseRef.current = 'listening';
-                setStatus('listening');
-              }
-            }
-          }
-          return;
-        }
-
-        if (eventType === 'output.interrupted') {
-          botSpeakingRef.current = false;
-          callerInterruptingRef.current = true;
-          interruptedAssistantSpeechRef.current = true;
-          intentionalEnd = false;
-          if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
-          endCallTimerRef.current = null;
-          voicePhaseRef.current = 'processing';
-          setStatus('processing');
-          return;
-        }
-
-        if (eventType === 'interaction.status_update' && typeof event.status === 'string') {
-          console.info('[CounselDesk Gemini Live]', { event: 'interaction-status', status: event.status });
-          return;
-        }
-        if (eventType === 'interaction.completed') {
-          if (!intentionalEnd) {
-            setError('The Gemini voice interaction ended unexpectedly. Your transcript is still visible; start a new call to continue.');
-          }
-          window.setTimeout(() => stop(), 0);
-        }
-        if (eventType === 'error') {
-          const errorInfo = event.error && typeof event.error === 'object'
-            ? event.error as { message?: unknown; code?: unknown }
-            : null;
-          const message = typeof errorInfo?.message === 'string'
-            ? errorInfo.message
-            : 'Gemini reported a voice-session error.';
-          setError(message.slice(0, 300));
-          recordClientDiagnostic('gemini_webrtc_error', 'error', { provider: 'gemini' });
-        }
-      };
-
-      const connectGoogleLiveSession = async (interaction: {
-        interactionId?: unknown;
-        authToken?: unknown;
-        model?: unknown;
-        resumed?: unknown;
-      }) => {
-        if (googleConnectStarted || selectedTextOnly || runController.signal.aborted) return;
-        const interactionId = typeof interaction.interactionId === 'string' ? interaction.interactionId : '';
-        const authToken = typeof interaction.authToken === 'string' ? interaction.authToken : '';
-        if (!interactionId || !authToken) throw new Error('The Vercel runtime returned incomplete Gemini WebRTC session credentials.');
-        if (!prebufferStartPromise) throw new Error('The microphone prebuffer was not started with the Start button.');
-        googleConnectStarted = true;
-        const mediaStream = await prebufferStartPromise;
-        if (runController.signal.aborted || clientRef.current === null) return;
-        const audioElement = googleAudioElementRef.current;
-        if (!audioElement) throw new Error('The browser audio output is not ready. Restart the voice test.');
-
-        const liveClient = new GeminiLiveWebRTCClient({
-          interactionId,
-          authToken,
-          mediaStream,
-          audioElement,
-          onEvent: handleGoogleLiveEvent,
-          onState: (state) => {
-            console.info('[CounselDesk Gemini WebRTC]', { event: 'connection-state', state, at: new Date().toISOString() });
-            if (state === 'connected') {
-              microphoneReadyRef.current = true;
-              microphoneStartRequestedRef.current = true;
-              microphoneRecoveryAttempts = 0;
-              ingressMicRestartAttempts = 0;
-              setMicrophoneIssue('');
-              logStartup('webrtc-connected');
-              recordStartupMetric('webrtc_connected');
-              flushPendingGoogleToolResults();
-              if (serverReadyRef.current && !botSpeakingRef.current) {
-                voicePhaseRef.current = 'listening';
-                setStatus('listening');
-              }
-            } else if (state === 'connecting' || state === 'reconnecting') {
-              voicePhaseRef.current = 'connecting';
-              setStatus('connecting');
-            } else if (state === 'disconnected' && !intentionalEnd && !runController.signal.aborted) {
-              microphoneReadyRef.current = false;
-              setMicrophoneIssue('The Gemini WebRTC media connection ended. The conversation control channel is still open.');
-            }
-          },
-          onError: (cause) => {
-            const message = cause.message || 'Gemini WebRTC media connection failed.';
-            console.warn('[CounselDesk Gemini WebRTC]', { event: 'connection-error', message: message.slice(0, 240) });
-            setError(message.slice(0, 300));
-            recordClientDiagnostic('gemini_webrtc_error', 'error', { provider: 'gemini' });
-          },
-        });
-        googleLiveClientRef.current = liveClient;
-        await liveClient.connect();
-        if (runController.signal.aborted || clientRef.current === null) {
-          await liveClient.close();
-          return;
-        }
-
-        // This internal text turn makes Gemini speak the firm's configured
-        // opening greeting. It is hidden from the caller transcript; any caller
-        // audio captured during setup is replayed immediately afterwards.
-        if (interaction.resumed !== true) {
-          liveClient.sendText(INTERNAL_WEBRTC_START_SIGNAL);
-        }
-        try {
-          voicePrebufferRef.current?.startStreaming();
-        } catch (cause) {
-          setError(cause instanceof Error ? cause.message : 'The microphone buffer could not start streaming.');
-        }
-        microphoneReadyRef.current = true;
-        microphoneStartRequestedRef.current = true;
-        flushPendingGoogleToolResults();
-        console.info('[CounselDesk Gemini WebRTC]', {
-          event: 'connected',
-          model: typeof interaction.model === 'string' ? interaction.model : 'gemini-live-1',
-          at: new Date().toISOString(),
-        });
-      };
-
       let firstAssistantOutputLogged = false;
       let firstAssistantTextLogged = false;
       let firstAssistantSpeechLogged = false;
@@ -1334,11 +1006,14 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       let browserAudioReady = false;
       let voiceTransportConnected = false;
       let prebufferStartPromise: Promise<MediaStream> | null = null;
-      let googleConnectStarted = false;
-      const browserMediaManager = createTextOnlyMediaManager();
+      let startupPrebufferFlushed = selectedTextOnly;
+      const browserMediaManager = selectedTextOnly
+        ? createTextOnlyMediaManager()
+        : new WavMediaManager(512, 16_000);
 
-      // Capture the caller from the original Start gesture, before fetching the
-      // voice token or waiting for the Vercel control socket / Google SDP offer.
+      // Capture the caller as soon as Start is clicked. The short speech-focused
+      // PCM buffer is sent through the authenticated Vercel socket after connect,
+      // then the regular Pipecat microphone stream takes over.
       if (!selectedTextOnly) {
         const prebuffer = new VoiceAudioPrebuffer({
           maxBufferSeconds: 8,
@@ -1352,13 +1027,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         });
         voicePrebufferRef.current = prebuffer;
         prebufferStartPromise = prebuffer.start(runController.signal);
-        void prebufferStartPromise.then((stream) => {
+        void prebufferStartPromise.then(() => {
           if (voicePrebufferRef.current !== prebuffer || runController.signal.aborted) return;
-          console.info('[CounselDesk voice startup]', {
-            stage: 'microphone-prebuffer-ready',
-            audioTracks: stream.getAudioTracks().length,
-            at: new Date().toISOString(),
-          });
           recordStartupMetric('microphone_prebuffer_ready');
         }).catch((cause: unknown) => {
           if (runController.signal.aborted) return;
@@ -1397,15 +1067,14 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             // The socket is open, but Pipecat may still be completing its ready handshake.
             // Keep diagnostics queued until await client.connect() has resolved.
             recordStartupMetric('websocket_connected');
-            // This Vercel WebSocket is a control/tool bridge only. Voice-mode
-            // microphone and speaker media are handled by Google's WebRTC leg.
-            voicePhaseRef.current = 'connecting';
-            setStatus('connecting');
             if (selectedTextOnly) {
+              voicePhaseRef.current = 'connecting';
+              setStatus('connecting');
               console.info('[CounselDesk voice devices]', { event: 'microphone-not-requested-text-mode', at: new Date().toISOString() });
-            } else {
-              console.info('[CounselDesk voice transport]', { event: 'control-socket-connected', at: new Date().toISOString() });
+              return;
             }
+            setStatus('connecting');
+            startMicrophoneCapture();
           },
           onDisconnected: () => {
             // Ignore a late disconnect callback from a prior call after a new call has started.
@@ -1435,15 +1104,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
             resumeAckTimerRef.current = null;
             clientRef.current = null;
-            const detachedGoogleClient = googleLiveClientRef.current;
-            googleLiveClientRef.current = null;
-            if (detachedGoogleClient) void detachedGoogleClient.close();
             const stoppedPrebuffer = voicePrebufferRef.current;
             voicePrebufferRef.current = null;
             if (stoppedPrebuffer) void stoppedPrebuffer.stop();
-            pendingGoogleToolResultsRef.current.clear();
-            googleTranscriptBuffersRef.current.clear();
-            googleConnectStarted = false;
             microphoneReadyRef.current = false;
             serverReadyRef.current = false;
             setAudioClient(null);
@@ -2121,51 +1784,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               rejected_range_count?: unknown;
               rejected_working_hours_count?: unknown;
               enabled_working_days?: unknown;
-              interactionId?: unknown;
-              authToken?: unknown;
-              model?: unknown;
-              isError?: unknown;
-              result?: unknown;
             };
-
-            if (message.type === 'repair.webrtc.session.ready') {
-              void connectGoogleLiveSession(message).catch((cause: unknown) => {
-                if (runController.signal.aborted || clientRef.current !== client) return;
-                sessionFailed = true;
-                const errorMessage = cause instanceof Error
-                  ? cause.message
-                  : 'The Gemini WebRTC session could not be started.';
-                setError(errorMessage);
-                recordClientDiagnostic('gemini_webrtc_start_failed', 'error', { fatal: true, provider: 'gemini' });
-                voicePhaseRef.current = 'error';
-                setStatus('error');
-                void googleLiveClientRef.current?.close();
-                googleLiveClientRef.current = null;
-                void voicePrebufferRef.current?.stop();
-                voicePrebufferRef.current = null;
-                void client.disconnect().catch(() => {});
-              });
-            }
-            if (message.type === 'repair.webrtc.session.failed') {
-              sessionFailed = true;
-              setError(typeof message.message === 'string'
-                ? message.message
-                : 'The Gemini WebRTC session could not be restored. Start a new voice test.');
-              voicePhaseRef.current = 'error';
-              setStatus('error');
-              void googleLiveClientRef.current?.close();
-              googleLiveClientRef.current = null;
-              void voicePrebufferRef.current?.stop();
-              voicePrebufferRef.current = null;
-              void client.disconnect().catch(() => {});
-            }
-            if (message.type === 'repair.webrtc.tool.result') {
-              const callId = typeof message.toolCallId === 'string' ? message.toolCallId : '';
-              const toolName = typeof message.toolName === 'string' ? message.toolName : '';
-              if (callId && toolName) {
-                sendGoogleToolResult(callId, toolName, message.isError === true, message.result ?? {});
-              }
-            }
 
             if (message.type === 'repair.llm.recovery') {
               const recoveryMessage = typeof message.message === 'string' ? message.message : '';
@@ -2599,15 +2218,13 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (message.type === 'repair.call.end') {
               intentionalEnd = true;
               if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
-              // The Gemini model has already produced its goodbye before calling
-              // finish_call. Give the remote audio a short drain window, then end
-              // the interaction and its Vercel control session.
+              // onBotStoppedSpeaking normally closes after goodbye audio. This
+              // long fallback is only for a missing audio-stop callback.
               endCallTimerRef.current = window.setTimeout(() => {
                 if (!intentionalEnd) return;
                 endCallTimerRef.current = null;
-                void googleLiveClientRef.current?.complete();
-                window.setTimeout(stop, 700);
-              }, 1_800);
+                stop();
+              }, 30_000);
             }
             if (message.type === 'repair.escalation.requested') {
               setStatus('transfer_requested');
@@ -2745,10 +2362,20 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         }, delayMs);
       };
 
-      if (selectedTextOnly) {
-        logStartup('text-only-media-initialization-skipped');
+      if (!selectedTextOnly) {
+        // Unlock the Pipecat audio player immediately from the Start gesture.
+        // Microphone streaming starts as soon as both player and transport are ready.
+        const playerWarmup = client.initDevices();
+        void playerWarmup.then(() => {
+          browserAudioReady = true;
+          logStartup('browser-audio-player-ready');
+          startMicrophoneCapture();
+        }).catch((cause: unknown) => {
+          const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
+          console.error('[CounselDesk voice startup]', { stage: 'browser-audio-player-failed', errorName });
+        });
       } else {
-        logStartup('google-webrtc-media-capture-started');
+        logStartup('text-only-media-initialization-skipped');
       }
 
       // Authorization is prefetched while this screen is open. Never block the
@@ -2913,18 +2540,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     reconnectRequestedRef.current = false;
     const client = clientRef.current;
     clientRef.current = null;
-    const live = googleLiveClientRef.current;
-    googleLiveClientRef.current = null;
-    if (live) {
-      void live.complete();
-      window.setTimeout(() => { void live.close(); }, 700);
-    }
     const prebuffer = voicePrebufferRef.current;
     voicePrebufferRef.current = null;
     if (prebuffer) void prebuffer.stop();
     pendingFunctionCallIdsRef.current.clear();
-    pendingGoogleToolResultsRef.current.clear();
-    googleTranscriptBuffersRef.current.clear();
     setAudioClient(null);
     if (client) void client.disconnect().catch(() => {});
     textOnlyRef.current = false;
@@ -2965,7 +2584,6 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   return <>
     <BotAudioOutput
       client={textOnly ? null : audioClient}
-      audioElementRef={googleAudioElementRef}
       onPlaybackBlocked={(cause) => {
         const failure = getAudioPlaybackFailure(cause);
         if (failure) setError(failure.message);
