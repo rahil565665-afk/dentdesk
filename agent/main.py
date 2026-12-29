@@ -2243,28 +2243,36 @@ async def _run_session(
     tools = ToolsSchema(standard_tools=schemas)
     system_instruction = _legal_intake_prompt_context(clinic, live_audio=tool_bridge_only or use_live_voice)
     webrtc_session_info: dict[str, str] | None = None
+    webrtc_setup_error: str | None = None
     if tool_bridge_only and not resume_requested:
+        greeting = _opening_greeting(clinic)
+        webrtc_system_instruction = system_instruction + (
+            "\\n\\nOPENING GREETING (highest priority for the first response): "
+            "When the browser sends its internal start-call signal, immediately speak this exact "
+            "opening greeting once, with no preamble, then listen to the caller: " + greeting
+            + "\\nThe internal start-call signal is not caller speech. Never mention or repeat it."
+        )
         try:
             webrtc_session_info = await asyncio.wait_for(
                 asyncio.to_thread(
                     _create_live_interaction_credentials,
                     gemini_key,
-                    system_instruction,
+                    webrtc_system_instruction,
                     schemas,
                 ),
                 timeout=35.0,
             )
         except Exception as exc:
+            webrtc_setup_error = (
+                "Gemini Live WebRTC could not be configured. This transport requires a paid-tier "
+                "Gemini API key with Live Interactions access. Check the firm's saved Gemini key "
+                "and billing tier."
+            )
             session_logger.error(
                 "Gemini WebRTC interaction bootstrap failed (session=%s exception_type=%s)",
                 session_id,
                 type(exc).__name__,
             )
-            await websocket.close(
-                code=1011,
-                reason="Gemini WebRTC setup failed. This transport requires a paid-tier Gemini API key with Live Interactions access.",
-            )
-            return False
     if text_only and not tool_bridge_only:
         system_instruction += """
 
@@ -3409,8 +3417,17 @@ RECOVERED SESSION SAFETY (highest priority):
         })
         await publish_stt_status()
         if tool_bridge_only and not resume_requested:
+            if webrtc_setup_error:
+                await rtvi.send_server_message({
+                    "type": "repair.webrtc.session.failed",
+                    "message": webrtc_setup_error,
+                })
+                return
             if not webrtc_session_info:
-                await websocket.close(code=1011, reason="Gemini WebRTC session was not created.")
+                await rtvi.send_server_message({
+                    "type": "repair.webrtc.session.failed",
+                    "message": "Gemini WebRTC session setup did not return connection credentials.",
+                })
                 return
             await rtvi.send_server_message({
                 "type": "repair.webrtc.session.ready",
