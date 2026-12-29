@@ -14,6 +14,7 @@ from main import (
     APP, ApprovalGate, HUMAN_RESPONSE_PAUSE_SECONDS, _booking_status, _finish_call_is_authorized,
     _opening_greeting, _claim_client_ready, _legal_intake_prompt_context, _restore_voice_context, _safe_interrupted_assistant_question, _tenant_signing_secret, _voice_claims_from_token,
     _voice_user_aggregator_params,
+    _live_voice_user_aggregator_params,
     _instrument_websocket_lifecycle,
     VoiceAudioIngressObserver, VoiceAudioIngressMetrics, VoicePipelineDiagnosticsObserver,
     resolve_text_smoke_availability_arguments,
@@ -224,6 +225,21 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertGreaterEqual(HUMAN_RESPONSE_PAUSE_SECONDS, 0.1)
         self.assertLessEqual(HUMAN_RESPONSE_PAUSE_SECONDS, 0.2)
 
+    def test_browser_greeting_skips_initial_live_generation_and_has_a_safe_fallback(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        session = source.split('@rtvi.event_handler("on_client_ready")', 1)[1].split(
+            '@transport.event_handler("on_client_connected")', 1
+        )[0]
+        self.assertIn("if browser_greeting and use_live_voice:", session)
+        self.assertIn('context.add_message({"role": "assistant", "content": greeting})', session)
+        self.assertIn("skipped initial Gemini generation", session)
+        handler = source.split('if message.type == "repair.opening.greeting.playback_failed":', 1)[1].split(
+            'if message.type == "repair.text.input":', 1
+        )[0]
+        self.assertIn("await worker.queue_frames([LLMRunFrame()])", handler)
+        self.assertIn("browser_greeting = (", source)
+        self.assertIn("browser_greeting=browser_greeting", source)
+
     def test_client_ready_speaks_one_tts_greeting_without_a_persistent_prompt_message(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
         session = source.split('@rtvi.event_handler("on_client_ready")', 1)[1].split(
@@ -390,7 +406,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("repair.transcription.empty", handler)
 
 
-    def test_all_audio_sessions_use_vad_then_final_gemini_transcript_fallback(self):
+    def test_cascade_audio_sessions_use_vad_then_final_gemini_transcript_fallback(self):
         params = _voice_user_aggregator_params("native")
         self.assertEqual(len(params.user_turn_strategies.start), 2)
         self.assertEqual(type(params.user_turn_strategies.start[0]).__name__, "VADUserTurnStartStrategy")
@@ -398,6 +414,16 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertFalse(params.user_turn_strategies.start[1]._use_interim)
         self.assertEqual(params.user_turn_stop_timeout, 5.0)
         self.assertIsNone(params.empty_user_turn)
+
+    def test_gemini_live_uses_local_silero_vad_and_explicit_activity_windows(self):
+        params = _live_voice_user_aggregator_params()
+        self.assertEqual(type(params.vad_analyzer).__name__, "SileroVADAnalyzer")
+        self.assertEqual(params.vad_analyzer.params.stop_secs, 0.5)
+        self.assertEqual(params.user_turn_stop_timeout, 5.0)
+        self.assertIsNone(params.empty_user_turn)
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        self.assertIn("vad=GeminiVADParams(disabled=True)", source)
+        self.assertIn("_live_voice_user_aggregator_params()", source)
 
     def test_text_only_sessions_do_not_wait_for_audio_turn_frames(self):
         params = _voice_user_aggregator_params("native", text_only=True)
@@ -844,7 +870,11 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("await worker.queue_frames", input_handler)
         self.assertIn('"repair.text.input.accepted"', input_handler)
         self.assertIn("text_only=text_only", session)
-        self.assertIn('user_params=None if use_live_voice else _voice_user_aggregator_params("native", text_only=text_only)', session)
+        self.assertIn("user_params=(", session)
+        self.assertIn("_live_voice_user_aggregator_params()", session)
+        self.assertIn("realtime_service_mode=use_live_voice", session)
+        self.assertIn("Gemini Live caller speech detected by local VAD", session)
+        self.assertIn('else _voice_user_aggregator_params("native", text_only=text_only)', session)
 
     def test_voice_runtime_registers_redacted_pipeline_and_completion_diagnostics(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")

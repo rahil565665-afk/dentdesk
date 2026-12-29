@@ -185,6 +185,8 @@ class VoiceDiagnosticsTests(unittest.TestCase):
             "audio_sample_rate": 16000,
             "audio_channels": 1,
             "last_audio_age_ms": 250,
+            "pcm_peak_sample": 1027,
+            "pcm_rms": 811.76,
         })
         self.assertFalse(hasattr(metrics, "audio"))
         self.assertFalse(hasattr(metrics, "pcm"))
@@ -200,7 +202,17 @@ class VoiceDiagnosticsTests(unittest.TestCase):
             "audio_sample_rate": None,
             "audio_channels": None,
             "last_audio_age_ms": None,
+            "pcm_peak_sample": 0,
+            "pcm_rms": None,
         })
+
+    def test_audio_ingress_detects_zero_pcm_even_when_frames_are_nonempty(self):
+        metrics = VoiceAudioIngressMetrics()
+        metrics.record(SimpleNamespace(audio=b"\x00\x00" * 320, sample_rate=16000, num_channels=1))
+        snapshot = metrics.snapshot(now=1.0)
+        self.assertEqual(snapshot["nonempty_audio_frame_count"], 1)
+        self.assertEqual(snapshot["pcm_peak_sample"], 0)
+        self.assertEqual(snapshot["pcm_rms"], 0.0)
 
 
     def test_audio_ingress_watchdog_distinguishes_silence_from_missing_frames_and_recovers(self):

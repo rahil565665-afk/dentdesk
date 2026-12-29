@@ -1,11 +1,31 @@
 import assert from 'node:assert/strict';
 import { createTransportReadyMessageQueue } from './voice-session.js';
 import { test } from 'node:test';
+
+test('browser opening greeting matches the server wording and role disclaimer rules', () => {
+  assert.equal(
+    buildBrowserOpeningGreeting(
+      'Northstar Legal Group',
+      'Thank you for calling Northstar Legal Group. Are you calling about a new legal matter or an existing matter?',
+    ),
+    "Thank you for calling Northstar Legal Group. I'm the firm's intake assistant, not an attorney. Are you calling about a new legal matter or an existing matter?",
+  );
+  assert.equal(
+    buildBrowserOpeningGreeting('Northstar Legal Group', ''),
+    "Thank you for calling Northstar Legal Group. I'm the firm's intake assistant, not an attorney. How may I help you today?",
+  );
+  assert.equal(
+    buildBrowserOpeningGreeting('Northstar Legal Group', "I'm the firm's intake assistant. How can I help?"),
+    "I'm the firm's intake assistant. I'm not an attorney. How can I help?",
+  );
+});
 import {
   buildVoiceResumeMessages,
+  buildBrowserOpeningGreeting,
   getMicrophoneRecoveryDelayMs,
   chooseMicrophoneDeviceId,
   getVoiceTokenRefreshDelayMs,
+  shouldRetryVoiceTokenRefresh,
   VOICE_TOKEN_REFRESH_BEFORE_EXPIRY_MS,
   VOICE_TOKEN_REFRESH_RETRY_MS,
   MICROPHONE_RECOVERY_DELAYS_MS,
@@ -58,6 +78,16 @@ test('voice token refresh is scheduled thirty seconds before expiry with a minim
   assert.equal(getVoiceTokenRefreshDelayMs(now + 180_000, now), 150_000);
   assert.equal(getVoiceTokenRefreshDelayMs(now + 20_000, now), 5_000);
   assert.equal(getVoiceTokenRefreshDelayMs(Number.NaN, now), VOICE_TOKEN_REFRESH_RETRY_MS);
+});
+
+test('voice-token refresh stops on expired or forbidden dashboard sessions', () => {
+  assert.equal(shouldRetryVoiceTokenRefresh(400), false);
+  assert.equal(shouldRetryVoiceTokenRefresh(401), false);
+  assert.equal(shouldRetryVoiceTokenRefresh(403), false);
+  assert.equal(shouldRetryVoiceTokenRefresh(409), false);
+  assert.equal(shouldRetryVoiceTokenRefresh(408), true);
+  assert.equal(shouldRetryVoiceTokenRefresh(429), true);
+  assert.equal(shouldRetryVoiceTokenRefresh(503), true);
 });
 
 test('microphone re-acquisition retries the current device, then cycles through alternatives', () => {
@@ -170,8 +200,9 @@ test('shows the backend voice-token rejection reason instead of hiding it', () =
   );
 });
 
-test('gives a useful session-expired fallback when an authorization response is not JSON', () => {
+test('gives useful session-expired guidance for generic or non-JSON 401 responses', () => {
   assert.match(getVoiceAuthorizationError(401, null), /sign-in has expired/i);
+  assert.match(getVoiceAuthorizationError(401, { error: 'Sign in to continue.' }), /sign-in has expired/i);
 });
 
 test('does not expose arbitrary response objects as voice authorization errors', () => {

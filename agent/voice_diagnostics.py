@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import ast
 import json
+import math
 import re
+import struct
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -404,7 +406,7 @@ class VoiceDiagnosticJournal:
 
 
 class VoiceAudioIngressMetrics:
-    """Count audio ingress metadata only; never retain or inspect PCM samples."""
+    """Count ingress metadata and aggregate PCM levels; never retain raw audio."""
 
     def __init__(self) -> None:
         self.frame_count = 0
@@ -415,6 +417,10 @@ class VoiceAudioIngressMetrics:
         self.channels: int | None = None
         self.last_frame_at: float | None = None
         self.first_frame_at: float | None = None
+        # Aggregate PCM signal levels only. Raw audio is never retained.
+        self.sample_count = 0
+        self.sum_squared_samples = 0
+        self.peak_sample = 0
 
     def record(self, frame: Any, *, now: float | None = None) -> None:
         audio = getattr(frame, "audio", b"")
@@ -425,6 +431,15 @@ class VoiceAudioIngressMetrics:
         if len(audio):
             self.nonempty_frame_count += 1
             self.byte_count += len(audio)
+            # WebSocket audio is signed 16-bit little-endian PCM. Record
+            # aggregate level data so all-zero microphone frames are visible
+            # in diagnostics without persisting or logging audio samples.
+            complete_sample_bytes = audio[: len(audio) - (len(audio) % 2)]
+            for (sample,) in struct.iter_unpack("<h", complete_sample_bytes):
+                magnitude = abs(sample)
+                self.peak_sample = max(self.peak_sample, magnitude)
+                self.sum_squared_samples += sample * sample
+                self.sample_count += 1
         else:
             self.empty_frame_count += 1
         sample_rate = getattr(frame, "sample_rate", None)
@@ -437,7 +452,7 @@ class VoiceAudioIngressMetrics:
             self.first_frame_at = timestamp
         self.last_frame_at = timestamp
 
-    def snapshot(self, *, now: float | None = None) -> dict[str, int | None]:
+    def snapshot(self, *, now: float | None = None) -> dict[str, int | float | None]:
         timestamp = time.monotonic() if now is None else now
         last_age_ms = (
             None
@@ -452,6 +467,12 @@ class VoiceAudioIngressMetrics:
             "audio_sample_rate": self.sample_rate,
             "audio_channels": self.channels,
             "last_audio_age_ms": last_age_ms,
+            "pcm_peak_sample": self.peak_sample,
+            "pcm_rms": (
+                round(math.sqrt(self.sum_squared_samples / self.sample_count), 2)
+                if self.sample_count
+                else None
+            ),
         }
 
 

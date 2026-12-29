@@ -8,6 +8,37 @@ export const VOICE_TOKEN_REFRESH_BEFORE_EXPIRY_MS = 30_000;
 export const VOICE_TOKEN_REFRESH_RETRY_MS = 30_000;
 export const MICROPHONE_RECOVERY_DELAYS_MS = [350, 800, 1_500] as const;
 
+export function buildBrowserOpeningGreeting(firmName: string, configuredGreeting?: string): string {
+  const firm = firmName.trim() || 'the law firm';
+  let greeting = typeof configuredGreeting === 'string' ? configuredGreeting.trim() : '';
+  if (!greeting || /^(greet warmly|greet the caller)/i.test(greeting)) {
+    greeting = `Thank you for calling ${firm}. How may I help you today?`;
+  }
+  greeting = greeting.replace(/\s+/g, ' ').trim();
+  const lowered = greeting.toLowerCase();
+  const hasRole = lowered.includes('intake assistant');
+  const hasDisclaimer = lowered.includes('not an attorney');
+  if (hasRole && hasDisclaimer) return greeting;
+
+  const identity = hasRole
+    ? "I'm not an attorney."
+    : hasDisclaimer
+      ? "I'm the firm's intake assistant."
+      : "I'm the firm's intake assistant, not an attorney.";
+  const boundary = greeting.match(/[.!?]\s+/);
+  if (boundary && typeof boundary.index === 'number') {
+    const sentenceEnd = boundary.index + 1;
+    return `${greeting.slice(0, sentenceEnd)} ${identity} ${greeting.slice(boundary.index + boundary[0].length).trimStart()}`;
+  }
+  return `${greeting} ${identity}`;
+}
+
+/** Only rate limits, timeouts and server failures are transient HTTP responses. */
+export function shouldRetryVoiceTokenRefresh(status: number): boolean {
+  if (!Number.isInteger(status)) return false;
+  return status === 408 || status === 429 || status >= 500;
+}
+
 export function getVoiceTokenRefreshDelayMs(expiresAt: number, now = Date.now()): number {
   if (!Number.isFinite(expiresAt) || !Number.isFinite(now)) return VOICE_TOKEN_REFRESH_RETRY_MS;
   return Math.max(5_000, expiresAt - now - VOICE_TOKEN_REFRESH_BEFORE_EXPIRY_MS);
@@ -201,8 +232,8 @@ export function getVoiceAuthorizationError(status: number, payload: unknown): st
   const detail = typeof body.error === 'string' ? body.error.trim()
     : typeof body.message === 'string' ? body.message.trim()
       : '';
-  if (detail) return detail.slice(0, 500);
   if (status === 401) return 'Your dashboard sign-in has expired. Sign in again, then start the voice test.';
+  if (detail) return detail.slice(0, 500);
   if (status === 403) return 'Voice authorization was rejected. Confirm you are signed in with dashboard administrator access and reload the page.';
   if (status === 409) return 'The firm’s voice setup is incomplete. Open Provider Connections, resolve the indicated firm database or provider requirement, and retry.';
   return `Could not authorize the voice test (HTTP ${status}). Check the firm’s connection settings and try again.`;
