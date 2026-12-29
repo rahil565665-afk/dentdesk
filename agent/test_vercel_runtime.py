@@ -1022,7 +1022,8 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         ):
             self.assertIn(f'name="{tool}"', source)
         self.assertIn('gate.answer(message.data.get("approvalId")', source)
-        self.assertIn('"audio_in_enabled":', source)
+        self.assertIn("audio_in_enabled=not text_only", source)
+        self.assertIn("audio_out_enabled=not text_only", source)
 
 
 
