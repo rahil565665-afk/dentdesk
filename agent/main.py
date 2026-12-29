@@ -979,6 +979,8 @@ CONVERSATION STATE AND TURN-TAKING:
   uncertain outcome, do not submit another request. Tell the caller the result needs staff/calendar
   verification and offer a callback.
 - If the same detail remains unclear after two patient attempts, offer to take a message for staff.
+- After the caller confirms a consultation slot, do not offer the same slot again or ask for
+  another confirmation for identical details. Submit one booking attempt and wait for the provider result.
 - If the caller corrects any detail, accept the correction and update the field ledger.
 
 SPEECH RECOGNITION:
@@ -3286,7 +3288,7 @@ RECOVERED SESSION SAFETY (highest priority):
                     "confirmed caller information instead of restarting the greeting. Briefly acknowledge the "
                     "interruption, state that no appointment has been booked unless a fresh provider check "
                     "proves otherwise, and ask only the next necessary question. Any initial booking "
-                    "still requires fresh explicit spoken caller consent before a provider write; no "
+                    "still requires fresh explicit caller consent, spoken aloud, before a provider write; no "
                     "browser approval is required for an initial consultation."
                 )
                 if replay_question:
