@@ -26,16 +26,19 @@ test('ignores empty assistant output', () => {
   assert.equal(shouldRenderAssistantOutput(new Set<string>(), '  '), false);
 });
 
-test('voice startup waits for app warm-up and gates microphone capture on player and transport readiness', () => {
+test('voice startup skips the health wait and gates microphone capture on player and transport readiness', () => {
   const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
   assert.match(source, /enableMic:\s*false/);
   assert.match(source, /onConnected:\s*\(\)\s*=>\s*\{/);
-  assert.match(source, /client\.enableMic\(true\)/);
+  assert.match(source, /browserMediaManager\.enableMic\(true\)/);
   assert.match(source, /const playerWarmup = client\.initDevices\(\)/);
   assert.match(source, /browserAudioReady = true/);
   assert.match(source, /voiceTransportConnected = true/);
   assert.match(source, /if \(!browserAudioReady \|\| !voiceTransportConnected\) return/);
-  assert.match(source, /voiceWarmupPromiseRef\.current \?\? Promise\.resolve\(\)/);
+  assert.match(source, /fetch\('\api\/voice\/health'/);
+  const start = source.split('async function start(')[1]?.split('\n  function stop()')[0] ?? '';
+  assert.match(start, /const tokenData = await getVoiceToken\(runController\.signal\)/);
+  assert.doesNotMatch(start, /voiceWarmupPromiseRef/);
   assert.match(source, /await client\.connect\(/);
   assert.doesNotMatch(source, /await client\.initDevices\(/);
 });
@@ -155,7 +158,8 @@ test('text-only receptionist mode authenticates the same session but requests no
   assert.match(source, /const inputId = crypto\.randomUUID\(\)/);
   assert.match(source, /repair\.text\.input\.accepted/);
   assert.doesNotMatch(source, /client\.sendText\(/);
-  assert.match(source, /mediaManager:\s*selectedTextOnly\s*\?\s*createTextOnlyMediaManager\(\)\s*as never/);
+  assert.match(source, /const browserMediaManager = selectedTextOnly\s*\?\s*createTextOnlyMediaManager\(\)\s*:\s*new WavMediaManager\(512, 16_000\)/);
+  assert.match(source, /mediaManager:\s*browserMediaManager as never/);
   assert.match(source, /if \(selectedTextOnly\) \{\s*\/\/ The socket is open,[\s\S]*?voicePhaseRef\.current = 'connecting';\s*setStatus\('connecting'\);[\s\S]*?return;/);
   assert.match(source, /serverReadyRef\.current = true/);
   assert.match(source, /!serverReadyRef\.current \|\| pendingFunctionCallIdsRef\.current\.size > 0 \|\| !content \|\| sendingText \|\| textSmokeRef\.current\.running \|\| textScriptRef\.current\.running/);
@@ -307,10 +311,10 @@ test('server-detected microphone ingress stalls re-acquire the real input device
     "if (message.type === 'repair.audio.ingress.restored')",
   )[0] ?? '';
   assert.match(handler, /restartMicrophoneForIngressStall\?\./);
-  assert.match(source, /client\.getAllMics\(\)/);
-  assert.match(source, /client\.updateMic\(deviceId\)/);
-  assert.match(source, /client\.enableMic\(false\)/);
-  assert.match(source, /client\.enableMic\(true\)/);
+  assert.match(source, /await browserMediaManager\.getAllMics\(\)/);
+  assert.match(source, /await browserMediaManager\.updateMic\(deviceId\)/);
+  assert.match(source, /await browserMediaManager\.enableMic\(false\)/);
+  assert.match(source, /await browserMediaManager\.enableMic\(true\)/);
   assert.match(source, /ingressMicRestartAttempts >= 3/);
   assert.match(source, /repair\.audio\.ingress\.restored/);
 });
