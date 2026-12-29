@@ -76,7 +76,60 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
             "The base prompt must use the active voice architecture to select the correct greeting behaviour.",
         )
 
-    def test_receptionist_prompt_keeps_direct_booking_intent_and_never_claims_a_real_transfer(self):
+    def test_run_session_builds_pipecat_tools_schema_before_live_service_and_context(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        run_session = next(
+            node for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "_run_session"
+        )
+
+        tool_schema_assignments = [
+            node
+            for node in ast.walk(run_session)
+            if isinstance(node, ast.Assign)
+            and any(isinstance(target, ast.Name) and target.id == "tools" for target in node.targets)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == "ToolsSchema"
+            and any(
+                keyword.arg == "standard_tools"
+                and isinstance(keyword.value, ast.Name)
+                and keyword.value.id == "schemas"
+                for keyword in node.value.keywords
+            )
+        ]
+        consumers = [
+            node
+            for node in ast.walk(run_session)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in {"GeminiLiveLLMService", "LLMContext"}
+            and any(
+                keyword.arg == "tools"
+                and isinstance(keyword.value, ast.Name)
+                and keyword.value.id == "tools"
+                for keyword in node.keywords
+            )
+        ]
+
+        self.assertEqual(
+            len(tool_schema_assignments),
+            1,
+            "The FunctionSchema list must be wrapped once in Pipecat's ToolsSchema.",
+        )
+        self.assertEqual(
+            {node.func.id for node in consumers},
+            {"GeminiLiveLLMService", "LLMContext"},
+            "Both the Gemini Live service and conversation context must receive the same tools schema.",
+        )
+        self.assertLess(
+            tool_schema_assignments[0].lineno,
+            min(node.lineno for node in consumers),
+            "The tools schema must be initialized before it is passed to either consumer.",
+        )
+
+    def test_receptionist_prompt_keeps_direct_booking_intent_and_never_claims_a_real_transfer(self):    def test_receptionist_prompt_keeps_direct_booking_intent_and_never_claims_a_real_transfer(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
         prompt = _legal_intake_prompt_context({
             "tenant_id": TENANT_A,
