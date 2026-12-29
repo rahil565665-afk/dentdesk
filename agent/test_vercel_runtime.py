@@ -13,7 +13,9 @@ from loguru import logger as pipecat_logger
 
 from main import (
     APP, ApprovalGate, HUMAN_RESPONSE_PAUSE_SECONDS, _booking_status, _finish_call_is_authorized,
-    _opening_greeting, _claim_client_ready, _legal_intake_prompt_context, _restore_voice_context, _safe_interrupted_assistant_question, _tenant_signing_secret, _voice_claims_from_token,
+    _caller_explicitly_confirmed_booking, _opening_greeting, _claim_client_ready,
+    _legal_intake_prompt_context, _restore_voice_context, _safe_interrupted_assistant_question,
+    _tenant_signing_secret, _voice_claims_from_token,
     _voice_user_aggregator_params,
     _live_voice_user_aggregator_params,
     _instrument_websocket_lifecycle,
@@ -1149,7 +1151,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn('worker.queue_frames([', handler)
         self.assertIn('message.type == "repair.audio.prebuffer.finished"', handler)
 
-    def test_live_voice_keeps_all_six_legal_intake_tools_and_approval_gate(self):
+    def test_live_voice_keeps_all_tools_and_only_requires_browser_approval_for_mutations(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
         for tool in (
             "open_consultation_slots",
@@ -1160,9 +1162,78 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
             "finish_call",
         ):
             self.assertIn(f'name="{tool}"', source)
+        booking = source.split("async def create_booking(params: FunctionCallParams)", 1)[1].split(
+            "async def reschedule_booking", 1
+        )[0]
+        reschedule = source.split("async def reschedule_booking", 1)[1].split(
+            "async def cancel_booking", 1
+        )[0]
+        cancellation = source.split("async def cancel_booking", 1)[1].split(
+            "async def request_human_transfer", 1
+        )[0]
+        self.assertIn("latest_caller_confirmed_booking()", booking)
+        self.assertNotIn("gate.request(", booking)
+        self.assertIn("gate.request(", reschedule)
+        self.assertIn("gate.request(", cancellation)
         self.assertIn('gate.answer(message.data.get("approvalId")', source)
+        self.assertIn("no browser/dashboard confirmation is required", source)
         self.assertIn("audio_in_enabled=not text_only", source)
         self.assertIn("audio_out_enabled=not text_only", source)
+
+    def test_initial_consultation_confirmation_requires_an_affirmative_after_a_booking_question(self):
+        self.assertTrue(_caller_explicitly_confirmed_booking([
+            {"role": "assistant", "content": "Please confirm that your appointment is Wednesday at 1 PM Eastern."},
+            {"role": "user", "content": "Yes, it is correct."},
+        ]))
+        self.assertTrue(_caller_explicitly_confirmed_booking([
+            {"role": "assistant", "content": "Your appointment is Wednesday at 1 PM Eastern."},
+            {"role": "assistant", "content": "Please confirm if this is correct."},
+            {"role": "user", "content": "Yes, it is correct."},
+        ]))
+        self.assertFalse(_caller_explicitly_confirmed_booking([
+            {"role": "assistant", "content": "I have your callback number as +1 333 444 5555."},
+            {"role": "assistant", "content": "Is that correct?"},
+            {"role": "user", "content": "Yes, that's correct."},
+        ]))
+        self.assertTrue(_caller_explicitly_confirmed_booking([
+            {"role": "assistant", "content": "Would you like me to book this time?"},
+            {"role": "user", "content": "Yes, please book it."},
+        ]))
+        self.assertFalse(_caller_explicitly_confirmed_booking([
+            {"role": "assistant", "content": "Would you like me to check the next available consultation?"},
+            {"role": "user", "content": "Yes, please."},
+        ]))
+        self.assertFalse(_caller_explicitly_confirmed_booking([
+            {"role": "assistant", "content": "Please confirm this appointment."},
+            {"role": "user", "content": "That time works tomorrow."},
+        ]))
+        self.assertFalse(_caller_explicitly_confirmed_booking([
+            {"role": "assistant", "content": "Please confirm this appointment."},
+            {"role": "user", "content": "No, do not book it."},
+        ]))
+
+    def test_voice_runtime_supports_idle_prewarm_and_delays_greeting_until_user_starts(self):
+        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
+        endpoint = source.split("async def websocket_endpoint(", 1)[1].split(
+            "\n\nif __name__", 1
+        )[0]
+        session = source.split("async def _run_session(", 1)[1].split(
+            "\n\n@APP.websocket", 1
+        )[0]
+        start_handler = session.split('if message.type == "repair.session.start":', 1)[1].split(
+            'if message.type == "repair.audio.prebuffer.chunk":', 1
+        )[0]
+        self.assertIn('websocket.query_params.get("prewarm") == "1"', endpoint)
+        self.assertIn("prewarm_requested=prewarm_requested", endpoint)
+        self.assertIn('if message.type == "repair.session.start":', session)
+        self.assertIn('"repair.session.started"', start_handler)
+        self.assertIn("session_diagnostics[\"call_started\"] = True", start_handler)
+        self.assertIn('"repair.session.prewarm.ready"', session)
+        self.assertIn("if prewarm_requested:", session)
+        self.assertIn("await worker.queue_frames([LLMRunFrame()])", start_handler)
+        self.assertIn("await asyncio.sleep(90)", session)
+        self.assertIn('websocket.close(code=1000, reason="Idle voice prewarm expired")', session)
+        self.assertIn("no browser/dashboard confirmation is required", source)
 
 
 

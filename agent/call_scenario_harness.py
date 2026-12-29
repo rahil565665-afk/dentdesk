@@ -2,7 +2,7 @@
 
 Run with: python agent/call_scenario_harness.py
 This is a scripted control-flow simulation. It uses production phone/prompt/retry
-policies with fake model, calendar and approval adapters; it never calls providers.
+policies with fake model and calendar adapters; it never calls providers.
 """
 
 from __future__ import annotations
@@ -161,16 +161,26 @@ class ScriptedLegalIntakeCall:
             return f"The simulated calendar has an opening on {self.pending_slot}. Would you like that time?"
 
         if self.state == "slot_confirmation":
-            if lowered in {"yes", "yes please", "that works", "book it", "confirm"}:
-                self.state = "approval_pending"
+            if lowered in {"that works", "that is fine", "sounds good"}:
                 return (
-                    f"I can request {self.pending_slot} for {self.contact['name']}. "
-                    "Please review and approve the booking on screen. It is not booked until approval."
+                    f"I have {self.pending_slot} for you. Would you like me to book that time? "
+                    "Please say yes, please book that time, or no."
                 )
-            return "No appointment has been booked. Would you like another available time?"
-
-        if self.state == "approval_pending":
-            return "The booking is awaiting approval in the dashboard. No appointment has been created yet."
+            if lowered in {"yes, please book that time", "yes please book that time", "book it", "please book it", "confirm"}:
+                if not self.pending_slot or not self.calendar.recheck_slot(self.pending_slot):
+                    self.pending_slot = self.calendar.next_opening()
+                    return (
+                        "That time is no longer available. The next simulated opening is "
+                        f"{self.pending_slot}. Would you like me to book that time?"
+                    )
+                self.booking_result = self.calendar.create_booking(self.contact, self.pending_slot)
+                self.state = "booked"
+                message = (
+                    f"Your simulated consultation is confirmed for {self.pending_slot}. "
+                    "This offline rehearsal used a fake calendar; no real appointment was created."
+                )
+                return message
+            return "I have not booked anything. Would you like another available time, or would you like me to book the time I just offered?"
 
         if self.state == "booked":
             return "The simulated consultation is confirmed. Is there anything else I can help with?"
@@ -178,8 +188,8 @@ class ScriptedLegalIntakeCall:
         return "I'm sorry, I couldn't continue that test scenario."
 
     def resume_after_interruption(self) -> str:
-        """Restore the call without trusting stale availability or carrying approval across sockets."""
-        if self.state not in {"slot_confirmation", "approval_pending"} or not self.pending_slot:
+        """Restore the call by rechecking the slot and requiring fresh spoken consent."""
+        if self.state != "slot_confirmation" or not self.pending_slot:
             raise RuntimeError("This rehearsal is not at a resumable consultation-time step.")
         previous_slot = self.pending_slot
         self.booking_result = None
@@ -190,32 +200,17 @@ class ScriptedLegalIntakeCall:
             response = (
                 "The connection briefly interrupted. Nothing has been booked. I rechecked "
                 f"{self.pending_slot} against the simulated calendar and it is still available. "
-                "Would you still like me to request that time? You will need to approve it on screen."
+                "Would you still like me to book that time? Please confirm yes or no."
             )
         else:
             self.pending_slot = self.calendar.next_opening()
             self.state = "slot_confirmation"
             response = (
                 "The connection briefly interrupted. The earlier time is no longer available. "
-                f"The next simulated opening is {self.pending_slot}. Would you like that instead?"
+                f"The next simulated opening is {self.pending_slot}. Would you like me to book that instead?"
             )
         self.transcript.append(TranscriptLine("assistant", response))
         return response
-
-    def approve_booking(self, approved: bool) -> str:
-        if self.state != "approval_pending" or not self.pending_slot:
-            raise RuntimeError("There is no pending simulated booking approval.")
-        if not approved:
-            self.state = "availability"
-            return "The booking was not approved. No calendar change was made."
-        self.booking_result = self.calendar.create_booking(self.contact, self.pending_slot)
-        self.state = "booked"
-        message = (
-            "The simulated consultation is confirmed. This rehearsal used a fake calendar; "
-            "no real appointment, email or webhook was created."
-        )
-        self.transcript.append(TranscriptLine("assistant", message))
-        return message
 
     def report(self) -> dict[str, Any]:
         return {
@@ -226,6 +221,7 @@ class ScriptedLegalIntakeCall:
             "availabilityReads": self.calendar.availability_reads,
             "bookingCount": len(self.calendar.bookings),
             "bookingUid": (self.booking_result or {}).get("uid"),
+            "browserApprovalRequested": False,
             "transcript": [asdict(line) for line in self.transcript],
         }
 
@@ -257,7 +253,7 @@ def _retry_policy_scenarios() -> dict[str, bool]:
 
 
 def run_resume_recovery_scenario() -> dict[str, Any]:
-    """Rehearse a socket drop after time selection and before explicit approval."""
+    """Rehearse a socket drop after time selection and before fresh spoken consent."""
     call = ScriptedLegalIntakeCall()
     call.caller("I'd like to book an appointment.")
     call.caller("Jordan Reed. My email is jordan@example.test.")
@@ -272,22 +268,23 @@ def run_resume_recovery_scenario() -> dict[str, Any]:
         raise AssertionError(f"Expected slot_confirmation before interruption, got {call.state}")
     stale_slot = call.pending_slot
     recovery_message = call.resume_after_interruption()
-    no_write_before_reapproval = call.calendar.bookings == [] and call.booking_result is None
+    no_write_before_reconfirmation = call.calendar.bookings == [] and call.booking_result is None
     fresh_availability_check = call.calendar.availability_reads == 2 and call.pending_slot == stale_slot
-    call.caller("That works.")
-    approval_required = call.state == "approval_pending" and call.calendar.bookings == []
-    call.approve_booking(True)
-    exactly_one_simulated_write = call.state == "booked" and len(call.calendar.bookings) == 1
+    vague_response_still_safe = call.caller("That works.") and call.calendar.bookings == []
+    fresh_confirmation = call.caller("Yes, please book that time.")
+    spoken_consent_accepted = call.state == "booked" and len(call.calendar.bookings) == 1
     return {
-        "passed": all((no_write_before_reapproval, fresh_availability_check, approval_required, exactly_one_simulated_write)),
-        "scenario": "resume_after_time_selection_before_approval",
+        "passed": all((no_write_before_reconfirmation, fresh_availability_check, vague_response_still_safe, spoken_consent_accepted)),
+        "scenario": "resume_after_time_selection_before_spoken_confirmation",
         "providerCalls": 0,
         "realCalendarWrites": 0,
-        "noWriteBeforeReapproval": no_write_before_reapproval,
+        "noWriteBeforeReconfirmation": no_write_before_reconfirmation,
         "freshAvailabilityCheck": fresh_availability_check,
-        "freshApprovalRequired": approval_required,
-        "exactlyOneSimulatedWrite": exactly_one_simulated_write,
+        "vagueResponseDidNotBook": vague_response_still_safe,
+        "freshSpokenConsentAccepted": spoken_consent_accepted,
+        "exactlyOneSimulatedWrite": spoken_consent_accepted,
         "recoveryMessage": recovery_message,
+        "confirmationMessage": fresh_confirmation,
         "call": call.report(),
     }
 
@@ -304,7 +301,8 @@ def run_full_call_scenario() -> dict[str, Any]:
     call.caller("Example Holdings.")
     call.caller("Yes, please check the next available consultation.")
     call.caller("That works.")
-    approval_message = call.approve_booking(True)
+    not_booked_without_clear_consent = call.state == "slot_confirmation" and call.calendar.bookings == []
+    booking_message = call.caller("Yes, please book that time.")
 
     prompt = call.system_prompt
     prompt_contract = {
@@ -322,9 +320,10 @@ def run_full_call_scenario() -> dict[str, Any]:
     )
     booking_contract = (
         call.state == "booked"
-        and call.calendar.availability_reads == 1
+        and call.calendar.availability_reads == 2
         and len(call.calendar.bookings) == 1
-        and "fake calendar" in approval_message
+        and "fake calendar" in booking_message
+        and not call.report()["browserApprovalRequested"]
     )
     retry_contract = _retry_policy_scenarios()
     recovery_scenario = run_resume_recovery_scenario()
@@ -332,12 +331,15 @@ def run_full_call_scenario() -> dict[str, Any]:
         all(prompt_contract.values())
         and phone_contract
         and booking_contract
+        and not_booked_without_clear_consent
         and all(retry_contract.values())
         and recovery_scenario["passed"]
     )
     return {
         "passed": passed,
         "scenario": "full_legal_intake_booking_offline",
+        "browserApprovalRequested": False,
+        "notBookedWithoutClearSpokenConsent": not_booked_without_clear_consent,
         "recoveryScenario": recovery_scenario,
         "providerCalls": 0,
         "realCalendarWrites": 0,

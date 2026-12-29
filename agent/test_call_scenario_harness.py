@@ -7,7 +7,7 @@ from main import _clean_phone, should_retry_voice_llm_error
 
 
 class CallScenarioHarnessTests(unittest.TestCase):
-    def test_full_offline_call_rehearsal_reaches_one_approved_booking(self):
+    def test_full_offline_call_rehearsal_reaches_one_spoken_consent_booking(self):
         report = run_full_call_scenario()
         self.assertTrue(report["passed"], report)
         self.assertEqual(report["providerCalls"], 0)
@@ -17,18 +17,20 @@ class CallScenarioHarnessTests(unittest.TestCase):
         self.assertTrue(report["phoneContract"])
         self.assertTrue(report["bookingContract"])
         self.assertEqual(report["call"]["bookingCount"], 1)
-        self.assertEqual(report["call"]["availabilityReads"], 1)
+        self.assertFalse(report["browserApprovalRequested"])
+        self.assertEqual(report["call"]["availabilityReads"], 2)
 
-    def test_interrupted_booking_rechecks_availability_and_requires_fresh_approval(self):
+    def test_interrupted_booking_rechecks_availability_and_requires_fresh_spoken_consent(self):
         report = run_resume_recovery_scenario()
         self.assertTrue(report["passed"], report)
         self.assertEqual(report["providerCalls"], 0)
         self.assertEqual(report["realCalendarWrites"], 0)
-        self.assertTrue(report["noWriteBeforeReapproval"])
+        self.assertTrue(report["noWriteBeforeReconfirmation"])
         self.assertTrue(report["freshAvailabilityCheck"])
-        self.assertTrue(report["freshApprovalRequired"])
+        self.assertTrue(report["freshSpokenConsentAccepted"])
         self.assertTrue(report["exactlyOneSimulatedWrite"])
-        self.assertEqual(report["call"]["availabilityReads"], 2)
+        self.assertFalse(report["call"]["browserApprovalRequested"])
+        self.assertEqual(report["call"]["availabilityReads"], 3)
         self.assertEqual(report["call"]["bookingCount"], 1)
 
     def test_transcript_phone_turn_asks_country_once_then_confirms_normalized_us_number(self):
@@ -61,7 +63,7 @@ class CallScenarioHarnessTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             _clean_phone("4155550100", "Canada")
 
-    def test_booking_is_not_created_until_explicit_approval(self):
+    def test_initial_booking_requires_fresh_spoken_confirmation_but_no_browser_approval(self):
         call = ScriptedLegalIntakeCall()
         call.caller("Book a consultation.")
         call.caller("Jordan Reed. My email is jordan@example.test.")
@@ -71,13 +73,18 @@ class CallScenarioHarnessTests(unittest.TestCase):
         call.caller("A contract dispute.")
         call.caller("New York.")
         call.caller("Example Holdings.")
-        call.caller("Yes, please check the next available time.")
-        call.caller("That works.")
-        self.assertEqual(call.state, "approval_pending")
+        call.caller("Yes, please check the next available consultation.")
+        self.assertEqual(call.state, "slot_confirmation")
         self.assertEqual(call.calendar.availability_reads, 1)
         self.assertEqual(call.calendar.bookings, [])
-        call.approve_booking(False)
+        # A vague response is not explicit authorization to book.
+        call.caller("That works.")
+        self.assertEqual(call.state, "slot_confirmation")
         self.assertEqual(call.calendar.bookings, [])
+        call.caller("Yes, please book that time.")
+        self.assertEqual(call.state, "booked")
+        self.assertEqual(len(call.calendar.bookings), 1)
+        self.assertFalse(call.report()["browserApprovalRequested"])
 
     def test_llm_retry_guard_is_one_shot_and_never_replays_approval_or_writes(self):
         base = {

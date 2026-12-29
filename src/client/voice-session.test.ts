@@ -29,6 +29,17 @@ import {
   shouldRecoverFromFatalVoiceError,
 } from './voice-session.js';
 
+test('voice tester warms the real Python route and preconnects an idle browser session', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.match(source, /fetch\('\/api\/voice'/);
+  assert.doesNotMatch(source, /fetch\('\/api\/voice\/health'/);
+  assert.match(source, /makeWebSocketUrl\(agentUrl: string, tenantId: string, resume = false, textOnly = false, prewarm = false\)/);
+  assert.match(source, /start\(\{ prewarm: true \}\)/);
+  assert.match(source, /repair\.session\.prewarm\.ready/);
+  assert.match(source, /repair\.session\.start/);
+  assert.match(source, /activatePrewarmedSessionRef\.current/);
+});
+
 test('voice heartbeat checks run every five seconds and use a thirty-second acknowledgement threshold', () => {
   assert.equal(VOICE_HEARTBEAT_INTERVAL_MS, 5_000);
   assert.equal(VOICE_HEARTBEAT_TIMEOUT_MS, 30_000);
@@ -193,10 +204,16 @@ test('uses Pipecat processor metadata when the provider error text is generic', 
 });
 
 
-test('preserves fatality while sanitizing unknown transport errors', () => {
+test('does not tear down a live socket for a fatal-flagged transport hint', () => {
   const result = getVoiceErrorDetails({ data: { error: 'Bearer secret-token websocket error', fatal: true } });
-  assert.equal(result.fatal, true);
+  assert.equal(result.kind, 'transport');
+  assert.equal(result.fatal, false);
   assert.doesNotMatch(result.message, /secret-token/);
+});
+
+test('preserves fatality for a real unclassified runtime failure', () => {
+  const result = getVoiceErrorDetails({ data: { error: 'internal runtime invariant failure', fatal: true } });
+  assert.equal(result.fatal, true);
 });
 
 test('shows the backend voice-token rejection reason instead of hiding it', () => {
@@ -234,11 +251,12 @@ test('treats network-like provider errors as non-fatal diagnostics, not a reason
   assert.match(result.message, /active browser call is being kept open/i);
 });
 
-test('only an explicit fatal flag marks a Pipecat callback error fatal', () => {
+test('a fatal-flagged transport ErrorFrame does not tear down a live browser call', () => {
   const result = getVoiceErrorDetails({ data: { error: 'provider connection closed', fatal: true } });
-  assert.equal(result.fatal, true);
+  assert.equal(result.fatal, false);
   assert.equal(result.retryable, true);
-  assert.match(result.message, /fatal session error/i);
+  assert.equal(result.kind, 'transport');
+  assert.match(result.message, /active browser call is being kept open/i);
 });
 
 test('classifies speech provider network failures separately from browser transport failures', () => {
