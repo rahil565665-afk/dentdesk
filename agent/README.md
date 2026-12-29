@@ -1,6 +1,6 @@
 # CounselDesk shared Pipecat voice runtime
 
-> **Voice reliability:** The runtime defaults to `gemini-3.5-flash-lite` with minimal thinking for short intake turns. It retries a first-token timeout once after five seconds and uses a 20-second stream-idle timeout. An explicitly configured `GEMINI_TEXT_MODEL` is still respected. Live microphone validation against the firm’s real Gemini and Cartesia credentials is still required after deployment.
+> **Voice reliability:** The runtime defaults to `gemini-3.5-flash-lite` with minimal thinking for short intake turns. It retries a first-token timeout once after five seconds and uses a 20-second stream-idle timeout. An explicitly configured `GEMINI_TEXT_MODEL` is still respected. Live microphone validation against the firm’s real Gemini credentials is still required after deployment.
 
 The Python/FastAPI service in `agent/main.py` is imported by `api/voice.py` and deployed as **one Vercel Python Function** alongside the Vite dashboard and Node API. Every clinic shares this runtime. Clinic onboarding saves configuration into that clinic's own Supabase project; it does not create a separate service or deployment.
 
