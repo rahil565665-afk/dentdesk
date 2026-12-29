@@ -1753,19 +1753,20 @@ async def _run_session(
                     missing_fields.append(field)
             if missing_fields:
                 hidden_missing = any(field.get("hiddenRequired") is True for field in missing_fields)
+                missing_fields_code = "calendar_required_hidden_field" if hidden_missing else "calendar_required_fields_missing"
                 record_diagnostic(
                     "booking_preflight_rejected",
                     severity="warning",
-                    code="calendar_required_fields_missing",
+                    code=missing_fields_code,
                     provider="calcom",
                     create_requested=False,
                     missing_field_count=len(missing_fields),
                     hidden_required=hidden_missing,
                 )
-                await emit_booking_result(calendar_booked=False, error_code="calendar_required_fields_missing")
+                await emit_booking_result(calendar_booked=False, error_code=missing_fields_code)
                 await params.result_callback({
                     "ok": False,
-                    "code": "calendar_required_fields_missing",
+                    "code": missing_fields_code,
                     "requiredFields": missing_fields,
                     "message": (
                         "The connected calendar has a required hidden booking field that the caller cannot see. Do not ask the caller to guess it; tell them staff must check the calendar configuration and offer to record a follow-up request. Do not claim staff were notified."
