@@ -341,6 +341,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const turnResponseTimerRef = useRef<number | null>(null);
   const voiceTokenRef = useRef<{ token: string; expiresAt: number } | null>(null);
   const voiceTokenPromiseRef = useRef<Promise<VoiceTokenResponse> | null>(null);
+  const voiceAuthorizationExpiredRef = useRef(false);
   const voiceWarmupPromiseRef = useRef<Promise<void> | null>(null);
   const browserEnglishVoiceRef = useRef<SpeechSynthesisVoice | null>(null);
   const llmRetryInProgressRef = useRef(false);
@@ -462,6 +463,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         token: tokenData.token,
         expiresAt: Date.now() + Math.max(0, tokenData.expiresInSeconds) * 1000,
       };
+      voiceAuthorizationExpiredRef.current = false;
       return tokenData;
     } catch (cause) {
       if (timedOut) {
@@ -548,6 +550,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           })
           .catch((cause: unknown) => {
             if (cause instanceof VoiceTokenHttpError && !shouldRetryVoiceTokenRefresh(cause.status)) {
+              voiceAuthorizationExpiredRef.current = true;
               console.warn('[CounselDesk voice authorization]', {
                 event: 'dashboard-session-expired',
                 status: cause.status,
@@ -568,6 +571,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       scheduleRefresh(getVoiceTokenRefreshDelayMs(expiresAt));
     }).catch((cause: unknown) => {
       if (cause instanceof VoiceTokenHttpError && !shouldRetryVoiceTokenRefresh(cause.status)) {
+        voiceAuthorizationExpiredRef.current = true;
         setError(cause.message);
         return;
       }
@@ -1254,6 +1258,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               recordClientDiagnostic('voice_transport_disconnected', 'warning', { provider: 'transport' });
             }
             reconnectRequestedRef.current = false;
+            if (canRecover && voiceAuthorizationExpiredRef.current) {
+              setError('Your dashboard sign-in has expired. The current voice connection cannot be reconnected; sign in again before starting another call.');
+              voicePhaseRef.current = 'error';
+              setStatus('error');
+              return;
+            }
             if (canRecover) {
               // A transport disconnect is definitive: abandon the previous start/connect
               // promise so it cannot hold the start lock during a long WebSocket close.
