@@ -241,7 +241,6 @@ function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false, te
   else url.searchParams.delete('resume');
   if (textOnly) url.searchParams.set('text_only', '1');
   else url.searchParams.delete('text_only');
-  url.searchParams.delete('tool_bridge');
   return url.toString();
 }
 function bytesToBase64(bytes: Uint8Array): string {
