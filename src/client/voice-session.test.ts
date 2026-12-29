@@ -311,5 +311,5 @@ test('startup messages stay queued until Pipecat connect resolves, then flush in
 test('voice client never invokes browser speech synthesis or a local TTS fallback', () => {
   const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /speechSynthesis|SpeechSynthesisUtterance/);
-  assert.doesNotMatch(source, /repair\\.tts\\.fallback|browser_greeting/);
+  assert.doesNotMatch(source, /repair\.tts\.fallback|browser_greeting/);
 });
