@@ -3278,7 +3278,7 @@ RECOVERED SESSION SAFETY (highest priority):
         watchdog = AudioIngressWatchdog()
         loop = asyncio.get_running_loop()
         while not llm_recovery_state["closing"]:
-            await asyncio.sleep(3)
+            await asyncio.sleep(1)
             if text_only or not session_diagnostics.get("client_ready"):
                 continue
             microphone_started_at = session_diagnostics.get("microphone_track_started_at")
