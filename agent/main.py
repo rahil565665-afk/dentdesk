@@ -91,7 +91,6 @@ if __package__:
         GeminiResponseSentenceBatcher,
         RateLimitRetryGeminiTTSService,
         TextAggregationMode,
-        prepare_gemini_tts_browser_fallback,
     )
 else:
     from calcom import CalComClient, CalComError
@@ -122,7 +121,6 @@ else:
         GeminiResponseSentenceBatcher,
         RateLimitRetryGeminiTTSService,
         TextAggregationMode,
-        prepare_gemini_tts_browser_fallback,
     )
 
 DEFAULT_GEMINI_TEXT_MODEL = "gemini-3.5-flash-lite"
@@ -1071,7 +1069,6 @@ async def _run_session(
     clinic: dict[str, Any],
     resume_requested: bool = False,
     text_only: bool = False,
-    browser_greeting: bool = False,
 ) -> bool:
     """Run one tenant-scoped Pipecat pipeline with preloaded firm configuration."""
     session_started_at = asyncio.get_running_loop().time()
@@ -2300,10 +2297,6 @@ RECOVERED SESSION SAFETY (highest priority):
     tts_sentence_batcher = GeminiResponseSentenceBatcher(batch_size=2) if tts is not None else None
 
     tts_logger = logging.getLogger("voice.tts")
-    # Keep only the in-flight text needed for a same-session browser fallback.
-    # This is memory-only: it is never written to diagnostics or application logs.
-    tts_fallback_state: dict[str, str | None] = {"text": None}
-
     if tts is not None:
         @tts.event_handler("on_connected")
         async def on_gemini_tts_connected(_service: Any) -> None:
@@ -2341,18 +2334,6 @@ RECOVERED SESSION SAFETY (highest priority):
                 code=error_code,
                 provider="gemini",
                 processor=type(tts).__name__,
-            )
-    
-        @tts.event_handler("on_tts_request")
-        async def on_gemini_tts_request(_service: Any, _context_id: str, text: str) -> None:
-            # Retain this request only in memory so the active browser can speak it
-            # locally if Gemini rejects the synthesis request. Never persist the text.
-            tts_fallback_state["text"] = prepare_gemini_tts_browser_fallback(text)
-            # Character counts let us compare synthesis load without logging legal intake text.
-            tts_logger.info(
-                "Gemini TTS request started (session=%s chars=%d)",
-                session_id,
-                len(text),
             )
     
     transport = FastAPIWebsocketTransport(
@@ -2404,11 +2385,8 @@ RECOVERED SESSION SAFETY (highest priority):
             ),
         )
 
-    def observe_assistant_text(text: str) -> None:
+    def observe_assistant_text(_text: str) -> None:
         llm_recovery_state["assistant_response_started"] = True
-        if use_live_voice and isinstance(text, str) and text.strip():
-            previous = tts_fallback_state.get("text") or ""
-            tts_fallback_state["text"] = prepare_gemini_tts_browser_fallback(previous + text)
 
     pipeline_diagnostics_observer = VoicePipelineDiagnosticsObserver(
         record_diagnostic,
@@ -2638,20 +2616,6 @@ RECOVERED SESSION SAFETY (highest priority):
         )
         # Preserve every event in server logs, but report at most one notice for
         # each speech direction so the browser does not flash repeated errors.
-        if speech_output_unavailable and not text_only:
-            # Each failed TTS request gets one fallback; duplicate ErrorFrames
-            # cannot replay it because the in-flight text is consumed atomically.
-            fallback_text = tts_fallback_state.pop("text", None)
-            if isinstance(fallback_text, str) and fallback_text.strip():
-                try:
-                    # This message is delivered only to the authenticated live
-                    # session. It is not included in persistent diagnostics.
-                    await rtvi.send_server_message({
-                        "type": "repair.tts.fallback",
-                        "text": fallback_text,
-                    })
-                except (RuntimeError, OSError):
-                    pass
         if not (speech_input_unavailable or speech_output_unavailable) or should_notify_speech or fatal:
             try:
                 await rtvi.send_server_message({
@@ -2937,7 +2901,11 @@ RECOVERED SESSION SAFETY (highest priority):
             session_diagnostics["empty_turn_prompt_sent"] = True
             empty_prompt = "I'm sorry, I didn't catch that. Could you please repeat?"
             if use_live_voice:
-                await rtvi.send_server_message({"type": "repair.tts.fallback", "text": empty_prompt})
+                context.add_message({
+                    "role": "developer",
+                    "content": "Say this brief recovery prompt to the caller exactly once, without adding a preamble: " + empty_prompt,
+                })
+                await worker.queue_frames([LLMRunFrame()])
             else:
                 await worker.queue_frames([TTSSpeakFrame(empty_prompt)])
 
@@ -2945,7 +2913,6 @@ RECOVERED SESSION SAFETY (highest priority):
     async def on_assistant_turn_started(_aggregator: Any) -> None:
         turn_diagnostics["assistant_responses"] += 1
         llm_recovery_state["retry_pending"] = False
-        tts_fallback_state["text"] = None
         record_diagnostic("assistant_response_started", code="assistant_turn_started", provider="gemini", count=turn_diagnostics["assistant_responses"])
         turn_logger.info(
             "Assistant response %d started after caller turn %d",
@@ -2969,24 +2936,6 @@ RECOVERED SESSION SAFETY (highest priority):
         nonlocal call_log_id, last_successful_availability_window
         data = message.data if isinstance(message.data, dict) else {}
 
-        if message.type == "repair.opening.greeting.playback_failed":
-            if not browser_greeting or not use_live_voice or text_only:
-                return
-            greeting = _opening_greeting(clinic)
-            context.add_message({
-                "role": "developer",
-                "content": (
-                    "The browser could not play the locally rendered opening greeting. "
-                    "Speak this opening greeting exactly once, with no preamble or additional question: "
-                    + greeting
-                ),
-            })
-            await worker.queue_frames([LLMRunFrame()])
-            session_logger.warning(
-                "Browser greeting playback failed; using one Gemini Live greeting response (session=%s)",
-                session_id,
-            )
-            return
         if message.type == "repair.text.input":
             if not text_only:
                 return
@@ -3193,7 +3142,11 @@ RECOVERED SESSION SAFETY (highest priority):
                 )
                 replay_text = "The connection briefly interrupted. I'll repeat my last question. " + replay_question
                 if use_live_voice:
-                    await rtvi.send_server_message({"type": "repair.tts.fallback", "text": replay_text})
+                    context.add_message({
+                        "role": "developer",
+                        "content": "Say this connection-recovery message exactly once, then listen: " + replay_text,
+                    })
+                    await worker.queue_frames([LLMRunFrame()])
                 else:
                     await worker.queue_frames([TTSSpeakFrame(replay_text)])
             session_logger.info(
@@ -3259,13 +3212,6 @@ RECOVERED SESSION SAFETY (highest priority):
             )
             return
         greeting = _opening_greeting(clinic)
-        if browser_greeting and use_live_voice:
-            context.add_message({"role": "assistant", "content": greeting})
-            session_logger.info(
-                "Browser-spoken opening greeting recorded; skipped initial Gemini generation (session=%s)",
-                session_id,
-            )
-            return
         if text_only:
             # Text test sessions still use the real LLM context and provider
             # tools, but do not send audio frames or request a microphone.
@@ -3485,11 +3431,6 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     voice_mode, encrypted_connection = voice_claims
     resume_requested = websocket.query_params.get("resume") == "1"
     text_only = websocket.query_params.get("text_only") == "1"
-    browser_greeting = (
-        websocket.query_params.get("browser_greeting") == "1"
-        and not resume_requested
-        and not text_only
-    )
     tenant_cookie = f"counseldesk_tenant_{tenant_id}={encrypted_connection}"
     context_token = set_bridge_context(tenant_id, signing_secret, dashboard_origin, tenant_cookie)
     try:
@@ -3560,7 +3501,6 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 clinic_result,
                 resume_requested=resume_requested,
                 text_only=text_only,
-                browser_greeting=browser_greeting,
             )
         except Exception as exc:
             # Record enough to correlate a failed session without logging provider
