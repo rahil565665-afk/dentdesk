@@ -286,6 +286,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const voicePrebufferRef = useRef<VoiceAudioPrebuffer | null>(null);
   const activatePrewarmedSessionRef = useRef<(() => Promise<void>) | null>(null);
   const prewarmStartRequestedRef = useRef(false);
+  const prewarmServerReadyRef = useRef(false);
+  const prewarmTransportReadyRef = useRef(false);
   const heartbeatRef = useRef<number | null>(null);
   const recoveryTimerRef = useRef<number | null>(null);
   const rolloverTimerRef = useRef<number | null>(null);
@@ -922,6 +924,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     const prewarmSession = options.prewarm === true && !selectedTextOnly;
     let prewarmActivated = false;
     activatePrewarmedSessionRef.current = null;
+    prewarmServerReadyRef.current = false;
+    prewarmTransportReadyRef.current = false;
     setPrewarming(prewarmSession);
     setPrewarmReady(false);
     textOnlyRef.current = selectedTextOnly;
@@ -1185,6 +1189,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               if (clientRef.current === client) clientRef.current = null;
               startingRef.current = false;
               activatePrewarmedSessionRef.current = null;
+              prewarmServerReadyRef.current = false;
+              prewarmTransportReadyRef.current = false;
               setAudioClient(null);
               serverReadyRef.current = false;
               transportConnectedRef.current = false;
@@ -2207,11 +2213,14 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               callLogIdRef.current = message.callLogId;
             }
             if (message.type === 'repair.session.prewarm.ready') {
-              setPrewarming(false);
-              setPrewarmReady(true);
-              setError('');
-              voicePhaseRef.current = 'idle';
-              setStatus('idle');
+              prewarmServerReadyRef.current = true;
+              if (prewarmTransportReadyRef.current) {
+                setPrewarming(false);
+                setPrewarmReady(true);
+                setError('');
+                voicePhaseRef.current = 'idle';
+                setStatus('idle');
+              }
             }
             if (message.type === 'repair.session.started') {
               setPrewarming(false);
@@ -2349,6 +2358,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         activatePrewarmedSessionRef.current = async () => {
           if (
             prewarmActivated
+            || !prewarmServerReadyRef.current
+            || !prewarmTransportReadyRef.current
             || runController.signal.aborted
             || clientRef.current !== client
           ) return;
@@ -2666,6 +2677,16 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       if (!runController.signal.aborted && clientRef.current === client && !sessionFailed) {
         // Pipecat only permits sendClientMessage after connect() has resolved.
         startupMetricQueue.markReady();
+        if (prewarmSession) {
+          prewarmTransportReadyRef.current = true;
+          if (prewarmServerReadyRef.current) {
+            setPrewarming(false);
+            setPrewarmReady(true);
+            setError('');
+            voicePhaseRef.current = 'idle';
+            setStatus('idle');
+          }
+        }
       }
       await flushStartupPrebuffer();
       logStartup('assistant-connection-ready');
@@ -2776,6 +2797,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     runAbortRef.current = null;
     activatePrewarmedSessionRef.current = null;
     prewarmStartRequestedRef.current = false;
+    prewarmServerReadyRef.current = false;
+    prewarmTransportReadyRef.current = false;
     setPrewarming(false);
     setPrewarmReady(false);
     if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
