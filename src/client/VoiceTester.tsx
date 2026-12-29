@@ -319,6 +319,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const serverReadyRef = useRef(false);
   const transportConnectedRef = useRef(false);
   const pendingFunctionCallIdsRef = useRef<Set<string>>(new Set());
+  const pendingGoogleToolResultsRef = useRef<Map<string, {
+    callId: string;
+    name: string;
+    isError: boolean;
+    result: unknown;
+  }>>(new Map());
   const textScriptRef = useRef<{
     running: boolean;
     messages: string[];
