@@ -229,7 +229,7 @@ function BotAudioOutput({
   return <audio ref={audioRef} autoPlay playsInline aria-hidden="true" />;
 }
 
-function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false, textOnly = false): string {
+function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false, textOnly = false, prewarm = false): string {
   const url = new URL(agentUrl, window.location.origin);
   if (url.origin !== window.location.origin || url.pathname !== '/api/voice') {
     throw new Error('The voice runtime must use this application’s Vercel deployment.');
@@ -242,6 +242,8 @@ function makeWebSocketUrl(agentUrl: string, tenantId: string, resume = false, te
   else url.searchParams.delete('resume');
   if (textOnly) url.searchParams.set('text_only', '1');
   else url.searchParams.delete('text_only');
+  if (prewarm) url.searchParams.set('prewarm', '1');
+  else url.searchParams.delete('prewarm');
   return url.toString();
 }
 function bytesToBase64(bytes: Uint8Array): string {
@@ -267,6 +269,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const [error, setError] = useState('');
   const [microphoneIssue, setMicrophoneIssue] = useState('');
   const [textOnly, setTextOnly] = useState(false);
+  const [prewarming, setPrewarming] = useState(false);
+  const [prewarmReady, setPrewarmReady] = useState(false);
   const [textDraft, setTextDraft] = useState('');
   const [textScriptDraft, setTextScriptDraft] = useState('I want to book a consultation.\nCan you check what consultation slots are available next week? Please do not book anything.');
   const [sendingText, setSendingText] = useState(false);
@@ -280,6 +284,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const [audioClient, setAudioClient] = useState<PipecatClient | null>(null);
   const clientRef = useRef<PipecatClient | null>(null);
   const voicePrebufferRef = useRef<VoiceAudioPrebuffer | null>(null);
+  const activatePrewarmedSessionRef = useRef<(() => Promise<void>) | null>(null);
+  const prewarmStartRequestedRef = useRef(false);
   const heartbeatRef = useRef<number | null>(null);
   const recoveryTimerRef = useRef<number | null>(null);
   const rolloverTimerRef = useRef<number | null>(null);
@@ -508,11 +514,27 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     const tokenController = new AbortController();
     let cancelled = false;
     let refreshTimer: number | null = null;
+    let healthReady = false;
+    let tokenReady = false;
+    prewarmStartRequestedRef.current = false;
+    const maybeStartPrewarm = () => {
+      if (
+        cancelled
+        || !healthReady
+        || !tokenReady
+        || prewarmStartRequestedRef.current
+        || clientRef.current
+        || startingRef.current
+      ) return;
+      prewarmStartRequestedRef.current = true;
+      setPrewarming(true);
+      void start({ prewarm: true });
+    };
     const timeout = window.setTimeout(() => healthController.abort(), 10_000);
-    // Warm the Python worker while this screen is open; authorization is also
-    // refreshed before expiry so Start never waits on a stale three-minute token.
+    // Warm the actual Python voice function and establish an authenticated,
+    // idle Pipecat session while this screen is open. No mic is opened yet.
     const healthStartedAt = performance.now();
-    void fetch('/api/voice/health', {
+    void fetch('/api/voice', {
       method: 'GET',
       credentials: 'same-origin',
       headers: { Accept: 'application/json' },
@@ -525,6 +547,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         at: new Date().toISOString(),
       });
       if (!response.ok) throw new Error(`Voice runtime warm-up failed (HTTP ${response.status})`);
+      healthReady = true;
+      maybeStartPrewarm();
     }).catch(() => {}).finally(() => window.clearTimeout(timeout));
 
     const scheduleRefresh = (delayMs: number) => {
@@ -558,6 +582,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     void getVoiceToken(tokenController.signal).then(() => {
       const expiresAt = voiceTokenRef.current?.expiresAt ?? Date.now() + 60_000;
       scheduleRefresh(getVoiceTokenRefreshDelayMs(expiresAt));
+      tokenReady = true;
+      maybeStartPrewarm();
     }).catch((cause: unknown) => {
       if (cause instanceof VoiceTokenHttpError && !shouldRetryVoiceTokenRefresh(cause.status)) {
         voiceAuthorizationExpiredRef.current = true;
@@ -884,9 +910,14 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     turnResponseTimerRef.current = null;
   }
 
-  async function start(options: { resume?: boolean; textOnly?: boolean } = {}) {
+  async function start(options: { resume?: boolean; textOnly?: boolean; prewarm?: boolean } = {}) {
     if (startingRef.current || clientRef.current) return;
     const selectedTextOnly = options.textOnly ?? textOnlyRef.current;
+    const prewarmSession = options.prewarm === true && !selectedTextOnly;
+    let prewarmActivated = false;
+    activatePrewarmedSessionRef.current = null;
+    setPrewarming(prewarmSession);
+    setPrewarmReady(false);
     textOnlyRef.current = selectedTextOnly;
     setTextOnly(selectedTextOnly);
     setTextSmokeRunning(false);
@@ -933,8 +964,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     }
     setPending(null);
     pendingRef.current = null;
-    voicePhaseRef.current = 'connecting';
-    setStatus('connecting');
+    voicePhaseRef.current = prewarmSession ? 'idle' : 'connecting';
+    setStatus(prewarmSession ? 'idle' : 'connecting');
     botSpeakingRef.current = false;
     callerInterruptingRef.current = false;
     userDraftRef.current = false;
@@ -1010,8 +1041,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       let browserAudioReady = false;
       let voiceTransportConnected = false;
       let prebufferStartPromise: Promise<void> | null = null;
-      let startupPrebufferFlushed = selectedTextOnly;
-      let startupPrebufferFinished = selectedTextOnly;
+      let startupPrebufferFlushed = selectedTextOnly || prewarmSession;
+      let startupPrebufferFinished = selectedTextOnly || prewarmSession;
       let startupPrebufferNextSequence = 0;
       let finishStartupPrebuffer: (() => void) | null = null;
       const browserMediaManager = selectedTextOnly
@@ -1021,7 +1052,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       // Capture the caller as soon as Start is clicked. The short speech-focused
       // PCM buffer is sent through the authenticated Vercel socket after connect,
       // then the regular Pipecat microphone stream takes over.
-      if (!selectedTextOnly) {
+      if (!selectedTextOnly && !prewarmSession) {
         const prebuffer = new VoiceAudioPrebuffer({
           maxBufferSeconds: 8,
           onOverflow: (droppedSeconds) => {
@@ -1058,6 +1089,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         callbacks: {
           onTransportStateChanged: (transportState) => {
             console.info('[CounselDesk voice transport]', { event: 'state-changed', state: transportState, elapsedMs: Math.round(performance.now() - startupStartedAt), at: new Date().toISOString() });
+            if (prewarmSession) return;
             if (transportState === 'connecting' || transportState === 'connected' || transportState === 'authenticating') setStatus('connecting');
             else if (transportState === 'ready') {
               // WebSocket ready only means the transport can send RTVI messages.
@@ -1074,6 +1106,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             // The socket is open, but Pipecat may still be completing its ready handshake.
             // Keep diagnostics queued until await client.connect() has resolved.
             recordStartupMetric('websocket_connected');
+            if (prewarmSession) return;
             if (selectedTextOnly) {
               voicePhaseRef.current = 'connecting';
               setStatus('connecting');
@@ -1138,6 +1171,14 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
             endCallTimerRef.current = null;
             clearTurnResponseTimer();
+            if (prewarmSession && !prewarmActivated && !wasIntentionalEnd && !sessionFailed) {
+              setPrewarming(false);
+              setPrewarmReady(false);
+              setError('The background voice session was interrupted. Start the voice test to reconnect.');
+              voicePhaseRef.current = 'idle';
+              setStatus('idle');
+              return;
+            }
             const shouldRecover = reconnectRequestedRef.current
               || shouldReportUnexpectedDisconnect(wasIntentionalEnd, runController.signal.aborted, sessionFailed);
             const canRecover = shouldRecover && !runController.signal.aborted && !sessionFailed;
@@ -1248,6 +1289,11 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             serverReadyRef.current = true;
             logStartup('bot-ready');
             recordStartupMetric('bot_ready');
+            if (prewarmSession) {
+              voicePhaseRef.current = 'idle';
+              setStatus('idle');
+              return;
+            }
             const ready = selectedTextOnly || microphoneReadyRef.current;
             voicePhaseRef.current = ready ? 'listening' : 'connecting';
             setError('');
@@ -2140,6 +2186,19 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(message.callLogId)) {
               callLogIdRef.current = message.callLogId;
             }
+            if (message.type === 'repair.session.prewarm.ready') {
+              setPrewarming(false);
+              setPrewarmReady(true);
+              setError('');
+              voicePhaseRef.current = 'idle';
+              setStatus('idle');
+            }
+            if (message.type === 'repair.session.started') {
+              setPrewarming(false);
+              setPrewarmReady(false);
+              voicePhaseRef.current = 'connecting';
+              setStatus('connecting');
+            }
             if (message.type === 'repair.session.resumed') {
               if (resumeAckTimerRef.current !== null) window.clearTimeout(resumeAckTimerRef.current);
               resumeAckTimerRef.current = null;
@@ -2265,6 +2324,50 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         microphoneStartRequestedRef.current = true;
         requestMicrophoneStart?.();
       };
+
+      if (prewarmSession) {
+        activatePrewarmedSessionRef.current = async () => {
+          if (
+            prewarmActivated
+            || runController.signal.aborted
+            || clientRef.current !== client
+            || !serverReadyRef.current
+          ) return;
+          prewarmActivated = true;
+          setPrewarmReady(false);
+          setPrewarming(false);
+          setError('');
+          voicePhaseRef.current = 'connecting';
+          setStatus('connecting');
+          try {
+            // Start both browser audio operations directly from the user's click.
+            // The prebuffer now captures only after activation; the socket and Gemini
+            // session are already warm, so no startup audio is lost during networking.
+            const prebuffer = new VoiceAudioPrebuffer({ maxBufferSeconds: 8 });
+            voicePrebufferRef.current = prebuffer;
+            prebufferStartPromise = prebuffer.start(runController.signal);
+            startupPrebufferFlushed = false;
+            startupPrebufferFinished = false;
+            const playerWarmup = client.initDevices();
+            await playerWarmup;
+            if (runController.signal.aborted || clientRef.current !== client) return;
+            browserAudioReady = true;
+            recordStartupMetric('browser_audio_player_ready');
+            // Queue the opening greeting before delivering the buffered caller audio.
+            client.sendClientMessage('repair.session.start', {});
+            await flushStartupPrebuffer();
+            recordStartupMetric('prewarm_activated');
+          } catch (cause) {
+            const errorName = cause && typeof cause === 'object' && 'name' in cause ? String(cause.name) : 'UnknownError';
+            console.warn('[CounselDesk voice startup]', { stage: 'prewarm-activation-failed', errorName });
+            setError(cause instanceof Error ? cause.message : 'Could not activate the prepared voice session.');
+            setPrewarmReady(false);
+            voicePhaseRef.current = 'error';
+            setStatus('error');
+            void client.disconnect().catch(() => {});
+          }
+        };
+      }
 
       const sendStartupPrebufferChunks = (prebuffer: VoiceAudioPrebuffer, stage: string) => {
         const bufferedSeconds = prebuffer.bufferedSeconds;
@@ -2476,7 +2579,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         }, delayMs);
       };
 
-      if (!selectedTextOnly) {
+      if (!selectedTextOnly && !prewarmSession) {
         // Unlock the Pipecat audio player immediately from the Start gesture.
         // Microphone streaming starts as soon as both player and transport are ready.
         const playerWarmup = client.initDevices();
@@ -2608,6 +2711,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
         sessionFailed = true;
         const connectError = websocketConnectAttempted ? getVoiceConnectError(cause) : null;
         setError(connectError ?? (cause instanceof Error ? cause.message : 'Could not start the voice test. Please try again.'));
+        setPrewarming(false);
+        setPrewarmReady(false);
         recordClientDiagnostic('voice_start_failed', 'error', { fatal: true, provider: 'transport' });
         voicePhaseRef.current = 'error';
         setStatus('error');
@@ -2641,6 +2746,10 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     startingRef.current = false;
     runAbortRef.current?.abort();
     runAbortRef.current = null;
+    activatePrewarmedSessionRef.current = null;
+    prewarmStartRequestedRef.current = false;
+    setPrewarming(false);
+    setPrewarmReady(false);
     if (heartbeatRef.current !== null) window.clearInterval(heartbeatRef.current);
     heartbeatRef.current = null;
     if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
@@ -2712,7 +2821,11 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       <div className="voice-timer">{minutes}:{seconds}</div>
       <p className="voice-caption">{textOnly
         ? 'Typed-message mode is connected to the real firm receptionist. No microphone or browser audio is requested.'
-        : status === 'idle'
+        : prewarming
+          ? 'Preparing the voice session in the background. Your microphone stays off until you start.'
+          : prewarmReady
+            ? 'The voice session is ready. Your microphone stays off until you start.'
+            : status === 'idle'
           ? 'Your microphone is off until you begin a voice test.'
           : status === 'waking'
             ? 'Checking the shared voice runtime.'
@@ -2741,7 +2854,17 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           <button className="button danger" onClick={stop}><CircleStop size={17} /> End test call</button>
         ) : (
           <>
-            <button className="button primary" onClick={() => void start({ textOnly: false })}><Phone size={16} /> Start voice test</button>
+            <button
+              className="button primary"
+              disabled={prewarming}
+              onClick={() => {
+                if (prewarmReady && activatePrewarmedSessionRef.current) {
+                  void activatePrewarmedSessionRef.current();
+                } else {
+                  void start({ textOnly: false });
+                }
+              }}
+            ><Phone size={16} /> {prewarming ? 'Preparing voice…' : 'Start voice test'}</button>
             <button className="button secondary" onClick={() => void start({ textOnly: true })}>Start text-only test</button>
           </>
         )}
