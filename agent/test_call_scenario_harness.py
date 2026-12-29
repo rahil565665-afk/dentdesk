@@ -68,7 +68,7 @@ class CallScenarioHarnessTests(unittest.TestCase):
         call.caller("Jordan Reed. My email is jordan@example.test.")
         call.caller("4155550100")
         call.caller("America")
-        call.caller("Yes, that is correct.")
+        call.caller("Yes, that's correct.")
         call.caller("A contract dispute.")
         call.caller("New York.")
         call.caller("Example Holdings.")
