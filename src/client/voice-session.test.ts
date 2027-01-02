@@ -98,7 +98,8 @@ test('call-end signal disables caller microphone and disconnects after farewell 
   assert.ok(callEndStart >= 0 && callEndEnd > callEndStart);
   const callEnd = source.slice(callEndStart, callEndEnd);
   assert.match(callEnd, /browserMediaManager\.enableMic\(false\)/);
-  assert.match(callEnd, /if \(!botSpeakingRef\.current\)/);
+  assert.match(callEnd, /goodbyeJustFinished/);
+  assert.match(callEnd, /lastBotStoppedSpeakingAtRef/);
   assert.match(callEnd, /\}, 8_000\)/);
   const stoppedStart = source.indexOf('onBotStoppedSpeaking: () =>');
   const stoppedEnd = source.indexOf('onServerMessage: (data: unknown) =>', stoppedStart);

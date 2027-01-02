@@ -800,7 +800,10 @@ def _caller_explicitly_confirmed_booking(messages: Any) -> bool:
     # last sentence repeats contact details. Accept only with a concrete
     # appointment confirmation in that same assistant turn.
     if direct_proceed:
-        return asks_to_book and refers_to_appointment and has_concrete_date and has_concrete_time
+        references_specific_time = has_concrete_date and has_concrete_time or bool(
+            re.search(r"\b(?:this|that) time\b", assistant_text)
+        )
+        return asks_to_book and refers_to_appointment and references_specific_time
 
     # A yes to a phone/email read-back is not appointment consent.
     if re.search(contact_terms, last_sentence) and not re.search(appointment_terms, last_sentence):

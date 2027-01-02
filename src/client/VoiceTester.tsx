@@ -311,6 +311,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const callLogIdRef = useRef<string | null>(null);
   const voicePhaseRef = useRef<VoiceStatus>('idle');
   const botSpeakingRef = useRef(false);
+  const lastBotStoppedSpeakingAtRef = useRef(0);
   const callerInterruptingRef = useRef(false);
   const interruptedAssistantSpeechRef = useRef(false);
   const conversationRef = useRef<Transcript[]>(transcript);
@@ -1823,6 +1824,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
           onBotStoppedSpeaking: () => {
             lastVoiceActivityRef.current = Date.now();
+            lastBotStoppedSpeakingAtRef.current = Date.now();
             botSpeakingRef.current = false;
             interruptedAssistantSpeechRef.current = false;
             if (greetingGateRequired && !prewarmGreetingMicReleased) {
@@ -2400,11 +2402,15 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
                 // The transport disconnect below remains the final mic cleanup.
               }
               if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
-              if (!botSpeakingRef.current) {
+              const goodbyeJustFinished = !botSpeakingRef.current
+                && Date.now() - lastBotStoppedSpeakingAtRef.current < 1_000;
+              if (goodbyeJustFinished) {
                 endCallTimerRef.current = null;
                 stop();
                 return;
               }
+              // The close signal can race ahead of the audio-start callback.
+              // Keep playback alive, while the microphone is already disabled.
               // Bound a missing playback-stop callback without leaving a live mic.
               endCallTimerRef.current = window.setTimeout(() => {
                 if (!intentionalEnd) return;
