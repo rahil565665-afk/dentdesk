@@ -752,9 +752,11 @@ def _caller_explicitly_confirmed_booking(messages: Any) -> bool:
     if not affirmative:
         return False
 
-    # Voice transcription can split assistant speech into several context
-    # entries and adjacent caller utterances into separate user messages.
+    # Voice transcription can split assistant speech into multiple entries
+    # and adjacent caller utterances into separate user messages. Skip only
+    # immediately adjacent caller fragments, then stop at the preceding turn.
     assistant_parts: list[str] = []
+    saw_assistant = False
     for item in reversed(messages[:user_index]):
         if not isinstance(item, dict):
             continue
@@ -763,8 +765,11 @@ def _caller_explicitly_confirmed_booking(messages: Any) -> bool:
             part = _message_text(item.get("content")).strip()
             if part:
                 assistant_parts.append(part)
+            saw_assistant = True
             continue
-        if role in {"system", "developer", "user"}:
+        if role in {"system", "developer"}:
+            continue
+        if role == "user" and not saw_assistant:
             continue
         break
     assistant_text = " ".join(reversed(assistant_parts)).casefold()
@@ -795,15 +800,23 @@ def _caller_explicitly_confirmed_booking(messages: Any) -> bool:
         r"\b\d{1,2}\s*(?:a\.?m\.?|p\.?m\.?)\b",
         assistant_text,
     ))
+    asks_explicit_final_booking_question = bool(re.search(
+        r"\bwould you like me to book this (?:consultation|appointment) now\b",
+        assistant_text,
+    ))
 
-    # Explicit "please go ahead" may follow a multi-sentence read-back whose
-    # last sentence repeats contact details. Accept only with a concrete
-    # appointment confirmation in that same assistant turn.
+    # The explicit final question is deliberately distinct from contact
+    # verification and is sufficient to bind a direct "go ahead" answer.
+    # Otherwise, the caller's direct instruction must immediately follow a
+    # concrete date/time read-back from the same assistant turn.
     if direct_proceed:
-        references_specific_time = has_concrete_date and has_concrete_time or bool(
-            re.search(r"\b(?:this|that) time\b", assistant_text)
+        references_specific_time = (
+            (has_concrete_date and has_concrete_time)
+            or bool(re.search(r"\b(?:this|that) time\b", assistant_text))
         )
-        return asks_to_book and refers_to_appointment and references_specific_time
+        return asks_to_book and refers_to_appointment and (
+            asks_explicit_final_booking_question or references_specific_time
+        )
 
     # A yes to a phone/email read-back is not appointment consent.
     if re.search(contact_terms, last_sentence) and not re.search(appointment_terms, last_sentence):

@@ -81,6 +81,31 @@ class VoiceRuntimeConfigTests(unittest.TestCase):
         ]
         self.assertFalse(_caller_explicitly_confirmed_booking(messages))
 
+    def test_explicit_final_booking_question_can_follow_contact_confirmation_as_a_separate_turn(self):
+        messages = [
+            {"role": "assistant", "content": "Your consultation is Monday, January 4, 2027 at 1:30 PM Eastern."},
+            {"role": "user", "content": "Yeah, that is correct."},
+            {"role": "assistant", "content": "Would you like me to book this consultation now?"},
+            {"role": "user", "content": "Please go ahead."},
+        ]
+        self.assertTrue(_caller_explicitly_confirmed_booking(messages))
+
+    def test_old_booking_question_cannot_authorize_new_contact_readback(self):
+        messages = [
+            {"role": "assistant", "content": "Please confirm your consultation booking for Monday at 1:30 PM."},
+            {"role": "user", "content": "No, not now."},
+            {"role": "assistant", "content": "Your phone number is 333-444-5556. Is that correct?"},
+            {"role": "user", "content": "Please go ahead."},
+        ]
+        self.assertFalse(_caller_explicitly_confirmed_booking(messages))
+
+    def test_yes_please_book_it_still_confirms_an_explicitly_referenced_slot(self):
+        messages = [
+            {"role": "assistant", "content": "Would you like me to book this time?"},
+            {"role": "user", "content": "Yes, please book it."},
+        ]
+        self.assertTrue(_caller_explicitly_confirmed_booking(messages))
+
     def test_direct_hang_up_requires_farewell_but_not_an_extra_closure_question(self):
         messages = [
             {"role": "user", "content": "Hang up."},
