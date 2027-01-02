@@ -8,6 +8,9 @@ from main import (
     VOICE_LLM_RETRY_TIMEOUT_SECONDS,
     VOICE_LLM_STREAM_IDLE_TIMEOUT_SECONDS,
     VOICE_USER_TURN_STOP_TIMEOUT_SECONDS,
+    LIVE_VAD_STOP_SECONDS,
+    _caller_explicitly_confirmed_booking,
+    _finish_call_is_authorized,
     _google_llm_settings,
     _legal_intake_prompt_context,
     _voice_user_aggregator_params,
@@ -45,6 +48,59 @@ class VoiceRuntimeConfigTests(unittest.TestCase):
         self.assertEqual(type(strategies[1]).__name__, "TranscriptionUserTurnStartStrategy")
         self.assertFalse(strategies[1]._use_interim)
 
+    def test_live_vad_uses_200ms_default_without_shortening_safety_timeout(self):
+        self.assertEqual(LIVE_VAD_STOP_SECONDS, 0.2)
+        self.assertEqual(VOICE_USER_TURN_STOP_TIMEOUT_SECONDS, 5.0)
+
+    def test_please_go_ahead_after_fragmented_appointment_readback_is_booking_consent(self):
+        messages = [
+            {
+                "role": "assistant",
+                "content": (
+                    "To confirm, you want to book your consultation for Monday, January 4, 2027, "
+                    "at 1:30 PM Eastern Time? I have your contact details as Jacob, "
+                    "jacob5@gmail.com, and phone number +1 333 444 5556."
+                ),
+            },
+            {"role": "user", "content": "Yeah, it's correct."},
+            {"role": "user", "content": "Please go ahead."},
+        ]
+        self.assertTrue(_caller_explicitly_confirmed_booking(messages))
+
+    def test_please_go_ahead_after_contact_confirmation_alone_is_not_booking_consent(self):
+        messages = [
+            {"role": "assistant", "content": "Your phone number is +1 333 444 5556. Is that correct?"},
+            {"role": "user", "content": "Please go ahead."},
+        ]
+        self.assertFalse(_caller_explicitly_confirmed_booking(messages))
+
+    def test_vague_slot_acceptance_is_not_booking_consent(self):
+        messages = [
+            {"role": "assistant", "content": "Monday, January 4 at 1:30 PM is available. Does that time work?"},
+            {"role": "user", "content": "That works."},
+        ]
+        self.assertFalse(_caller_explicitly_confirmed_booking(messages))
+
+    def test_direct_hang_up_requires_farewell_but_not_an_extra_closure_question(self):
+        messages = [
+            {"role": "user", "content": "Hang up."},
+            {"role": "assistant", "content": "Thank you for calling. Goodbye."},
+        ]
+        self.assertTrue(_finish_call_is_authorized(messages))
+        self.assertFalse(_finish_call_is_authorized([{"role": "user", "content": "Hang up."}]))
+
+    def test_normal_closure_still_requires_question_and_spoken_goodbye(self):
+        messages = [
+            {"role": "assistant", "content": "Is there anything else I can help you with today?"},
+            {"role": "user", "content": "Nothing else, thank you."},
+            {"role": "assistant", "content": "Thank you for calling. Goodbye."},
+        ]
+        self.assertTrue(_finish_call_is_authorized(messages))
+        self.assertFalse(_finish_call_is_authorized([
+            {"role": "user", "content": "Nothing else, thank you."},
+            {"role": "assistant", "content": "Goodbye."},
+        ]))
+
     def test_booking_intent_skips_irrelevant_screening_and_asks_one_field_at_a_time(self):
         prompt = _legal_intake_prompt_context({
             "tenant_id": "00000000-0000-4000-8000-000000000001",
@@ -56,6 +112,8 @@ class VoiceRuntimeConfigTests(unittest.TestCase):
         self.assertIn("Never combine callback number", prompt)
         self.assertIn("and email", prompt)
         self.assertIn("collect consecutive fragments as one answer", prompt)
+        self.assertIn("Would you like me to book this consultation now?", prompt)
+        self.assertIn('If the caller directly says "hang up"', prompt)
 
     def test_prompt_does_not_reconfirm_contact_details_after_they_are_verified(self):
         prompt = _legal_intake_prompt_context({

@@ -157,6 +157,7 @@ def _voice_google_http_options() -> HttpOptions:
 # one guarded retry or speaks a deterministic fallback instead of leaving dead air.
 VOICE_LLM_STREAM_IDLE_TIMEOUT_SECONDS = 8.0
 VOICE_USER_TURN_STOP_TIMEOUT_SECONDS = 5.0
+LIVE_VAD_STOP_SECONDS = 0.2
 # Keep only a tiny conversational cadence; longer fixed pauses compound model and
 # provider latency on every caller turn.
 HUMAN_RESPONSE_PAUSE_SECONDS = 0.15
@@ -374,7 +375,7 @@ def _live_voice_user_aggregator_params() -> LLMUserAggregatorParams:
     activity_end events and flushes a short pre-roll at speech onset.
     """
     return LLMUserAggregatorParams(
-        vad_analyzer=SileroVADAnalyzer(params=VADParams(stop_secs=0.5)),
+        vad_analyzer=SileroVADAnalyzer(params=VADParams(stop_secs=LIVE_VAD_STOP_SECONDS)),
         user_turn_stop_timeout=VOICE_USER_TURN_STOP_TIMEOUT_SECONDS,
         empty_user_turn=None,
     )
@@ -718,7 +719,7 @@ def _message_text(content: Any) -> str:
 
 
 def _caller_explicitly_confirmed_booking(messages: Any) -> bool:
-    """Require an affirmative caller turn immediately after a booking-confirmation prompt."""
+    """Require an affirmative caller turn tied to the exact appointment slot."""
     if not isinstance(messages, list):
         return False
     user_index = next(
@@ -733,9 +734,16 @@ def _caller_explicitly_confirmed_booking(messages: Any) -> bool:
     caller_text = _message_text(messages[user_index].get("content")).casefold().strip()
     if not caller_text:
         return False
+
+    direct_proceed = bool(re.match(
+        r"^(?:(?:yes|yeah|yep)[, ]+)?(?:please\s+)?"
+        r"(?:go ahead|proceed|book it|please book|book that|do it|you can book|you may book)\b",
+        caller_text,
+    ))
     affirmative = re.match(
         r"^(?:yes|yeah|yep|correct|that's right|that is right|sounds good|okay|ok|"
-        r"book it|please book|go ahead|proceed|confirm(?:ed)?|i confirm|"
+        r"book it|please book|go ahead|please go ahead|proceed|please proceed|"
+        r"you can book|you may book|confirm(?:ed)?|i confirm|"
         r"it's correct|it is correct|that's correct|that is correct|"
         r"it's right|that's right|i do|we do|i agree|i approve|approved|"
         r"looks correct|looks right)\b",
@@ -744,8 +752,8 @@ def _caller_explicitly_confirmed_booking(messages: Any) -> bool:
     if not affirmative:
         return False
 
-    # Voice transcription can split one spoken assistant sentence across
-    # multiple context entries. Join the immediately preceding assistant turn.
+    # Voice transcription can split assistant speech into several context
+    # entries and adjacent caller utterances into separate user messages.
     assistant_parts: list[str] = []
     for item in reversed(messages[:user_index]):
         if not isinstance(item, dict):
@@ -756,7 +764,7 @@ def _caller_explicitly_confirmed_booking(messages: Any) -> bool:
             if part:
                 assistant_parts.append(part)
             continue
-        if role in {"system", "developer"}:
+        if role in {"system", "developer", "user"}:
             continue
         break
     assistant_text = " ".join(reversed(assistant_parts)).casefold()
@@ -770,8 +778,31 @@ def _caller_explicitly_confirmed_booking(messages: Any) -> bool:
     appointment_terms = r"\b(appointment|consultation|booking|book|slot|time)\b"
     contact_terms = r"\b(phone|number|email|contact|country|address|callback)\b"
 
-    # A yes to a phone/email/callback read-back is not appointment consent,
-    # even if the same assistant turn mentioned scheduling earlier.
+    asks_to_book = bool(re.search(
+        r"\b(?:to confirm|confirm|shall i book|would you like (?:me to )?book|"
+        r"should i book|do you want (?:me to )?book|please confirm)\b",
+        assistant_text,
+    ))
+    refers_to_appointment = bool(re.search(appointment_terms, assistant_text))
+    has_concrete_date = bool(re.search(
+        r"\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+        r"january|february|march|april|may|june|july|august|september|october|november|december|"
+        r"20\d{2}-\d{2}-\d{2})\b",
+        assistant_text,
+    ))
+    has_concrete_time = bool(re.search(
+        r"\b\d{1,2}(?::|\s)\d{2}\s*(?:a\.?m\.?|p\.?m\.?)\b|"
+        r"\b\d{1,2}\s*(?:a\.?m\.?|p\.?m\.?)\b",
+        assistant_text,
+    ))
+
+    # Explicit "please go ahead" may follow a multi-sentence read-back whose
+    # last sentence repeats contact details. Accept only with a concrete
+    # appointment confirmation in that same assistant turn.
+    if direct_proceed:
+        return asks_to_book and refers_to_appointment and has_concrete_date and has_concrete_time
+
+    # A yes to a phone/email read-back is not appointment consent.
     if re.search(contact_terms, last_sentence) and not re.search(appointment_terms, last_sentence):
         return False
 
@@ -781,18 +812,18 @@ def _caller_explicitly_confirmed_booking(messages: Any) -> bool:
             return False
         confirmation_context = previous_sentence + " " + last_sentence
 
-    asks_to_book = bool(re.search(
-        r"\b(confirm|is that correct|is this correct|is that right|"
+    asks_to_book_in_final_question = bool(re.search(
+        r"\b(?:confirm|is that correct|is this correct|is that right|"
         r"shall i book|would you like (?:me to )?book|should i book|"
         r"would you like (?:this|that) (?:time|appointment)|"
         r"does (?:this|that) (?:time|appointment) work)\b",
         confirmation_context,
     ))
-    refers_to_appointment = bool(re.search(appointment_terms, confirmation_context))
-    return asks_to_book and refers_to_appointment
+    return asks_to_book_in_final_question and bool(re.search(appointment_terms, confirmation_context))
+
 
 def _finish_call_is_authorized(messages: list[Any]) -> bool:
-    """Require a closure question, explicit caller confirmation, and a spoken goodbye."""
+    """Authorize a spoken goodbye after normal closure or an explicit hang-up request."""
     conversation: list[tuple[str, str]] = []
     for message in messages:
         if not isinstance(message, dict):
@@ -815,7 +846,24 @@ def _finish_call_is_authorized(messages: list[Any]) -> bool:
     if last_user_index is None:
         return False
 
-    caller_reply = conversation[last_user_index][1].casefold()
+    caller_reply = conversation[last_user_index][1].casefold().strip()
+    assistant_after_reply = " ".join(
+        text for role, text in conversation[last_user_index + 1:] if role in {"assistant", "model"}
+    ).casefold()
+    delivered_goodbye = bool(re.search(
+        r"\b(goodbye|bye for now|take care|have a (?:good|great|wonderful) day|"
+        r"thank you for calling|thanks for calling)\b",
+        assistant_after_reply,
+    ))
+
+    direct_hangup = bool(re.match(
+        r"^(?:please\s+)?(?:hang\s*up|end (?:the )?(?:test )?call|disconnect|"
+        r"stop (?:the )?call|goodbye|bye(?: for now| now)?)\b",
+        caller_reply,
+    ))
+    if direct_hangup:
+        return delivered_goodbye
+
     caller_confirms = bool(re.search(
         r"\b(?:that's all|that is all|nothing else|no more questions|no further questions|"
         r"i'm all set|im all set|i am all set|all set|i'm done|im done|that'll be all|"
@@ -832,20 +880,10 @@ def _finish_call_is_authorized(messages: list[Any]) -> bool:
         ),
         "",
     ).casefold()
-    assistant_after_reply = " ".join(
-        text for role, text in conversation[last_user_index + 1:] if role in {"assistant", "model"}
-    ).casefold()
-    # Only the immediately preceding assistant prompt can authorize a "no" answer.
-    # An old closure question must not make a later unrelated "no" end the call.
     asked_to_close = bool(re.search(
         r"\b(anything else|anything more|any other questions|anything i can help|"
         r"anything else i can help|ready to finish|ready to end|shall i finish)\b",
         last_assistant_before_reply,
-    ))
-    delivered_goodbye = bool(re.search(
-        r"\b(goodbye|bye for now|take care|have a (?:good|great|wonderful) day|"
-        r"thank you for calling|thanks for calling)\b",
-        assistant_after_reply,
     ))
     return asked_to_close and delivered_goodbye
 
@@ -989,11 +1027,14 @@ CONVERSATION STATE AND TURN-TAKING:
   acknowledgement or a natural transition is enough. Avoid filler and unnecessary summaries.
 - Once the caller has supplied a field and you have confirmed it, treat it as collected. Do not
   read it back again or ask for confirmation again unless the caller corrects it or a tool rejects it.
-- For an initial consultation, read back the exact date, time, time zone and contact details,
-  then obtain one clear spoken confirmation from the caller. Natural direct answers such as
-  "yes", "it's correct", "that's correct", "I do", or "I confirm" count when they answer that
-  final booking-confirmation question. Once confirmed, submit the booking once; no browser/dashboard
-  confirmation is required. Never treat a model inference, silence, or an earlier answer as consent.
+- For an initial consultation, read back the exact date, time, time zone and contact details.
+  After the complete read-back, ask one distinct final question and make it the last question:
+  "Would you like me to book this consultation now?" Wait for the caller's answer to that question.
+  A clear "yes", "please go ahead", "go ahead", "please proceed", or "book it" is explicit consent
+  when it directly follows this appointment-specific question. A yes to a phone, email, or other
+  contact-detail read-back is not booking consent. Once confirmed, submit the booking once; no
+  browser/dashboard confirmation is required. Never treat silence, an inference, or earlier consent
+  as authorization.
 - If a booking tool reports required calendar fields, ask for only the next missing field, one at a
   time. Include only the exact caller answers in booking_fields_responses; never fabricate them.
 - If the caller says "revoke", "cancel", "stop", "don't book", or otherwise withdraws consent while
@@ -1075,7 +1116,9 @@ HUMAN HANDOFF AND CALL COMPLETION:
 - After intake is complete, ask: "Is there anything else I can help you with today?" Continue if
   needed. Only when the caller clearly has no further request, thank them, give a brief goodbye,
   then invoke finish_call. Do not end the call before the goodbye finishes.
-  If silent or unclear, ask once whether they are ready to finish.
+- If the caller directly says "hang up", "end the call", "disconnect", or "goodbye", acknowledge
+  the request with a brief farewell and invoke finish_call immediately. Do not ask another question
+  or restart the closure sequence.
 """
 
 
@@ -1646,6 +1689,12 @@ async def _run_session(
         fingerprint: str | None = None
         provider_create_started = False
         try:
+            record_diagnostic(
+                "booking_tool_started",
+                provider="agent",
+                caller_turn=turn_diagnostics["turn"],
+                create_requested=False,
+            )
             name = _clean_text(params.arguments.get("prospective_client_name"), "prospective_client_name", max_len=120)
             email = _clean_email(params.arguments.get("prospective_client_email"))
             phone = _clean_phone(params.arguments.get("prospective_client_phone"), params.arguments.get("prospective_client_phone_country"))
@@ -1665,6 +1714,12 @@ async def _run_session(
             existing_booking = await booking_client.find_existing_booking(
                 attendee_email=email,
                 start=start,
+            )
+            record_diagnostic(
+                "booking_preflight_existing_checked",
+                provider="calcom",
+                result="existing" if existing_booking is not None else "not_found",
+                caller_turn=turn_diagnostics["turn"],
             )
             if existing_booking is not None:
                 logged = False
@@ -1704,6 +1759,12 @@ async def _run_session(
                 return
 
             slot = await find_bookable_slot(start)
+            record_diagnostic(
+                "booking_preflight_slot_checked",
+                provider="calcom",
+                available=slot is not None,
+                caller_turn=turn_diagnostics["turn"],
+            )
             if slot is None:
                 record_diagnostic(
                     "booking_preflight_rejected",
@@ -1723,6 +1784,13 @@ async def _run_session(
             # Read the event type's real required questions before asking the
             # user to approve a booking that would fail validation.
             event_fields = await configured_booking_fields()
+            record_diagnostic(
+                "booking_preflight_fields_loaded",
+                provider="calcom",
+                field_count=len(event_fields),
+                required_field_count=sum(1 for field in event_fields if isinstance(field, dict) and field.get("required") is True),
+                caller_turn=turn_diagnostics["turn"],
+            )
             supplied_raw = params.arguments.get("booking_fields_responses")
             if supplied_raw is None:
                 supplied_raw = {}
@@ -1835,6 +1903,11 @@ async def _run_session(
                 })
                 return
 
+            record_diagnostic(
+                "booking_caller_consent_verified",
+                provider="agent",
+                caller_turn=turn_diagnostics["turn"],
+            )
             duration_seconds = int((slot[1] - slot[0]).total_seconds())
             if duration_seconds <= 0 or duration_seconds % 60:
                 raise CalComError("Cal.com returned a slot with an invalid duration")
@@ -1965,6 +2038,12 @@ async def _run_session(
                 return
 
             latest_slot = await find_bookable_slot(start)
+            record_diagnostic(
+                "booking_preflight_final_slot_checked",
+                provider="calcom",
+                available=latest_slot == slot,
+                caller_turn=turn_diagnostics["turn"],
+            )
             if latest_slot != slot:
                 record_diagnostic(
                     "booking_preflight_rejected",
@@ -1987,6 +2066,14 @@ async def _run_session(
             # immediately before the external booking write.
             if not latest_caller_confirmed_booking():
                 booking_attempts[fingerprint]["status"] = "declined"
+                record_diagnostic(
+                    "booking_consent_revalidation_failed",
+                    severity="warning",
+                    code="booking_consent_changed",
+                    provider="agent",
+                    create_requested=False,
+                    caller_turn=turn_diagnostics["turn"],
+                )
                 await emit_booking_result(calendar_booked=False, error_code="booking_consent_changed")
                 await params.result_callback({
                     "ok": False,
@@ -2088,6 +2175,30 @@ async def _run_session(
             })
             await emit_booking_result(calendar_booked=True, dashboard_saved=logged)
             await params.result_callback(success_result)
+        except asyncio.CancelledError:
+            # The websocket or model may stop while a tool is active. Distinguish
+            # a preflight cancellation (no POST) from an uncertain provider write.
+            cancelled_after_provider_write = provider_create_started
+            if fingerprint and fingerprint in booking_attempts:
+                booking_attempts[fingerprint].update({
+                    "status": "uncertain" if cancelled_after_provider_write else "failed",
+                    "errorCode": "calendar_booking_outcome_uncertain" if cancelled_after_provider_write else "booking_preflight_interrupted",
+                })
+            record_diagnostic(
+                "booking_tool_cancelled",
+                severity="error" if cancelled_after_provider_write else "warning",
+                code="calendar_booking_outcome_uncertain" if cancelled_after_provider_write else "booking_preflight_interrupted",
+                provider="calcom" if cancelled_after_provider_write else "agent",
+                create_requested=cancelled_after_provider_write,
+                caller_turn=turn_diagnostics["turn"],
+            )
+            tool_logger.warning(
+                "Calendar booking tool cancelled (session=%s provider_create_started=%s caller_turn=%d)",
+                session_id,
+                cancelled_after_provider_write,
+                turn_diagnostics["turn"],
+            )
+            raise
         except (ValueError, CalComError) as exc:
             error_code = getattr(exc, "code", "calendar_validation_error")
             record_diagnostic(
@@ -2350,7 +2461,7 @@ async def _run_session(
         ),
         FunctionSchema(
             name="finish_call",
-            description="End the browser test only after the caller has clearly said they need no further help and the assistant has already delivered a brief polite goodbye. Never use this immediately after booking or while the caller may still need assistance.",
+            description="After the assistant has delivered a brief polite goodbye, end the browser test when the caller either explicitly asks to hang up/end the call or confirms they need no further help. For a direct hang-up request, do not ask another closure question. Never use while a booking or other action is still in progress.",
             properties={},
             required=[],
             handler=track_tool(finish_call, mutating=True),

@@ -289,6 +289,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   const prewarmStartRequestedRef = useRef(false);
   const prewarmServerReadyRef = useRef(false);
   const prewarmTransportReadyRef = useRef(false);
+  const prewarmRetryTimerRef = useRef<number | null>(null);
+  const prewarmRetryCountRef = useRef(0);
+  const shouldRewarmAfterCallRef = useRef(false);
   const heartbeatRef = useRef<number | null>(null);
   const recoveryTimerRef = useRef<number | null>(null);
   const rolloverTimerRef = useRef<number | null>(null);
@@ -605,6 +608,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     return () => {
       cancelled = true;
       if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+      if (prewarmRetryTimerRef.current !== null) window.clearTimeout(prewarmRetryTimerRef.current);
+      prewarmRetryTimerRef.current = null;
       window.clearTimeout(timeout);
       healthController.abort();
       tokenController.abort();
@@ -921,6 +926,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
 
   async function start(options: { resume?: boolean; textOnly?: boolean; prewarm?: boolean } = {}) {
     if (startingRef.current || clientRef.current) return;
+    if (prewarmRetryTimerRef.current !== null) window.clearTimeout(prewarmRetryTimerRef.current);
+    prewarmRetryTimerRef.current = null;
     const selectedTextOnly = options.textOnly ?? textOnlyRef.current;
     const prewarmSession = options.prewarm === true && !selectedTextOnly;
     let prewarmActivated = false;
@@ -1196,7 +1203,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
             endCallTimerRef.current = null;
             clearTurnResponseTimer();
-            if (prewarmSession && !prewarmActivated && !wasIntentionalEnd && !sessionFailed) {
+            if (prewarmSession && !prewarmActivated && !wasIntentionalEnd && !sessionFailed && !runController.signal.aborted) {
               runController.abort();
               if (runAbortRef.current === runController) runAbortRef.current = null;
               if (clientRef.current === client) clientRef.current = null;
@@ -1211,11 +1218,30 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               heartbeatRef.current = null;
               if (rolloverTimerRef.current !== null) window.clearTimeout(rolloverTimerRef.current);
               rolloverTimerRef.current = null;
-              setPrewarming(false);
               setPrewarmReady(false);
-              setError('The background voice session was interrupted. Start the voice test to reconnect.');
               voicePhaseRef.current = 'idle';
               setStatus('idle');
+              if (prewarmRetryCountRef.current < 2) {
+                prewarmRetryCountRef.current += 1;
+                setPrewarming(true);
+                setError('');
+                const retryDelayMs = 250 * prewarmRetryCountRef.current;
+                console.info('[CounselDesk voice startup]', {
+                  stage: 'idle-prewarm-refresh-scheduled',
+                  attempt: prewarmRetryCountRef.current,
+                  delayMs: retryDelayMs,
+                  at: new Date().toISOString(),
+                });
+                prewarmRetryTimerRef.current = window.setTimeout(() => {
+                  prewarmRetryTimerRef.current = null;
+                  if (!clientRef.current && !startingRef.current && !runAbortRef.current) {
+                    void start({ prewarm: true });
+                  }
+                }, retryDelayMs);
+              } else {
+                setPrewarming(false);
+                setError('The background voice session could not be refreshed. Start the voice test to reconnect.');
+              }
               return;
             }
             const shouldRecover = reconnectRequestedRef.current
@@ -1813,10 +1839,9 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
             if (intentionalEnd) {
               if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
-              endCallTimerRef.current = window.setTimeout(() => {
-                endCallTimerRef.current = null;
-                stop();
-              }, 3500);
+              endCallTimerRef.current = null;
+              stop();
+              return;
             }
           },
           onServerMessage: (data: unknown) => {
@@ -2230,6 +2255,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
               callLogIdRef.current = message.callLogId;
             }
             if (message.type === 'repair.session.prewarm.ready') {
+              prewarmRetryCountRef.current = 0;
               prewarmServerReadyRef.current = true;
               if (prewarmTransportReadyRef.current) {
                 setPrewarming(false);
@@ -2365,14 +2391,26 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
             }
             if (message.type === 'repair.call.end') {
               intentionalEnd = true;
+              shouldRewarmAfterCallRef.current = true;
+              // Stop caller capture immediately; leave speaker playback alive for
+              // the farewell. Disconnect as soon as the final audio stops.
+              try {
+                void Promise.resolve(browserMediaManager.enableMic(false)).catch(() => {});
+              } catch {
+                // The transport disconnect below remains the final mic cleanup.
+              }
               if (endCallTimerRef.current !== null) window.clearTimeout(endCallTimerRef.current);
-              // onBotStoppedSpeaking normally closes after goodbye audio. This
-              // long fallback is only for a missing audio-stop callback.
+              if (!botSpeakingRef.current) {
+                endCallTimerRef.current = null;
+                stop();
+                return;
+              }
+              // Bound a missing playback-stop callback without leaving a live mic.
               endCallTimerRef.current = window.setTimeout(() => {
                 if (!intentionalEnd) return;
                 endCallTimerRef.current = null;
                 stop();
-              }, 30_000);
+              }, 8_000);
             }
             if (message.type === 'repair.escalation.requested') {
               setStatus('transfer_requested');
@@ -2892,6 +2930,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
   }
 
   function stop() {
+    const shouldRewarmAfterCall = shouldRewarmAfterCallRef.current;
+    shouldRewarmAfterCallRef.current = false;
     if (textSmokeRef.current.timeout !== null) window.clearTimeout(textSmokeRef.current.timeout);
     textSmokeRef.current = { running: false, step: 0, toolRequired: false, toolSeen: false, toolSucceeded: false, toolErrorCode: null, awaitingAssistantResponse: false, timeout: null };
     if (textScriptRef.current.timeout !== null) window.clearTimeout(textScriptRef.current.timeout);
@@ -2900,6 +2940,8 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     setTextSmokeRunning(false);
     startGenerationRef.current += 1;
     startingRef.current = false;
+    if (prewarmRetryTimerRef.current !== null) window.clearTimeout(prewarmRetryTimerRef.current);
+    prewarmRetryTimerRef.current = null;
     runAbortRef.current?.abort();
     runAbortRef.current = null;
     activatePrewarmedSessionRef.current = null;
@@ -2938,6 +2980,18 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     setPending(null);
     pendingRef.current = null;
     approvalInFlightRef.current = false;
+    if (shouldRewarmAfterCall && !textOnly) {
+      prewarmRetryCountRef.current = 0;
+      setPrewarming(true);
+      setPrewarmReady(false);
+      setError('');
+      prewarmRetryTimerRef.current = window.setTimeout(() => {
+        prewarmRetryTimerRef.current = null;
+        if (!clientRef.current && !startingRef.current && !runAbortRef.current) {
+          void start({ prewarm: true });
+        }
+      }, 250);
+    }
   }
 
   function decide(approved: boolean) {

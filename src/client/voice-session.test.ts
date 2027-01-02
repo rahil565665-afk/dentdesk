@@ -82,6 +82,31 @@ test('booking failures explain whether the agent stopped before Cal.com or Cal.c
   assert.match(source, /booking result is not confirmed/i);
 });
 
+test('idle prewarm sessions automatically reconnect before the next voice-test click', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  assert.match(source, /prewarmRetryTimerRef/);
+  assert.match(source, /prewarmRetryCountRef\.current < 2/);
+  assert.match(source, /idle-prewarm-refresh-scheduled/);
+  assert.match(source, /void start\(\{ prewarm: true \}\)/);
+  assert.match(source, /shouldRewarmAfterCallRef/);
+});
+
+test('call-end signal disables caller microphone and disconnects after farewell playback', () => {
+  const source = readFileSync(new URL('./VoiceTester.tsx', import.meta.url), 'utf8');
+  const callEndStart = source.indexOf("if (message.type === 'repair.call.end')");
+  const callEndEnd = source.indexOf("if (message.type === 'repair.escalation.requested')", callEndStart);
+  assert.ok(callEndStart >= 0 && callEndEnd > callEndStart);
+  const callEnd = source.slice(callEndStart, callEndEnd);
+  assert.match(callEnd, /browserMediaManager\.enableMic\(false\)/);
+  assert.match(callEnd, /if \(!botSpeakingRef\.current\)/);
+  assert.match(callEnd, /\}, 8_000\)/);
+  const stoppedStart = source.indexOf('onBotStoppedSpeaking: () =>');
+  const stoppedEnd = source.indexOf('onServerMessage: (data: unknown) =>', stoppedStart);
+  const stopped = source.slice(stoppedStart, stoppedEnd);
+  assert.match(stopped, /if \(intentionalEnd\)[\s\S]*?stop\(\)/);
+  assert.doesNotMatch(stopped, /3500/);
+});
+
 test('voice heartbeat checks run every five seconds and use a thirty-second acknowledgement threshold', () => {
   assert.equal(VOICE_HEARTBEAT_INTERVAL_MS, 5_000);
   assert.equal(VOICE_HEARTBEAT_TIMEOUT_MS, 30_000);
