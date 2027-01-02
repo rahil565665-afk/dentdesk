@@ -1006,6 +1006,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
     if (!prewarmSession) prewarmStartRequestedRef.current = true;
     startingRef.current = true;
     const runController = new AbortController();
+    let prewarmClient: PipecatClient | null = null;
     let prewarmGreetingGuardTimer: number | null = null;
     let prewarmRefreshTimer: number | null = null;
     const clearPrewarmRefreshTimer = () => {
@@ -1018,12 +1019,12 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
       // Refresh before the server expires an unused prewarm at 90 seconds.
       prewarmRefreshTimer = window.setTimeout(() => {
         prewarmRefreshTimer = null;
-        const currentClient = clientRef.current;
+        const currentClient = prewarmClient;
         if (
           prewarmActivated
           || runController.signal.aborted
           || !currentClient
-          || currentClient !== client
+          || currentClient !== clientRef.current
         ) return;
         console.info('[CounselDesk voice startup]', {
           stage: 'idle-prewarm-proactive-refresh',
@@ -2456,6 +2457,7 @@ export function VoiceTester({ tenant }: { tenant: Company }) {
           },
         },
       });
+      prewarmClient = client;
       clientForStartupMetrics = client;
       clientRef.current = client;
       setAudioClient(client);
