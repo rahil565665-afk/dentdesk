@@ -296,21 +296,6 @@ def _opening_greeting(config: dict[str, Any]) -> str:
     return f"{greeting} {identity}"
 
 
-def _opening_greeting_request(greeting: str) -> str:
-    """Create a real user turn that makes Gemini Live speak the opening greeting.
-
-    Developer messages are folded into Gemini's system instruction by Pipecat's
-    adapter. A developer-only context therefore contains no user turn to complete,
-    so Gemini Live silently produces no opening response. Keep this bootstrap turn
-    internal to the model context; it is not caller-supplied transcript text.
-    """
-    return (
-        "Start this call now. Speak the following opening greeting exactly once, "
-        "without adding a preamble or extra question, then listen for the caller: "
-        + greeting
-    )
-
-
 def _claim_client_ready(session_diagnostics: dict[str, Any]) -> bool:
     """Make the client-ready initialization (including the opening greeting) exactly once."""
     if session_diagnostics.get("client_ready") is True:
@@ -3164,16 +3149,13 @@ RECOVERED SESSION SAFETY (highest priority):
             session_diagnostics["call_started"] = True
             greeting = _opening_greeting(clinic)
             if use_live_voice:
-                # Gemini Live needs a user turn to trigger the initial response.
-                # Developer-only context is promoted to system_instruction by the
-                # Pipecat adapter and does not cause the model to speak.
-                context.add_message({"role": "user", "content": _opening_greeting_request(greeting)})
-                record_diagnostic(
-                    "opening_greeting_request_queued",
-                    code="opening_greeting_user_turn_queued",
-                    provider="gemini",
-                    char_count=len(greeting),
-                )
+                context.add_message({
+                    "role": "developer",
+                    "content": (
+                        "Begin this call now. Speak the following opening greeting exactly once, "
+                        "without adding a preamble or extra question, then listen for the caller: " + greeting
+                    ),
+                })
                 await worker.queue_frames([LLMRunFrame()])
             else:
                 await worker.queue_frames([TTSSpeakFrame(greeting)])
@@ -3591,14 +3573,13 @@ RECOVERED SESSION SAFETY (highest priority):
             "RTVI client-ready received; speaking the single opening greeting"
         )
         if use_live_voice:
-            # Use the same explicit user-turn bootstrap as the prewarmed path.
-            context.add_message({"role": "user", "content": _opening_greeting_request(greeting)})
-            record_diagnostic(
-                "opening_greeting_request_queued",
-                code="opening_greeting_user_turn_queued",
-                provider="gemini",
-                char_count=len(greeting),
-            )
+            context.add_message({
+                "role": "developer",
+                "content": (
+                    "Begin this call now. Speak the following opening greeting exactly once, "
+                    "without adding a preamble or extra question, then listen for the caller: " + greeting
+                ),
+            })
             await worker.queue_frames([LLMRunFrame()])
         else:
             await worker.queue_frames([TTSSpeakFrame(greeting)])
