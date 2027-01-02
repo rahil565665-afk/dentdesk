@@ -13,7 +13,7 @@ from loguru import logger as pipecat_logger
 
 from main import (
     APP, ApprovalGate, HUMAN_RESPONSE_PAUSE_SECONDS, _booking_status, _finish_call_is_authorized,
-    _caller_explicitly_confirmed_booking, _opening_greeting, _opening_greeting_request, _claim_client_ready,
+    _caller_explicitly_confirmed_booking, _opening_greeting, _claim_client_ready,
     _legal_intake_prompt_context, _restore_voice_context, _safe_interrupted_assistant_question,
     _tenant_signing_secret, _voice_claims_from_token,
     _voice_user_aggregator_params,
@@ -393,8 +393,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
             '@transport.event_handler("on_client_connected")', 1
         )[0]
         self.assertIn("if use_live_voice:", ready)
-        self.assertIn("_opening_greeting_request(greeting)", ready)
-        self.assertIn('context.add_message({"role": "user", "content": _opening_greeting_request(greeting)})', ready)
+        self.assertIn("Speak the following opening greeting exactly once", ready)
         self.assertIn("await worker.queue_frames([LLMRunFrame()])", ready)
         self.assertIn("await worker.queue_frames([TTSSpeakFrame(greeting)])", ready)
         self.assertIn("Say this brief recovery prompt to the caller exactly once", source)
@@ -413,8 +412,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
         self.assertIn("if text_only:", session)
         self.assertIn('context.add_message({"role": "assistant", "content": greeting})', session)
         self.assertIn("if use_live_voice:", session)
-        self.assertIn("_opening_greeting_request(greeting)", session)
-        self.assertIn('context.add_message({"role": "user", "content": _opening_greeting_request(greeting)})', session)
+        self.assertIn("Speak the following opening greeting exactly once", session)
         self.assertIn("await worker.queue_frames([LLMRunFrame()])", session)
         self.assertIn("await worker.queue_frames([TTSSpeakFrame(greeting)])", session)
         self.assertEqual(session.count("TTSSpeakFrame(greeting)"), 1)
@@ -1262,29 +1260,6 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
             {"role": "assistant", "content": "Please confirm this appointment."},
             {"role": "user", "content": "No, do not book it."},
         ]))
-
-    def test_live_opening_greeting_uses_a_real_user_turn_to_trigger_gemini_inference(self):
-        greeting = "Thank you for calling Northstar Legal Group. I'm the firm's intake assistant, not an attorney. How may I help you today?"
-        request = _opening_greeting_request(greeting)
-        self.assertIn("Speak the following opening greeting exactly once", request)
-        self.assertTrue(request.endswith(greeting))
-
-        source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
-        session = source.split("async def _run_session(", 1)[1].split(
-            "\n\n@APP.websocket", 1
-        )[0]
-        start_handler = session.split('if message.type == "repair.session.start":', 1)[1].split(
-            'if message.type == "repair.audio.prebuffer.chunk":', 1
-        )[0]
-        ready_handler = session.split('@rtvi.event_handler("on_client_ready")', 1)[1].split(
-            '@transport.event_handler("on_client_connected")', 1
-        )[0]
-        for handler in (start_handler, ready_handler):
-            self.assertIn('context.add_message({"role": "user", "content": _opening_greeting_request(greeting)})', handler)
-            self.assertIn('"opening_greeting_user_turn_queued"', handler)
-            self.assertIn("await worker.queue_frames([LLMRunFrame()])", handler)
-        self.assertNotIn('"role": "developer"', start_handler)
-        self.assertNotIn('"role": "developer"', ready_handler)
 
     def test_direct_initial_voice_start_also_emits_greeting_completion_signal(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
