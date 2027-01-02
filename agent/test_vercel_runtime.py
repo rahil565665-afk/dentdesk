@@ -1271,7 +1271,7 @@ class SharedVercelVoiceRuntimeTests(unittest.TestCase):
 
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
         session = source.split("async def _run_session(", 1)[1].split(
-            "\\n\\n@APP.websocket", 1
+            "\n\n@APP.websocket", 1
         )[0]
         start_handler = session.split('if message.type == "repair.session.start":', 1)[1].split(
             'if message.type == "repair.audio.prebuffer.chunk":', 1
