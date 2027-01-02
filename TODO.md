@@ -1,46 +1,70 @@
-# CounselDesk delivery checklist
+# CounselDesk engineering and production-validation checklist
 
-> **Production status — checked 25 December 2026:** PR #22 is merged as `6fbc5138134853fd756e1677a5922ee9ee51a726`; Production deployment `dpl_5EduqmGwc3F1UJfMzVZAhbeUrYDi` is `READY` and owns https://dentdesk-hobby-preview.vercel.app. Build/TypeScript checks, Node and Python CI suites, and HTTP health checks passed. Live first-time Supabase provisioning and provider-backed audio sessions remain external validation steps requiring a firm's project/token and provider credentials.
+> **Repository snapshot: 2 January 2027.** This file tracks the architecture present on `main` at commit `1faf8f81bb4a6242d0afbbd33788765729dcd37b`. It is not a statement that Production is currently running this commit. The live Vercel deployment and environment configuration were not independently verified during the repository sweep; confirm them in Vercel before making a release decision.
 
+## Implemented in the repository
 
-## Implemented in the corrective per-clinic architecture
+- [x] One Vercel project contains the Vite dashboard, Node/Express API, and shared Python/FastAPI/Pipecat voice runtime.
+- [x] Each firm keeps its workspace configuration, encrypted provider credentials, call/conversation records, appointments, and firm-local audit data in its own Supabase project.
+- [x] A separate central Supabase project stores the encrypted firm-connection registry and minimal encrypted directory snapshots in `counseldesk_directory`; it is not the source of truth for operational firm records.
+- [x] The central project schema is defined in `supabase/central-directory.sql`; per-firm schemas are versioned in `supabase/tenant-migrations/0001` through `0003`.
+- [x] Firm Supabase connection records and provider credentials are encrypted with AES-256-GCM using the stable `TENANT_CREDENTIAL_ENCRYPTION_KEY`. Legacy path-scoped connection cookies remain as a compatibility/migration path, not the current authoritative registry.
+- [x] Voice tokens are short-lived, tenant-bound, and signed using the shared Node/Python HKDF-SHA256 derivation rooted in `PLATFORM_JWT_SIGNING_SECRET`.
+- [x] Initial voice calls gate microphone capture until both the server greeting-completion signal and browser audio-playback completion have occurred. Failure to complete the greeting fails closed without opening the microphone.
+- [x] The Python voice runtime uses Gemini Live by default; browser-native speech synthesis is not used for greeting, responses, or recovery prompts.
+- [x] Initial consultation booking requires explicit spoken caller consent and server-side availability/duplicate checks. Reschedule and cancellation retain the browser approval flow.
+- [x] The six legal-intake tools run on the server; handoff is logged as call activity and does not itself notify staff or transfer a phone call.
+- [x] Text-only smoke testing uses the authenticated voice runtime without microphone/audio capture and is not a substitute for live audio testing.
+- [x] CI is configured for Node tests/build and Python tests/import checks in `.github/workflows/ci.yml`.
 
-- [x] One Vercel project hosts the dashboard, Node API, and shared Python/Pipecat voice function.
-- [x] Clinic onboarding creates a workspace only in the clinic's own Supabase project; it does not create a separate hosting service or deployment.
-- [x] No platform-wide Supabase project, central tenant registry, central membership database, or shared credential database.
-- [x] Each clinic project holds its own workspace configuration, encrypted provider credentials, call records, and consultation records.
-- [x] Browser-local clinic directory stores non-secret workspace labels and minimal setup summaries only.
-- [x] Connect existing clinic flow reads its workspace row from the clinic's own Supabase project; if absent, it attempts to recover the original clinic ID from that project's existing operational rows and seeds a minimal profile with the same ID.
-- [x] Clinic URL/key is stored in an encrypted HttpOnly per-clinic cookie; it is not put in localStorage or delivered as plaintext to Python.
-- [x] Python forwards only the selected clinic's opaque encrypted cookie to the signed Node bridge using task-local context.
-- [x] Tenant-bound short-lived voice tokens and HKDF-SHA256 signing-key derivation shared by Node and Python.
-- [x] Gemini, Cartesia, Cal.com, and retained Twilio credentials are encrypted and stored in that clinic's own Supabase project.
-- [x] Two additive per-clinic migrations establish the operational schema and workspace/integration tables.
-- [x] Voice tester uses the shared same-origin Vercel endpoint.
-- [x] Vercel Hobby WebSocket duration is configured to 300 seconds and explained in the UI.
+## Validation still required before external/client-facing use
 
-## Cutover and validation
+- [ ] Verify that the active Vercel Production deployment is built from the intended `main` commit and is healthy. A passing repository build is not proof of a current Production release.
+- [ ] Confirm Production has the required server-only variables: `DASHBOARD_ADMIN_PASSCODE`, `DASHBOARD_SESSION_SECRET`, `PLATFORM_JWT_SIGNING_SECRET`, `TENANT_CREDENTIAL_ENCRYPTION_KEY`, `PLATFORM_SUPABASE_URL`, `PLATFORM_SUPABASE_SECRET_KEY`, and `APP_PUBLIC_URL`. Never paste or commit their values.
+- [ ] Confirm the central Supabase project has `supabase/central-directory.sql` applied and that RLS/service-role access is correct.
+- [ ] Confirm each firm's database has migrations 0001, 0002, and 0003 and a schema version supported by the voice runtime.
+- [ ] Exercise two different firm Supabase projects in one browser and verify firm A cannot access firm B's settings, provider secrets, calls, appointments, or diagnostics.
+- [ ] Exercise add/connect/reconnect/disconnect, encrypted-record recovery on a second device, expired/revoked credentials, browser reload, and tenant-key backup/rotation procedures.
+- [ ] Run a real browser voice call with a test firm: greeting-first microphone gate, permissions denied, no audio device, first caller turn, interruption/barge-in, recovery, reconnect, and session rollover.
+- [ ] Run provider-backed Gemini Live and Cal.com tests. Validate exact availability, initial consultation booking after spoken consent, a no-consent rejection, an availability change during preflight, duplicate submission prevention, reschedule approval, cancellation approval, and uncertain provider outcomes.
+- [ ] Confirm that handoff wording and UI remain truthful: a handoff request is only saved metadata unless a separate notification/telephony integration is implemented.
+- [ ] Run concurrency/load, privacy, security, and legal review before real client call traffic.
 
-- [x] Automatically provision both per-clinic schema migrations during Add Law Firm, using the Supabase Management API only when the project has not already been provisioned.
-- [x] Make migration provisioning resumable by checking Supabase migration history before applying any missing migration.
-- [x] Collect a separate project-scoped Supabase Management API token in each firm's Add Law Firm request (only when its schema is not already installed); never reuse a shared environment token.
-- [ ] Preserve the existing DASHBOARD_SESSION_SECRET and TENANT_CREDENTIAL_ENCRYPTION_KEY values.
-- [ ] Configure only the required server-side Vercel variables. Do not add PLATFORM_SUPABASE_URL or PLATFORM_SUPABASE_SECRET_KEY.
-- [ ] Use Connect existing clinic to reconnect every clinic in each browser/device that needs access; it can recover an old clinic ID from operational rows, but a profile must be completed if it seeds a placeholder.
-- [ ] Re-enter clinic configuration and provider keys that existed only in the old Cloudflare D1 registry or per-firm Render environments.
-- [ ] Verify existing call/consultation records remain visible in each clinic's existing Supabase project.
-- [ ] Run two-clinic isolation tests with separate Supabase projects.
-- [ ] Test connection expiry, disconnect/reconnect, key rotation, browser reload, and a second device.
-- [ ] Run live Gemini voice tests and Cartesia tests if enabled.
-- [ ] Validate microphone permissions, interruptions, disconnect behavior, and the Hobby five-minute session limit.
-- [ ] Validate Cal.com availability, booking, rescheduling, and cancellation using test calendars.
-- [ ] Complete privacy, security, legal, and load reviews before real client-facing call operations.
-- [ ] Before enabling client-facing voice intake, complete a real first-time clinic setup with a scoped Supabase Management API token, then test a live Gemini or Cartesia browser call. Roll back the Production alias if either fails.
+## Security and product work still outstanding
 
-## Known limits
+- [ ] Replace or supplement the in-memory login-attempt map in `src/server/auth/passcode.ts` with a shared/distributed rate limiter before treating brute-force protection as production-grade. Current protection is limited to a warm Node process and may reset on a serverless cold start or be independent across instances.
+- [ ] Design and implement real user identities, invitations, per-firm membership, and tenant-scoped role enforcement before onboarding multiple independent law-firm users. The current login issues one global platform-admin identity.
+- [ ] Review session expiry, cookie policy, origin checks, passcode reset/rotation, and audit trails as a complete authentication lifecycle.
+- [ ] Confirm backup and recovery procedures for the central directory and all per-firm databases. Preserve `TENANT_CREDENTIAL_ENCRYPTION_KEY`; losing or changing it without a planned re-encryption migration can make saved encrypted connections/provider credentials unreadable.
+- [ ] Revisit the Hobby 300-second function-duration limit and session rollover behavior before longer calls or production call-center use.
 
-- No central registry means a new browser/device must reconnect each clinic independently.
-- The current dashboard is a single passcode-admin workflow; per-clinic user membership management is not implemented.
-- Vercel Hobby's maximum function duration is 300 seconds; a voice WebSocket may end at the five-minute limit.
-- The app is a browser voice-test/intake workflow; it does not implement PSTN/phone transport.
-- Historical clinic directory rows/provider keys stored only in the old registry/runtime could not be exported from the connected Cloudflare account. Clinic operational records in each clinic's own Supabase project are not deleted by this change.
+## Known scope boundaries
+
+- Browser-based voice test/intake only. PSTN/phone calling, phone transfer, staff notification, and live human handoff are not implemented.
+- The runtime is shared across firms; the central directory contains encrypted connection metadata, not operational firm records.
+- The application uses one shared passcode administrator today. Per-user access control is not implemented.
+- The voice session is subject to the configured Vercel function duration (currently 300 seconds in `vercel.json`); an application reconnect cannot remove the platform cap.
+- Text-only tests cannot validate microphone capture, speech recognition, audio playback, barge-in, or device behavior.
+- A successful CI run does not establish live Google quota/capacity, Cal.com account configuration, Supabase connectivity/isolation, or browser-device compatibility.
+
+## Open pull requests reviewed
+
+- [ ] PR [#15](https://github.com/rahil565665-afk/ConselDesk/pull/15) requires a deliberate reconciliation before any merge. At the time of this sweep it had diverged from `main` by 123 commits ahead and 234 behind, and changes core tenant storage, credentials, voice runtime, and scheduling. Do not merge it as a routine fast-forward.
+- [ ] PRs [#10](https://github.com/rahil565665-afk/ConselDesk/pull/10), [#9](https://github.com/rahil565665-afk/ConselDesk/pull/9), and [#8](https://github.com/rahil565665-afk/ConselDesk/pull/8) also remain open. Their older architecture goals must be compared to current `main` before considering them.
+- No existing PR was merged, closed, rebased, or force-updated during this sweep.
+
+## Recommended verification commands
+
+From the repository root:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm test
+pnpm build
+python -m compileall -q agent api/voice.py
+python -m unittest discover -s agent -p 'test_*.py'
+PYTHONPATH=agent python -c "from main import APP; from calcom import CalComClient; from scheduling import filter_slots_to_working_hours"
+python -c "from api.voice import app; assert hasattr(app, 'routes')"
+```
+
+For setup and architecture details, see [the current runtime architecture](docs/shared-vercel-runtime-architecture.md) and [the developer handoff](docs/DEVELOPMENT_HANDOFF.md).
