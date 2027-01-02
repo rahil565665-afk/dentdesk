@@ -1,119 +1,114 @@
-# Shared Vercel runtime and independent clinic Supabase architecture
+# Current shared Vercel runtime and tenant-data architecture
 
-> **Architecture rule:** There is no platform-wide Supabase project, central tenant registry, central membership database, or shared credential database. Each clinic connects its own Supabase project independently. All clinic workspace and operational data for that clinic lives in that clinic's project.
+> **Repository source of truth:** `main` at the 2 January 2027 sweep snapshot. This document supersedes older architecture notes that state there is no central Supabase registry, that firm connections are browser-local only, or that the microphone starts before the opening greeting.
+
+For the detailed audit snapshot, verification evidence, handoff notes, and outstanding risks, see [`DEVELOPMENT_HANDOFF.md`](DEVELOPMENT_HANDOFF.md). This document describes repository behavior; it does not assert that the live Production deployment has been updated to the same commit.
 
 ## Deployment boundary
 
-CounselDesk is intended to run in one Vercel project and one Production deployment. The same deployment contains:
-- the Vite dashboard;
-- the Node/Express API;
-- one shared Python/FastAPI/Pipecat audio WebSocket function at `/api/voice`.
+One Vercel project contains:
+- the Vite/React dashboard in `src/client/`;
+- the Node/Express API in `src/server/`;
+- the Python/FastAPI/Pipecat voice function at `/api/voice`, entered through `api/voice.py`.
 
-Browser microphone and assistant audio pass through this authenticated Vercel WebSocket. The Python runtime connects to Google's legacy Gemini Live BidiGenerateContent API using the selected firm's saved Gemini key; the long-lived key remains server-side.
+The browser's microphone and assistant audio use the authenticated same-origin Vercel WebSocket. Firm onboarding does not create another hosting service, Vercel project, deployment, or hostname. The shared Python runtime handles multiple firms; request/session context is tenant-bound.
 
-Creating a clinic does not create a hosting service, Vercel project, deployment, hostname, or background build. It creates that clinic's workspace record in the Supabase project that the administrator supplies for that clinic.
+## Data boundary: central directory versus firm-owned database
 
-## Supabase boundary: one project per clinic
+**Central Supabase directory.** The Node API uses a dedicated central Supabase project with the `counseldesk_directory` table. It stores firm IDs, AES-GCM-encrypted firm-database connection records, encrypted minimal firm-directory snapshots, and connection-disconnect state. The directory is used for cross-device firm discovery and recovery. It is not the source of truth for a firm's call records, appointments, knowledge base, provider credentials, or other operational information.
 
-Each clinic independently connects its own Supabase project in the clinic's Integrations page. That same project stores:
-- `dentdesk_firm`: that clinic's workspace profile, greeting, knowledge base, practice areas, jurisdictions, working hours, timezone, active status, and integration-status metadata;
-- `dentdesk_tenant_integrations`: that clinic's encrypted Gemini, Cartesia, Cal.com, and retained Twilio credential envelopes;
-- `call_logs`, `conversation_messages`, and `receptionist_appointments`: that clinic's operational call and consultation metadata;
-- `dentdesk_audit_events`: minimal, clinic-local integration events.
+Provision the central project by applying `supabase/central-directory.sql`. Configure the following as server-only Vercel variables:
+- `PLATFORM_SUPABASE_URL`
+- `PLATFORM_SUPABASE_SECRET_KEY`
 
-No table in one clinic's project is used as a registry for another clinic. The application does not create, require, or connect to a shared Platform Supabase project. There are no `PLATFORM_SUPABASE_URL` or `PLATFORM_SUPABASE_SECRET_KEY` variables.
+The key must be a Supabase server secret/service-role key, never a publishable/anon key. `src/server/config.ts` validates the project URL and key shape before hosted startup.
 
-## Per-clinic database setup
+**Each firm's own Supabase project.** This remains the source of truth for that firm's:
+- `dentdesk_firm` workspace profile and receptionist configuration;
+- `dentdesk_tenant_integrations` encrypted provider credentials;
+- call logs, conversation metadata, consultation/appointment records, and firm-local audit events.
 
-In each clinic's own Supabase project, apply these migrations in order:
-
+Apply the per-firm migrations in order:
 1. `supabase/tenant-migrations/0001_dentdesk_operational_schema.sql`
 2. `supabase/tenant-migrations/0002_dentdesk_workspace_and_integrations.sql`
 3. `supabase/tenant-migrations/0003_dentdesk_tenant_foreign_key_compatibility.sql`
 
-Migration 0002 adds workspace configuration and encrypted provider-integration tables and advances `dentdesk_schema_version` to 2. Migration 0003 removes obsolete single-column `tenant_id` foreign keys from the operational tables and advances the schema to 3. **Schema v3 is required for voice sessions** so that call-log writes cannot fail against legacy foreign keys. Existing schema-v2 firms must complete migration 0003 before voice-token issuance is allowed.
+Schema version 3 is required by the voice path. New-firm provisioning can use the Supabase Management API with a scoped token where migrations are missing; existing projects should be reconnected/upgraded without replacing their operational data.
 
-Use a different Supabase project for each clinic. The clinic's Supabase secret/service-role key is entered through the dashboard and is never put in source control or a browser-readable field.
+## Credential handling and isolation
 
-## Browser-local directory and connection handling
+- `TENANT_CREDENTIAL_ENCRYPTION_KEY` is a stable 32-byte key encoded as 64 hexadecimal characters. It is used to encrypt firm database connections stored in the central registry and provider credentials stored in each firm's database.
+- AES-256-GCM records are tenant-bound. Do not change or discard this key unless a planned re-encryption/rotation process has been tested and backups are available.
+- Node retrieves a firm's encrypted connection from the central registry and decrypts it in the selected tenant's request context before it accesses that firm's project.
+- Legacy path-scoped HttpOnly cookies can be accepted as a one-time migration source for older clients when the central record is absent and the firm has not been explicitly disconnected. They are not the current authoritative store.
+- The Python runtime does not decrypt firm database connections and must never receive plaintext Supabase URLs/keys.
+- Voice tokens are short-lived and tenant-bound. Node and Python derive the matching signing key from `PLATFORM_JWT_SIGNING_SECRET` using HKDF-SHA256.
+- Python uses task-local request/session context so concurrent voice sessions cannot overwrite one another's firm connection.
+- Provider API keys remain encrypted and server-side; never expose them through `VITE_*` variables or client bundles.
 
-The clinic switcher is backed by a local browser directory in `localStorage`. This directory contains only non-secret identifiers, labels, settings summaries and connection status. It does not contain Supabase URLs, Supabase keys, provider API keys, or encrypted connection credentials.
+## Authentication model and current limitations
 
-When a clinic connects its own Supabase project:
-1. The Node API verifies the URL, server-side secret key, and schema version.
-2. Node encrypts the URL and key using AES-256-GCM. Current `v2` cookies use a per-clinic key derived from `TENANT_CREDENTIAL_ENCRYPTION_KEY`; the old `v1` derivation from `DASHBOARD_SESSION_SECRET` remains available only for legacy-cookie decryption.
-3. Node returns the encrypted connection in an HttpOnly cookie named for that clinic. The browser cannot read the cookie from JavaScript.
-4. Every API request is handled in request-scoped context. The Node API decrypts only the active clinic's cookie and connects to that clinic's project.
-5. For voice, Node embeds the selected clinic's opaque encrypted cookie in a short-lived, tenant-bound signed token. Python validates the token and accepts current `v2` or legacy `v1` cookie formats, then forwards the encrypted cookie to the Node API bridge. Python does not decrypt it and never receives the plaintext Supabase URL or key.
+The application currently uses a single shared administrator passcode. Successful authentication produces one global platform-admin identity; per-firm user identities, invitations, memberships, and tenant-scoped roles are not implemented. Do not describe this as multi-user law-firm access control.
 
-Provider secrets are separately encrypted with `TENANT_CREDENTIAL_ENCRYPTION_KEY` before they are written to the active clinic's `dentdesk_tenant_integrations` table. The voice bridge returns only the active clinic's provider credentials to the active voice session.
+The login path checks browser Origin and uses an in-memory limit of eight failed attempts per IP in a 15-minute window. Because that map is process-local, it is not a distributed/serverless brute-force control and may reset when an instance restarts or differ between instances. A shared rate limiter is a security follow-up before treating login throttling as production-grade.
 
-### Device and browser limitation
+Required hosted settings also include `DASHBOARD_ADMIN_PASSCODE`, `DASHBOARD_SESSION_SECRET`, `PLATFORM_JWT_SIGNING_SECRET`, `TENANT_CREDENTIAL_ENCRYPTION_KEY`, `PLATFORM_SUPABASE_URL`, `PLATFORM_SUPABASE_SECRET_KEY`, and `APP_PUBLIC_URL`. Keep session/encryption/signing keys protected and stable; never store real values in source control.
 
-The directory and connection cookies are browser-local. A different browser, device, cleared profile, or separate user profile does not automatically know which clinics exist or possess their encrypted connection cookies. The administrator uses **Connect existing clinic** and enters the clinic's own Supabase URL/key. The API reads the single `dentdesk_firm` record from that project. If that row is missing, it attempts to recover one unique clinic UUID from the project's existing `call_logs`, `receptionist_appointments`, or `conversation_messages` rows and seeds a minimal profile placeholder with that same ID. It refuses projects containing multiple clinic IDs. If no workspace or historical clinic ID is present, it cannot infer one. This is an intentional consequence of not having a central registry.
+## Voice architecture and initial-call lifecycle
 
-## Tenant authorization and voice isolation
+The normal voice path uses Pipecat's `GeminiLiveLLMService` with `models/gemini-4-live` by default. The firm Gemini API key stays server-side. `GEMINI_VOICE_ARCHITECTURE=cascade` (or `legacy`) selects the alternative cascade path where supported by the current runtime. Browser-native speech synthesis is not used for greetings, replies, or recovery prompts.
 
-The current dashboard uses a single protected passcode operator. There is no platform-wide user or membership database. The signed-in operator can manage clinics that they have connected in that browser. Do not claim that per-clinic user memberships or multi-user identity provisioning are implemented.
+**Initial voice calls are greeting-first:**
+1. The browser establishes the authenticated tenant voice session. A prewarmed session may be prepared before the user presses Start, but prewarming does not open the microphone or play the greeting.
+2. The user's Start action initializes/unlocks browser audio output and sends `repair.session.start`.
+3. The server generates the opening greeting. When the first completed assistant greeting response is observed, the server sends `repair.session.greeting.dispatched`.
+4. The browser independently waits for the audio player's `onBotStoppedSpeaking` callback.
+5. Only when both server dispatch/completion and browser playback completion have been observed does the browser start microphone capture and its bounded in-memory audio prebuffer.
+6. The prebuffer sends ordered 16 kHz PCM16 chunks and hands off to the live WavMediaManager microphone track. Initial and handoff chunks share a 100-frame server limit.
+7. A 30-second greeting guard fails closed if the greeting does not complete; microphone capture remains inactive.
 
-The browser connects to the same-origin `/api/voice?tenant_id=<uuid>` endpoint for the authenticated Pipecat audio session. Diagnostic text-only tests add `text_only=1`; normal voice sessions do not. The dashboard issues a short-lived HS256 voice token bound to the clinic ID and purpose. Node and Python derive matching tenant signing keys from `PLATFORM_JWT_SIGNING_SECRET` with HKDF-SHA256. The name is retained for token-signing compatibility; it is **not** a database or platform registry setting.
+Resume sessions do not replay the opening greeting. Text-only sessions do not request a microphone or use audio processors.
 
-## Conversation and media reliability
+## Booking and legal-intake tool safeguards
 
-The shared Pipecat runtime uses Google's legacy Gemini Live `BidiGenerateContent` WebSocket API with `models/gemini-4-live`. Google documents this model as available to eligible Free-tier Gemini API projects. The newer Live Interactions/WebRTC endpoint is paid-tier only and is not used by this application. Free-tier usage quotas and rate limits still apply.
+The six server-side tools are:
+- `open_consultation_slots`
+- `book_initial_consultation`
+- `reschedule_consultation`
+- `cancel_consultation`
+- `request_human_transfer`
+- `finish_call`
 
-The browser begins microphone capture from the Start gesture, before the tenant token and Vercel connection are ready. It stores detected speech, short pre-roll, and trailing silence in a bounded eight-second in-memory buffer. Once the authenticated Vercel Pipecat WebSocket is ready, the browser converts that buffer into ordered 16 kHz PCM16 chunks and sends them to the server. Pipecat injects those chunks into the same audio pipeline before the regular WavMediaManager microphone stream starts. The WebSocket then carries live microphone audio and Gemini-generated assistant audio. The buffer is held only in browser memory and is not persisted as a separate recording.
+Availability is read from the live Cal.com connection; firm working hours alone are never treated as proof that a slot is free. Initial consultation booking requires a clear spoken affirmative response to an assistant question explicitly about confirming/booking the appointment. A yes to a phone number, email, or other contact-detail read-back is not booking consent.
 
-Pipecat creates the Gemini Live session on the server using the active firm's saved Gemini API key and the `models/gemini-4-live` model. Thinking remains unset so the model uses its default/minimal reasoning mode. No paid-tier Live Interactions token is minted and no long-lived Gemini key is sent to the browser. Browser-native speech synthesis is never used.
+Before the initial booking write, the server validates required event-type fields, verifies the exact selected slot, guards duplicate/in-flight attempts, checks that caller consent is still current, and performs a final live availability recheck immediately before the Cal.com create call. Uncertain provider outcomes are not blindly resubmitted. The browser displays source-specific failure explanations and distinguishes a confirmed Cal.com booking from a failed dashboard record save.
 
-The six legal-intake tools remain registered on the Vercel/Pipecat server: availability, booking, rescheduling, cancellation, human handoff, and finish-call. Tool results, booking approvals, and call logging are handled by the existing server pipeline; every calendar mutation still requires explicit browser approval. The server-side finish-call gate continues to require a closure question, clear caller confirmation, and an assistant goodbye. Reconnect recovery does not automatically replay pending calendar mutations.
+Initial consultation booking does **not** require a dashboard approval modal. Rescheduling and cancellation still use the browser approval flow. Do not remove those approval checks or describe all calendar mutations as conversational-only.
 
-## Vercel runtime and duration
+A human-transfer request is currently saved as call activity metadata. It does not notify staff, call a phone number, or perform PSTN transfer. The finish-call tool requires the assistant to ask whether anything else is needed, receive clear caller confirmation that the conversation is finished, and deliver a goodbye.
 
-The Python ASGI app in `api/voice.py` imports the Pipecat FastAPI application from `agent/main.py`. The root `requirements.txt` supplies dependencies for Vercel's Python runtime. Keep the Vite framework and the current explicit API routing.
+## Diagnostics, recovery, and limits
 
-The connected Vercel Hobby project has a maximum function duration of 300 seconds. The authenticated Vercel/Pipecat audio WebSocket may close after about five minutes. The UI warns before that limit and restores the conversation through a new authenticated voice session. This is a hosting cap, not a setting the application can override.
+Voice diagnostics are designed to be content-redacted: use session IDs, stage names, bounded counts/durations, and stable error codes. Do not log caller transcripts, legal details, raw PCM, provider payloads, API keys, bearer tokens, or connection cookies.
 
-The current product is a browser voice-test and intake workflow, not PSTN/phone transport or a production call-center guarantee. Provider-backed tests, concurrency/load tests, privacy review, and legal review are still required before real client-facing use.
+The browser uses heartbeat/recovery guards and bounded resume attempts; consult `src/client/voice-session.ts`, `src/client/VoiceTester.tsx`, `agent/voice_diagnostics.py`, and tests before changing timeouts. The current Vercel function limit is configured to 300 seconds in `vercel.json`; a WebSocket can be terminated by the hosting duration ceiling. Reconnection logic cannot remove this infrastructure limit.
 
-## Previous registry and data migration
+The current product is a browser voice-test/intake workflow. PSTN calling, actual phone transfer, staff notification, production call-center load guarantees, and per-firm user management are not implemented. A text-only test cannot validate audio capture, transcription, playback, or barge-in.
 
-The previous Production application used Cloudflare D1 for the clinic directory and Render for per-clinic voice processes. The connected Cloudflare account exposed zero D1 databases and zero Worker scripts; no export was available through that connection. Old directory/configuration rows and provider credentials held only in that registry/runtime could not be recovered.
+## Local development and verification
 
-Each clinic's own Supabase project is separate from that old directory. Existing operational call/consultation records in those projects are not deleted by this correction. For each clinic:
-1. Apply migration 0002 if needed.
-2. Use **Connect existing clinic** in the browser with that clinic's existing Supabase project URL/key. It uses the existing workspace row or recovers the old tenant UUID from clinic-owned operational rows, then seeds a minimal profile with the same ID.
-3. Complete the profile if a placeholder was created; the old D1 configuration could not be recovered.
-4. Re-enter provider keys that cannot be recovered from the old runtime.
-5. Verify call history and consultation data in that clinic's own database.
+The repository CI workflow runs the Node tests/build and Python tests/import checks. From the repository root:
 
-Do not create a central Supabase project to perform this migration. The app has no shared registry.
+```bash
+pnpm install --frozen-lockfile
+pnpm test
+pnpm build
+python -m compileall -q agent api/voice.py
+python -m unittest discover -s agent -p 'test_*.py'
+PYTHONPATH=agent python -c "from main import APP; from calcom import CalComClient; from scheduling import filter_slots_to_working_hours"
+python -c "from api.voice import app; assert hasattr(app, 'routes')"
+```
 
-## Environment variables
+For local Python voice development, use `agent/.env.example` and `agent/requirements.txt`; the Python service listens on port 10000 by default and Vite proxies `/api/voice` to it. The Node dashboard/API uses the root configuration and port 3000/3001 as described in the root README.
 
-Required server-side Vercel variables:
-- `DASHBOARD_ADMIN_PASSCODE`
-- `DASHBOARD_SESSION_SECRET` (at least 32 bytes; signs sessions and supports decryption of legacy `v1` clinic connection cookies)
-- `PLATFORM_JWT_SIGNING_SECRET` (32-byte root for tenant voice/bridge token signing only)
-- `TENANT_CREDENTIAL_ENCRYPTION_KEY` (32-byte AES-256-GCM key, 64 hexadecimal characters; encrypts provider credentials in each clinic DB)
-- `APP_PUBLIC_URL` (exact HTTPS dashboard origin)
-
-Optional provider defaults:
-- `GEMINI_API_KEY`
-- `CARTESIA_API_KEY`
-- `CARTESIA_VOICE_ID`
-- `CALCOM_API_KEY`
-
-No Platform Supabase URL/key is required or supported. Prefer per-clinic provider credentials entered in the UI.
-
-## Validation matrix
-
-Before Production release, test:
-- two or more clinics connected to different Supabase projects in the same browser;
-- clinic A cannot read/write clinic B's workspace, provider secrets, call records, or consultations;
-- disconnect, reconnect, browser reload, and database key rotation for one clinic;
-- a new browser/device where clinics must be connected independently;
-- missing migration, revoked key, wrong project URL, and unsupported publishable key;
-- concurrent voice sessions with separate clinic cookies and task-local context;
-- invalid/expired/wrong-clinic voice tokens and wrong-origin requests;
-- Gemini, Cartesia, Cal.com scheduling changes, microphone permissions, interruption, disconnect, and the Vercel Hobby duration limit.
+A green CI result is necessary but not sufficient. Before client use, run real browser audio tests, firm-isolation tests against separate Supabase projects, and provider-backed Gemini/Cal.com booking scenarios.
